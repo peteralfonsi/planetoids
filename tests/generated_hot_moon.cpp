@@ -1,0 +1,43 @@
+#include "Simulation.hpp"
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <vector>
+using namespace sim;
+int main() {
+    Simulation s(10240,10240); s.setSeed(456); s.seedPlanetoids(1);
+    auto& grids=s.planetoid().field.grids;
+    std::uint64_t moon=0;
+    for(const auto& g:grids) if(g.orbitPrimary) {
+        int count=0,olivine=0;
+        for(auto h:s.particles().activeHandles()) if(auto* p=s.particles().get(h);p && p->body==g.body) {
+            ++count; olivine+=p->material==Material::Olivine;
+        }
+        if(olivine>count/2) { moon=g.body; break; }
+    }
+    if(!moon) return 1;
+    for(int t=0;t<30;++t) s.step();
+    std::vector<ParticleHandle> members;
+    double initialMass=0,oldPhaseMass=0;
+    for(auto h:s.particles().activeHandles()) if(auto* p=s.particles().get(h);p && p->body==moon) {
+        members.push_back(h); initialMass+=s.particleMass(h);
+        const auto thermal=thermalProperties(p->material);
+        const auto after=thermal.heatInto!=Material{} && thermal.heatPoint<9000 ? thermal.heatInto : p->material;
+        oldPhaseMass+=properties(after).density;
+    }
+    // This generated moon used to fall below formation mass solely by melting.
+    if(members.empty() || initialMass<=s.settings().formationMass || oldPhaseMass>=s.settings().formationMass) return 2;
+    for(auto h:members) { const auto* p=s.particles().get(h); s.setTemperature(p->x(),p->y(),9000); }
+    for(int t=0;t<160;++t) s.step();
+    const auto center=std::find_if(grids.begin(),grids.end(),[&](const auto& g){return g.body==moon;});
+    if(center==grids.end() || std::abs(center->mass()-initialMass)>.2) return 3;
+    int miny=99999,maxy=0,molten=0; double mass=0;
+    for(auto h:members) {
+        const auto* p=s.particles().get(h); if(!p) return 4;
+        mass+=s.particleMass(h); molten+=p->material==Material::Lava;
+        miny=std::min(miny,p->y()); maxy=std::max(maxy,p->y());
+    }
+    std::cout << "generated moon mass=" << initialMass << " old melted mass=" << oldPhaseMass
+              << " now=" << mass << " span=" << maxy-miny << " lava=" << molten << '\n';
+    if(std::abs(mass-initialMass)>.01 || molten<500 || maxy-miny>50) return 5;
+}

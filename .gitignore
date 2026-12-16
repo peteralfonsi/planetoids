@@ -1,0 +1,6 @@
+# CMake build trees and downloaded build dependencies
+/build/
+/build-*/
+
+# macOS Finder metadata
+.DS_Store

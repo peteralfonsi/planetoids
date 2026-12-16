@@ -1,0 +1,157 @@
+#include "Simulation.hpp"
+#include "Movement.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <numbers>
+
+#ifdef SIM_PROFILE
+#include "Profile.hpp"
+#endif
+
+namespace sim {
+using namespace movement;
+
+// A diagonal brace can hold up the exposed edge of a tilted column.
+// If there is more clay across the gap, let the grain fill it instead.
+bool Simulation::clayBraced(int x, int y, Vec2 g) const {
+    const int downX = static_cast<int>(std::round(g.x));
+    const int downY = static_cast<int>(std::round(g.y));
+    auto clay = [&](int px, int py) {
+        const auto* p = particles_.get(planetoid_.grid.at(px, py));
+        return p && p->material == Material::Clay;
+    };
+    for (auto [dx, dy] : NeighborOffsets) {
+        if (dx * g.x + dy * g.y < 0.95f) continue;
+        const auto* base = particles_.get(planetoid_.grid.at(x + dx, y + dy));
+        if (!base || base->material != Material::Clay || !base->blockedTicks) continue;
+        const int sideX = downX - dx, sideY = downY - dy;
+        if (!clay(x + downX + sideX, y + downY + sideY) &&
+            !clay(x + downX + 2 * sideX, y + downY + 2 * sideY)) return true;
+    }
+    return false;
+}
+
+bool Simulation::tryPowderFallback(ParticleHandle handle, Particle& particle) {
+#ifdef SIM_PROFILE
+    profile::Scope scope(profile::Powder);
+#endif
+    const auto& grid = planetoid_.grid;
+    // Skip the slope estimate for buried grains.
+    if (std::none_of(NeighborOffsets.begin(), NeighborOffsets.end(), [&](auto offset) {
+        return !grid.at(particle.x() + offset[0], particle.y() + offset[1]);
+    })) return false;
+
+    const auto g = materialGravity(particle.x(), particle.y(), planetoid_,particle.material);
+    const float hereRadius = g.potential;
+    const float angle = properties(particle.material).reposeDegrees;
+    const auto solid = [&](int x, int y) {
+        const auto* p = particles_.get(grid.at(x, y));
+        return p && !isLiquid(p->material);
+    };
+    // Test a groove from either direction. Ignore the grain itself when
+    // counting the walls that would remain if it left the cell.
+    auto groove = [&](int x, int y, int dx, int dy, float drop) {
+        if (drop < 0.05f) return false;
+        const bool horizontal = solid(x - 1, y) && solid(x + 1, y);
+        const bool vertical = solid(x, y - 1) && solid(x, y + 1);
+        if (particle.material == Material::Clay)
+            return drop >= 0.5f && horizontal && vertical && (!dx || !dy);
+        if (!((dy && horizontal) || (dx && vertical))) return false;
+        if (!dx || !dy || drop >= 0.5f) return true;
+        if (drop < 0.25f) return false;
+        return horizontal ? (solid(x, y - 1) || solid(x, y + 1))
+                          : (solid(x - 1, y) || solid(x + 1, y));
+    };
+    const bool sand = particle.material == Material::Sand;
+    const auto contacts = [&](int x, int y) {
+        return solid(x - 1, y) + solid(x + 1, y) + solid(x, y - 1) + solid(x, y + 1);
+    };
+    if (particle.blockedTicks && (sand || particle.material == Material::Clay)) {
+        for (auto [dx, dy] : NeighborOffsets) {
+            const int x = particle.x() + dx, y = particle.y() + dy;
+            if (!grid.inBounds(x, y) || grid.at(x, y)) continue;
+            const float drop = hereRadius - materialGravity(x, y, planetoid_,particle.material).potential;
+            const bool overhang = sand && drop > 0.5f && contacts(particle.x(), particle.y()) <= 1 &&
+                                  contacts(x, y) - (!dx || !dy) >= 2;
+            if ((overhang || groove(x, y, dx, dy, drop)) &&
+                tryMove(handle, particle, dx, dy)) {
+                particle.motionX = particle.motionY = 0;
+                return true;
+            }
+        }
+    }
+    // Estimate the inward surface normal from the center of mass of nearby
+    // supporting grains. A disk averages over the grid's one-cell steps.
+    int sx = 0, sy = 0, neighbors = 0;
+    for (int y = -3; y <= 3; ++y) {
+        for (int x = -3; x <= 3; ++x) {
+            if (x * x + y * y > 10 || !solid(particle.x() + x, particle.y() + y)) continue;
+            ++neighbors;
+            sx += x;
+            sy += y;
+        }
+    }
+    // A narrow tip can look level when the two sides cancel. With fewer
+    // than 14 filled cells in this 37-cell disk, let it fall to either side
+    // if it can lose height. This leaves broad clay columns intact.
+    const bool narrow = particle.blockedTicks && neighbors < 14;
+    if (!narrow && angle >= 90) return false;
+    const float normal = sx * g.x + sy * g.y;
+    const float lateral = sx * g.y - sy * g.x;
+    if (!narrow && std::abs(lateral) <= normal * std::tan(angle * std::numbers::pi_v<float> / 180.0f)) return false;
+    float bestScore = -1.0e9f;
+    std::uint32_t bestTie = UINT32_MAX;
+    int bestDx = 0;
+    int bestDy = 0;
+
+    for (std::size_t i = 0; i < NeighborOffsets.size(); ++i) {
+        const int dx = NeighborOffsets[i][0];
+        const int dy = NeighborOffsets[i][1];
+        const int nx = static_cast<int>(particle.x()) + dx;
+        const int ny = static_cast<int>(particle.y()) + dy;
+        if (!grid.inBounds(nx, ny) || grid.at(nx, ny)) continue;
+
+        const float stepLength = std::sqrt(static_cast<float>(dx * dx + dy * dy));
+        const float radialGain = hereRadius - materialGravity(nx, ny, planetoid_,particle.material).potential;
+        const float normalizedGain = radialGain / stepLength;
+        // A shallow slope includes nearly level grid steps. Allow those
+        // only towards the downhill side, never directly up the pile.
+        if (narrow) {
+            if (normalizedGain < 0.2f) continue;
+        } else if (normalizedGain < -0.45f || (dx * g.y - dy * g.x) * lateral >= 0) continue;
+
+        // Do not climb back out of a groove that the compaction rule
+        // would immediately refill on the next update.
+        if (sand && radialGain <= 0) {
+            if (groove(particle.x(), particle.y(), dx, dy, -radialGain)) continue;
+            // Reverse the overhang test too, excluding the departing grain.
+            if (radialGain < -0.5f && contacts(particle.x(), particle.y()) >= 2 &&
+                contacts(nx, ny) - (!dx || !dy) <= 1) continue;
+            // Reject dead ends. Diagonal ledges need a fraction of a cell
+            // of tolerance to follow a curved surface on the square grid.
+            const float exitLimit = hereRadius + (dx && dy ? 0.45f : 0.0f);
+            if (std::none_of(NeighborOffsets.begin(), NeighborOffsets.end(), [&](auto d) {
+                const int px = nx + d[0], py = ny + d[1];
+                return grid.inBounds(px, py) && !grid.at(px, py) &&
+                       materialGravity(px, py, planetoid_,particle.material).potential < exitLimit;
+            })) continue;
+        }
+
+        const std::uint32_t tie = tieBreakKey(particle.visualSeed, static_cast<int>(i));
+        if (normalizedGain > bestScore + 0.0001f ||
+            (std::abs(normalizedGain - bestScore) <= 0.0001f && tie < bestTie)) {
+            bestScore = normalizedGain;
+            bestTie = tie;
+            bestDx = dx;
+            bestDy = dy;
+        }
+    }
+
+    if (bestDx == 0 && bestDy == 0) return false;
+    if (!tryMove(handle, particle, bestDx, bestDy)) return false;
+    particle.motionX = particle.motionY = 0.0f;
+    return true;
+}
+
+} // namespace sim

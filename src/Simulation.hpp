@@ -1,0 +1,214 @@
+#pragma once
+
+#include "ParticlePool.hpp"
+#include "Planetoid.hpp"
+#include "Types.hpp"
+
+#include <cstdint>
+#include <cmath>
+#include <random>
+#include <unordered_map>
+
+namespace sim {
+
+enum class TimingCategory : std::size_t {
+    Powder, Liquid, Debris, Conduction, PhaseChanges, Radiation, NBody,
+    Sources, Transport, Ownership, Scheduling, Other, Count
+};
+struct SimulationTimings {
+    std::array<double,static_cast<std::size_t>(TimingCategory::Count)> ms{};
+    double total=0;
+};
+
+inline constexpr double PhotonEnergyWavelength = 10000.0; // game energy * nm per photon
+struct PhotonTrailPoint { float x, y; std::uint64_t tick; };
+// One display particle represents a packet of identical physical photons.
+struct Photon {
+    double x, y, vx, vy, wavelength, weight;
+    PhotonTrailPoint trailStart;
+    std::vector<PhotonTrailPoint> trail;
+    double energy() const { return weight * PhotonEnergyWavelength / wavelength; }
+    double waterTemperatureRise() const {
+        return energy()/(double(properties(Material::Water).density)*thermalProperties(Material::Water).specificHeat);
+    }
+};
+
+class Simulation {
+public:
+    // Each simulated photon is one drawable pixel carrying a bundle of photons.
+    static constexpr std::size_t MaxPhotonPixels = 100000;
+    static constexpr int WorldWidth = 512;
+    static constexpr int WorldHeight = 512;
+
+    explicit Simulation(int width = WorldWidth, int height = WorldHeight);
+
+    void step();
+    bool spawnPhoton(int x,int y,double vx,double vy,double wavelength,double weight=1);
+    const std::vector<Photon>& photons() const { return photons_; }
+    const Photon* photonAt(int x,int y) const;
+    std::size_t photonCountAt(int x,int y) const;
+    std::uint64_t radiationTick() const { return radiationTick_; }
+    bool erasePhotonAt(int x,int y);
+    void setRadiationEnabled(bool value) { settings_.radiationEnabled=value; }
+    void setRadiationStrength(int value) { settings_.radiationStrength=std::clamp(value,0,2000000); }
+    void setPacketEnergyMilli(int value) { settings_.packetEnergyMilli=std::clamp(value,1,1000000); }
+    void setPhotonSpeed(int value) { settings_.photonSpeed=std::clamp(value,1,16); }
+    void setPhotonWavelength(double value) {
+        if(std::isfinite(value)) settings_.photonWavelength=std::clamp(value,.001,100000.);
+    }
+    void advanceRadiation();
+    double bremsstrahliteWeight() const { return bremsstrahliteWeight_; }
+    void setBremsstrahliteWeight(double value) { if(std::isfinite(value)) bremsstrahliteWeight_=std::clamp(value,.000001,1e9); }
+    void setProfiling(bool enabled) { profilingEnabled_=enabled; }
+    const SimulationTimings& timings() const { return timings_; }
+    bool setTemperature(int x,int y,float celsius);
+    void addHeat(int x,int y,float celsius);
+    void setHeatConductivityScale(double value) { settings_.heatConductivityScale=std::clamp(value,0.0,.5); }
+    void conductHeat();
+    void setHeatInterval(int ticks) { settings_.heatInterval=std::clamp(ticks,1,60); }
+    void setImpactHeating(int value) { settings_.impactHeating=std::clamp(value,0,50000); }
+    void updatePhases();
+    std::uint64_t thermalRevision() const { return thermalRevision_; }
+    std::uint64_t visualRevision() const { return visualRevision_; }
+    double thermalMilliseconds() const { return thermalMilliseconds_; }
+    double phaseMilliseconds() const { return phaseMilliseconds_; }
+    std::size_t scheduledCount() const { return scheduled_.size(); }
+    void setRails(const std::vector<Rail>& paths);
+    void setGravityTool(int x, int y, int radius, int sign);
+    void pushTool(Vec2 cursor, int radius);
+    const GravityField& field() const { return planetoid_.field; }
+    FieldSample gravityAt(float x, float y) const {
+        return field().sample(x, y, planetoid_.gravityCenter);
+    }
+    void clear();
+    void seedFlyby();
+    void seedAccretion();
+    void seedOrbit();
+    void stopTool(Vec2 cursor, int radius);
+    bool orbit(GravityGrid& moon, GravityGrid& primary);
+    Vec2 debrisAcceleration(float x,float y,int* dominant=nullptr) const;
+    void clearSpace();
+    bool selfGravity() const { return natural_; }
+    void setMassResponse(int n) { settings_.massResponse = std::clamp(n,1,240); }
+    void setMergerDelay(int n) { settings_.mergerDelay = std::clamp(n,12,240); }
+    void setMergeRadiusPercent(int n) { settings_.mergeRadiusPercent = std::clamp(n,1,200); }
+    void setContactWidth(int n) { settings_.contactWidth = std::clamp(n,1,48); }
+    void setCenterResponse(int n) { settings_.centerResponse = std::clamp(n,1,24); }
+    void setFormationMass(int n) { settings_.formationMass = std::clamp(n,100,5000); }
+    void setGravityRadius(int n) { settings_.gravityRadius = std::clamp(n,32,1024); }
+    void setDriftPercent(int n) { settings_.driftPercent = std::clamp(n,0,100); }
+    void seedCenter();
+    const GravityGrid* source(ParticleHandle h) const;
+    float particleMass(ParticleHandle h) const;
+    bool configureSource(ParticleHandle h, float mass, Cell velocity);
+    void seedDemo(bool allMaterials = false);
+
+    bool spawn(Material material, int x, int y, std::uint32_t seed = 0, Material origin = {});
+    bool mixPair(int x, int y, int nx, int ny);
+    bool eraseAt(int x, int y);
+    std::size_t eraseConnected(int x,int y);
+
+    const Planetoid& planetoid() const { return planetoid_; }
+    Planetoid& planetoid() { return planetoid_; }
+    const ParticlePool& particles() const { return particles_; }
+    ParticlePool& particles() { return particles_; }
+
+    void restoreDefaults() { settings_ = SimulationSettings{}; }
+    const SimulationSettings& settings() const { return settings_; }
+    void setLiquidDelay(int ticks) { settings_.liquidDelay = std::clamp(ticks, 0, MaxDelay); }
+    void setPowderSwapInterval(int ticks) { settings_.powderSwapInterval = std::clamp(ticks, 0, MaxDelay); }
+    void setPowderFriction(int percent) { settings_.powderFriction = std::clamp(percent, 0, 100); }
+    void setPowderSearchDistance(int cells) { settings_.powderSearchDistance = std::clamp(cells, 0, 12); }
+    void setPowderExitWeight(int percent) { settings_.powderExitWeight = std::clamp(percent, 0, 100); }
+    void setLiquidSearchDistance(int distance) {
+        settings_.liquidSearchDistance = clampLiquidSearchDistance(distance);
+    }
+
+    std::size_t particleCount() const { return particles_.liveCount(); }
+    std::size_t allocatedChunkCount() const { return planetoid_.grid.allocatedChunkCount(); }
+    std::uint64_t tickCount() const { return tickCount_; }
+    void setSeed(std::uint32_t seed) { rng_.seed(seed); radiationRng_.seed(seed ^ 0x5835a1U); }
+    bool randomNames() const { return randomNames_; }
+    void setRandomNames(bool enabled) {
+        if(enabled==randomNames_) return;
+        randomNames_=enabled;
+        for(auto& g:planetoid_.field.grids)
+            if(g.natural() && !g.renamed) g.name.swap(g.alternateName);
+    }
+    bool placePlanetoid(int x, int y);
+    bool meteorEdge(Vec2 point) const;
+    int spawnMeteorShower(Vec2 start, Vec2 direction, int count);
+    void seedPlanetoids(std::uint32_t seed=0);
+
+private:
+    Planetoid planetoid_;
+    std::vector<Photon> photons_;
+    std::vector<ParticleHandle> radioactiveHandles_;
+    double bremsstrahliteWeight_=1.;
+    void emitRadioactive();
+    void consumeEmission(ParticleHandle h);
+    std::unordered_multimap<std::uint64_t,std::size_t> photonCells_;
+    std::uint64_t radiationTick_ = 0;
+    std::mt19937 radiationRng_{0x5835a1U};
+    void emitRadiation();
+    bool profilingEnabled_=false;
+    SimulationTimings timings_{};
+    double thermalMilliseconds_ = 0, phaseMilliseconds_ = 0;
+    std::uint64_t thermalRevision_ = 0;
+    std::uint64_t visualRevision_ = 0;
+    bool thermalActive_ = false;
+    void conductHeatScheduled();
+    void prepareThermalCoefficients(int interval);
+    static constexpr int ThermalOffset=15;
+    static constexpr int ThermalTypes=MaterialCount+ThermalOffset;
+    std::array<double,ThermalTypes> thermalCapacity_{};
+    std::array<double,ThermalTypes*ThermalTypes> thermalCoefficient_{};
+    std::unordered_map<std::uint64_t,double> mixedThermalCoefficient_;
+    double thermalPairCoefficient(const Particle& a,const Particle& b,int ia,int ib,int interval);
+    bool exchangeHeat(Particle& a,Particle& b,int interval);
+    double cachedConductivity_=-1;
+    int cachedHeatInterval_=0;
+    bool natural_ = false;
+    bool randomNames_ = true;
+    std::mt19937 nameRng_{std::random_device{}()};
+    std::uint64_t nextBody_ = 1;
+    std::uint64_t pushedBody_ = 0;
+    Vec2 lastPush_{};
+    bool tracking_ = false;
+    bool discoveryPending_ = false;
+    void advanceSources();
+    std::uint64_t sampledRevision_ = 0;
+    void updateSources();
+    void updateDrift();
+    bool heatGridContacts();
+    void orbitalKick();
+    void advanceDebris(ParticleHandle h, Particle& p);
+    struct DebrisStep { ParticleHandle handle; int dx,dy,projection; };
+    std::vector<DebrisStep> debrisSteps_;
+    void moveDebris();
+    bool fieldChanged_ = false;
+    bool addSource(Rail path);
+    bool tryTranslation(int id, int dx, int dy);
+    void translateContact(int id, int dx, int dy);
+    bool advanceRails();
+    void refreshOwners(bool awakeOnly = false);
+    ParticlePool particles_;
+    SimulationSettings settings_;
+    std::mt19937 rng_;
+    std::vector<ParticleHandle> scheduled_;
+    Vec2 previousCenter_{};
+    SimulationSettings previousSettings_{};
+    std::uint64_t tickCount_ = 0;
+
+    bool tryMove(ParticleHandle handle, Particle& particle, int dx, int dy);
+    bool swapParticles(ParticleHandle first, ParticleHandle second);
+    bool clayBraced(int x, int y, Vec2 gravity) const;
+    bool powderCooling(const Particle& grain) const;
+    bool tryDensitySort(ParticleHandle handle, Particle& particle, float ownRadius);
+    bool tryPowderFallback(ParticleHandle handle, Particle& particle);
+    enum class SearchMode { Surface, Sort, Displace };
+    bool tryTangentialSearch(ParticleHandle handle, Particle& particle, SearchMode mode = SearchMode::Surface);
+    void updateMaterial(ParticleHandle handle, Particle& particle);
+};
+
+} // namespace sim

@@ -1,0 +1,132 @@
+#pragma once
+
+#include "WorldPixels.hpp"
+#include <unordered_map>
+
+namespace ui {
+
+// Two planes in one texture. Drawing all fringes first keeps adjacent
+// chunks and overlapping grids from painting halos over solid grains.
+struct ChunkImage {
+    static constexpr int Side = sim::ChunkGrid::ChunkSize + 2;
+    static constexpr int Width = Side * 2;
+    std::vector<Color> pixels;
+    std::uint64_t version = 0;
+    unsigned frame = 0, liquidFrame = 0;
+    std::uint64_t thermalVersion = 0;
+    bool temperature = false, incandescent = false;
+    std::uint64_t glowSignature = 0;
+    TemperatureScale scale{};
+    bool animated = false, liquidAnimated = false, liquid = false, blobs = false;
+
+    bool prepare(const sim::ChunkGrid::Region& r, const sim::ParticlePool& pool,
+                 bool showBlobs, unsigned sparkle, unsigned accents, bool showTemperature=false, std::uint64_t heatVersion=0, TemperatureScale heatScale={}, bool showIncandescent=false) {
+        bool glowChanged=false, signatureComputed=false;
+        std::uint64_t nextSignature=0;
+        if(showIncandescent && !showTemperature && (thermalVersion!=heatVersion || version!=r.version || !incandescent)) {
+            // Scan temperatures on a heat update, but only rebuild/upload a
+            // tile when one of its quantized hot colors actually changes.
+            signatureComputed=true;
+            r.each([&](int x,int y,sim::ParticleHandle h) {
+                const int bucket=blackbodyBucket(pool.get(h)->temperature);
+                if(!bucket) return;
+                std::uint64_t v=h^(std::uint64_t(unsigned(x))*0x9e3779b185ebca87ULL)
+                    ^(std::uint64_t(unsigned(y))*0xc2b2ae3d27d4eb4fULL)^std::uint64_t(bucket)*0x165667b19e3779f9ULL;
+                v^=v>>33; v*=0xff51afd7ed558ccdULL; v^=v>>33;
+                nextSignature^=v;
+            });
+            glowChanged=nextSignature!=glowSignature;
+        }
+        const bool same=version==r.version && temperature==showTemperature && incandescent==showIncandescent &&
+            (!showTemperature || (thermalVersion==heatVersion && scale==heatScale)) && !glowChanged &&
+            (showTemperature || ((!animated || frame==sparkle) &&
+            (!liquidAnimated || liquidFrame==accents) && (!liquid || blobs==showBlobs)));
+        if(same) { thermalVersion=heatVersion; return false; }
+        pixels.assign(Width * Side, BLANK);
+        animated = liquidAnimated = liquid = false;
+        version = r.version;
+        frame = sparkle;
+        liquidFrame = accents;
+        blobs = showBlobs && !showTemperature;
+        temperature=showTemperature; incandescent=showIncandescent; thermalVersion=heatVersion; scale=heatScale;
+        if(!showIncandescent || showTemperature) glowSignature=0;
+        else if(signatureComputed) glowSignature=nextSignature;
+        r.each([&](int x, int y, sim::ParticleHandle h) {
+            const auto* p = pool.get(h);
+            auto color = temperature ? scale.color(p->temperature) : grain(p->material,p->visualSeed,frame,liquidFrame,p->material==sim::Material::Bremsstrahlite && p->countdown==0);
+            if(showIncandescent && !temperature) color=blackbodyTint(color,p->temperature);
+            const int at = (y-r.y+1)*Width + x-r.x+1;
+            pixels[at+Side] = color;
+            animated |= p->material == sim::Material::Adamantite || p->material == sim::Material::Quartz || p->material == sim::Material::Glass || p->material == sim::Material::Obsidian || p->material == sim::Material::Iridium || p->material == sim::Material::Osmium;
+            if (!sim::isLiquid(p->material)) return;
+            liquid = true;
+            liquidAnimated |= (p->visualSeed%5)==0;
+            if (!blobs) return;
+            for (int dy=-1; dy<=1; ++dy)
+                for (int dx=-1; dx<=1; ++dx)
+                    if (dx || dy) blendEdge(pixels[at+dy*Width+dx],color,dx,dy);
+        });
+        return true;
+    }
+};
+
+class ChunkRenderer {
+    struct Tile {
+        ChunkImage image;
+        Texture2D texture{};
+        Vector2 pos{};
+        bool visible = false;
+    };
+    std::unordered_map<std::uint64_t,Tile> tiles;
+public:
+    void prepare(const sim::Simulation& world, PixelWindow view, bool blobs, unsigned sparkle, unsigned accents, bool interpolate, bool temperature=false, TemperatureScale scale={}, bool incandescent=false) {
+        auto visit = [&](const sim::ChunkGrid& layer, sim::Vec2 offset) {
+            layer.regions([&](const sim::ChunkGrid::Region& r) {
+                const int x = layer.offset.x+r.x-1, y = layer.offset.y+r.y-1;
+                if (!r.count || x+ChunkImage::Side <= view.left || y+ChunkImage::Side <= view.top ||
+                    x >= view.left+view.width || y >= view.top+view.height) return;
+                auto& tile = tiles[r.id];
+                tile.visible = true;
+                tile.pos = {x+offset.x,y+offset.y};
+                tile.image.prepare(r,world.particles(),blobs,sparkle,accents,temperature,world.thermalRevision(),scale,incandescent);
+            });
+        };
+        visit(world.planetoid().grid.free,{});
+        for (const auto& g : world.field().grids) visit(*g.local,interpolate ? g.displayOffset() : sim::Vec2{});
+    }
+
+    void upload() {
+        std::erase_if(tiles, [](const auto& pair) {
+            if (pair.second.visible) return false;
+            UnloadTexture(pair.second.texture);
+            return true;
+        });
+        for (auto& [id,tile] : tiles) {
+            tile.visible = false;
+            auto& pixels = tile.image.pixels;
+            if (pixels.empty()) continue;
+            if (tile.texture.id) UpdateTexture(tile.texture,pixels.data());
+            else {
+                tile.texture = LoadTextureFromImage({pixels.data(),ChunkImage::Width,ChunkImage::Side,
+                                                    1,PIXELFORMAT_UNCOMPRESSED_R8G8B8A8});
+                SetTextureFilter(tile.texture,TEXTURE_FILTER_POINT);
+            }
+            pixels.clear();
+        }
+    }
+
+    void draw(Color tint) const {
+        constexpr float side = ChunkImage::Side;
+        for (bool halo : {true,false})
+            for (const auto& [id,tile] : tiles) {
+                if (halo && !(tile.image.liquid && tile.image.blobs)) continue;
+                DrawTextureRec(tile.texture,{halo ? 0.f : side,0,side,side},tile.pos,tint);
+            }
+    }
+
+    void clear() {
+        for (const auto& [id,tile] : tiles) UnloadTexture(tile.texture);
+        tiles.clear();
+    }
+};
+}

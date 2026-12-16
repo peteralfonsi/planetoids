@@ -1,0 +1,1065 @@
+#include "ChunkRenderer.hpp"
+#include "Brush.hpp"
+#include "ElementEditor.hpp"
+#include "BodyEditor.hpp"
+#include "ToolEditor.hpp"
+#include "Views.hpp"
+
+#include "raylib.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <random>
+#include <unordered_map>
+#include <vector>
+
+namespace {
+
+constexpr int WindowWidth = 1280;
+constexpr int WindowHeight = 800;
+using namespace ui;
+constexpr bool DefaultBlobs = true;
+constexpr float FixedStep = 1.0f / 60.0f;
+
+constexpr Color Background{11, 21, 48, 255};
+
+struct Timings {
+    static constexpr std::size_t count=static_cast<std::size_t>(sim::TimingCategory::Count);
+    std::array<double,count> categories{};
+    int tickCount=0;
+    double simulation=0, pixels=0, upload=0, draw=0, present=0;
+    void add(double start,double stepped,double prepared,double uploaded,double drawn,double end,
+             int steps,const std::array<double,count>& frameCategories,double frameTickTotal) {
+        auto smooth=[](double& value,double sample){ value+=(sample-value)*.08; };
+        tickCount=steps;
+        const double simulationMs=steps ? (stepped-start)*1000 : 0;
+        smooth(simulation,simulationMs);
+        auto sample=frameCategories;
+        // Heat brush work and loop overhead happen outside Simulation::step.
+        sample[static_cast<std::size_t>(sim::TimingCategory::Other)]+=std::max(0.,simulationMs-frameTickTotal);
+        for(std::size_t i=0;i<count;++i) smooth(categories[i],sample[i]);
+        smooth(pixels,(prepared-stepped)*1000);
+        smooth(upload,(uploaded-prepared)*1000);
+        smooth(draw,(drawn-uploaded)*1000);
+        smooth(present,(end-drawn)*1000);
+    }
+    void display(int x) const {
+        DrawRectangle(x,12,254,422,Color{15,20,31,239});
+        label("FRAME TIME / ms",x+12,18,Accent,19);
+        const char* names[]={"Simulation total","Powder","Liquid","Free debris", "Conduction", "Phase changes", "Radiation",
+            "N-body gravity","Sources / merging","Grid transport","Ownership","Sleep / schedule","Other",
+            "World pixels","Upload","Draw + input","Present + wait"};
+        const double values[]={simulation,categories[0],categories[1],categories[2],categories[3],categories[4],
+            categories[5],categories[6],categories[7],categories[8],categories[9],categories[10],categories[11],pixels,upload,draw,present};
+        for(int i=0;i<17;++i) {
+            const int y=45+i*22+(i>=13?8:0);
+            label(names[i],x+12,y,i==0?Accent:TextMain,18);
+            label(TextFormat("%.2f",values[i]),x+189,y,TextMuted,18);
+        }
+    }
+};
+
+// Approximate sRGB rendering of visible wavelengths; outside the visible
+// spectrum we use display conventions rather than claiming human vision.
+Color photonColor(double nm) {
+    if(nm>=780) return {110,25,40,255};
+    if(nm<.01) return WHITE;
+    if(nm<10) return {75,255,95,255};
+    if(nm<380) return {255,0,240,255};
+    double r=0,g=0,b=0;
+    if(nm<440) { r=(440-nm)/60; b=1; }
+    else if(nm<490) { g=(nm-440)/50; b=1; }
+    else if(nm<510) { g=1; b=(510-nm)/20; }
+    else if(nm<580) { r=(nm-510)/70; g=1; }
+    else if(nm<645) { r=1; g=(645-nm)/65; }
+    else r=1;
+    const double fade=nm<420 ? .35+.65*(nm-380)/40 : nm>700 ? .35+.65*(780-nm)/80 : 1.;
+    return {static_cast<unsigned char>(255*r*fade),static_cast<unsigned char>(255*g*fade),
+            static_cast<unsigned char>(255*b*fade),255};
+}
+
+// Combine nearby hot grains into a bounded number of glow sources. This
+// preserves a continuous aura without a radial draw call for every particle.
+Texture2D makeBlackbodyAuraTexture() {
+    constexpr int side=64;
+    std::array<Color,side*side> pixels{};
+    for(int y=0;y<side;++y) for(int x=0;x<side;++x) {
+        const float dx=(x+.5f-side*.5f)/(side*.5f),dy=(y+.5f-side*.5f)/(side*.5f);
+        const float opacity=std::clamp(1.f-std::sqrt(dx*dx+dy*dy),0.f,1.f);
+        pixels[y*side+x]=Color{255,255,255,static_cast<unsigned char>(std::lround(opacity*255))};
+    }
+    Texture2D texture=LoadTextureFromImage({pixels.data(),side,side,1,PIXELFORMAT_UNCOMPRESSED_R8G8B8A8});
+    SetTextureFilter(texture,TEXTURE_FILTER_BILINEAR);
+    return texture;
+}
+
+void drawBlackbodyAuras(const sim::Simulation& world,PixelWindow window,float zoom,bool interpolate,Texture2D aura) {
+    struct HotRegion { float x,y,temperature; };
+    const int spacing=std::max(3,int(std::ceil(8.f/zoom)));
+    const float left=window.left,top=window.top;
+    const float right=left+window.width*window.stride,bottom=top+window.height*window.stride;
+    std::unordered_map<std::uint64_t,HotRegion> regions;
+    regions.reserve(std::min<std::size_t>(world.particleCount(),4096));
+    for(const auto h:world.particles().activeHandles()) {
+        const auto* p=world.particles().get(h);
+        if(!p || p->temperature<=525.f) continue;
+        const float x=p->x()+.5f,y=p->y()+.5f;
+        const float margin=std::max(8.f,8.f/zoom);
+        if(x<left-margin || x>right+margin || y<top-margin || y>bottom+margin) continue;
+        const auto key=(std::uint64_t(unsigned(p->x()/spacing))<<32)|unsigned(p->y()/spacing);
+        auto [it,inserted]=regions.try_emplace(key,HotRegion{x,y,p->temperature});
+        if(!inserted && p->temperature>it->second.temperature) it->second={x,y,p->temperature};
+        if(interpolate && (inserted || it->second.temperature==p->temperature) && p->owner>=0) {
+            const auto off=world.field().grids[p->owner].displayOffset();
+            it->second.x=x+off.x; it->second.y=y+off.y;
+        }
+    }
+    std::vector<HotRegion> visible; visible.reserve(regions.size());
+    for(const auto& [key,region]:regions) { (void)key; visible.push_back(region); }
+    constexpr std::size_t budget=2500;
+    if(visible.size()>budget) {
+        std::nth_element(visible.begin(),visible.begin()+budget,visible.end(),[](const auto& a,const auto& b) {
+            return a.temperature>b.temperature;
+        });
+        visible.resize(budget);
+    }
+    for(const auto& region:visible) {
+        const auto glow=blackbodyGlow(region.temperature);
+        const float radius=std::max(glow.radius,6.f/zoom);
+        auto drawAura=[&](float r,float opacity) {
+            DrawTexturePro(aura,{0,0,float(aura.width),float(aura.height)},
+                           {region.x-r,region.y-r,2*r,2*r},{0,0},0,Fade(glow.color,opacity));
+        };
+        drawAura(radius,blackbodyAuraOpacity(glow.intensity));
+        const float extra=blackbodyAuraExtraOpacity(glow.intensity);
+        if(extra>0) drawAura(radius*.6f,extra);
+    }
+}
+
+bool pointInRect(Vector2 point, Rectangle rectangle) {
+    return CheckCollisionPointRec(point, rectangle);
+}
+
+bool shiftDown() {
+    return IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
+}
+
+std::string separatedNumber(long long n) {
+    auto value=std::to_string(n);
+    const std::size_t start=!value.empty() && value[0]=='-' ? 1 : 0;
+    if(value.size()-start<=4) return value;
+    for(std::size_t pos=value.size()-3;pos>start;pos-=3) {
+        value.insert(pos,",");
+        if(pos<start+4) break;
+    }
+    return value;
+}
+
+struct DebugSetting {
+    const char* title;
+    const char* unit;
+    int maximum;
+    int sim::SimulationSettings::*value;
+    void (sim::Simulation::*set)(int);
+    int minimum = 0;
+    bool wavelength = false;
+};
+constexpr DebugSetting Controls[] = {
+    {"Heat conductivity", "scale", 5000,
+     nullptr, nullptr},
+    {"Radiation sigma", "unit", 2000000,
+     &sim::SimulationSettings::radiationStrength, &sim::Simulation::setRadiationStrength},
+    {"Packet @ 1500C", "milliunit", 1000000,
+     &sim::SimulationSettings::packetEnergyMilli, &sim::Simulation::setPacketEnergyMilli, 1},
+    {"Photon speed", "cell", 16,
+     &sim::SimulationSettings::photonSpeed, &sim::Simulation::setPhotonSpeed, 1},
+    // Slider uses picometers for an integer range; typed input keeps the
+    // full fractional nanometer value in the simulation setting.
+    {"Paint wavelength", "nm", 100000000, nullptr, nullptr, 1, true},
+    {"Heat interval", "tick", 60,
+     &sim::SimulationSettings::heatInterval, &sim::Simulation::setHeatInterval, 1},
+    {"Impact heating", "scale", 50000,
+     &sim::SimulationSettings::impactHeating, &sim::Simulation::setImpactHeating},
+    {"Mass response", "tick", 240,
+     &sim::SimulationSettings::massResponse, &sim::Simulation::setMassResponse, 1},
+    {"Merger delay", "tick", 240,
+     &sim::SimulationSettings::mergerDelay, &sim::Simulation::setMergerDelay, 12},
+    {"Merge radius", "%", 200,
+     &sim::SimulationSettings::mergeRadiusPercent, &sim::Simulation::setMergeRadiusPercent, 1},
+    {"Min contact", "edges", 48,
+     &sim::SimulationSettings::contactWidth, &sim::Simulation::setContactWidth, 1},
+    {"Center step interval", "tick", 24,
+     &sim::SimulationSettings::centerResponse, &sim::Simulation::setCenterResponse, 1},
+    {"Formation mass", "mass", 5000,
+     &sim::SimulationSettings::formationMass, &sim::Simulation::setFormationMass, 100},
+    {"Max gravity radius", "cell", 1024,
+     &sim::SimulationSettings::gravityRadius, &sim::Simulation::setGravityRadius, 32},
+    {"Gravity drift", "%", 100,
+     &sim::SimulationSettings::driftPercent, &sim::Simulation::setDriftPercent},
+    {"Liquid search", "cell", sim::MaxLiquidSearchDistance,
+     &sim::SimulationSettings::liquidSearchDistance, &sim::Simulation::setLiquidSearchDistance},
+    {"Liquid delay", "tick", sim::MaxDelay,
+     &sim::SimulationSettings::liquidDelay, &sim::Simulation::setLiquidDelay},
+    {"Powder swap interval", "tick", sim::MaxDelay,
+     &sim::SimulationSettings::powderSwapInterval, &sim::Simulation::setPowderSwapInterval},
+    {"Powder friction", "%", 100,
+     &sim::SimulationSettings::powderFriction, &sim::Simulation::setPowderFriction},
+    {"Powder search", "cell", 12,
+     &sim::SimulationSettings::powderSearchDistance, &sim::Simulation::setPowderSearchDistance},
+    {"Powder exit weight", "%", 100,
+     &sim::SimulationSettings::powderExitWeight, &sim::Simulation::setPowderExitWeight}
+};
+constexpr int ControlCount = int(std::size(Controls));
+
+struct DebugPanel {
+    int selected = 0;
+    static constexpr int pitch = 78, visible = 324;
+    static constexpr int maxScroll = ControlCount * pitch - visible;
+    float scroll = 0;
+    bool dragging = false;
+    float scrollGrab = -1;
+    static constexpr float ratio = float(visible) / (ControlCount * pitch);
+    Rectangle scrollbar() const { return {panel().x + 405, list().y, 16, visible}; }
+    Rectangle thumb() const { return {scrollbar().x + 5, list().y + scroll * ratio, 6, visible * ratio}; }
+
+    Rectangle panel() const {
+        return {Sidebar + (GetScreenWidth() - Sidebar - 424) * 0.5f,
+                (GetScreenHeight() - 496) * 0.5f, 424, 496};
+    }
+    Rectangle restore() const { return {panel().x + 22, panel().y + 440, 380, 36}; }
+    bool trails = true;
+    bool stars = true, names = true, infrared = false;
+    Rectangle toggle(int i) const { return {panel().x + 22 + (i%4)*96, panel().y + 38+(i/4)*30, 92, 28}; }
+    Rectangle list() const { return {panel().x + 12, panel().y + 102, 398, visible}; }
+    Rectangle row(int i) const { return {panel().x + 22, list().y + i * pitch - scroll, 380, 64}; }
+    Rectangle button(int i, int sign) const {
+        return {row(i).x + (sign > 0 ? 346 : 0), row(i).y + 28, 34, 30};
+    }
+    Rectangle track(int i) const { return {row(i).x + 46, row(i).y + 39, 286, 8}; }
+
+    void adjust(sim::Simulation& world, int delta) {
+        const auto& c = Controls[selected];
+        if(c.wavelength) world.setPhotonWavelength(world.settings().photonWavelength+delta);
+        else if(!c.value) world.setHeatConductivityScale(world.settings().heatConductivityScale+delta*.0001);
+        else (world.*c.set)(world.settings().*c.value + delta);
+    }
+
+    void input(sim::Simulation& world, bool& blobs, Vector2 mouse, bool click) {
+        if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+            dragging = false;
+            scrollGrab = -1;
+        }
+        if (click && pointInRect(mouse, scrollbar())) {
+            const float offset = mouse.y - thumb().y;
+            scrollGrab = offset >= 0 && offset < thumb().height ? offset : thumb().height / 2;
+        }
+        if (scrollGrab >= 0) {
+            scroll = std::clamp((mouse.y - list().y - scrollGrab) / ratio, 0.0f, float(maxScroll));
+            return;
+        }
+        if (!dragging) {
+            scroll = std::clamp(scroll - GetMouseWheelMove() * 42, 0.0f, float(maxScroll));
+            if (IsKeyPressed(KEY_UP)) selected = (selected + ControlCount - 1) % ControlCount;
+            if (IsKeyPressed(KEY_DOWN)) selected = (selected + 1) % ControlCount;
+            if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_DOWN)) {
+                scroll = std::clamp(scroll, float((selected + 1) * pitch - visible), float(selected * pitch));
+            }
+            if (IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_MINUS) || IsKeyPressed(KEY_KP_SUBTRACT)) adjust(world, -1);
+            if (IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_EQUAL) || IsKeyPressed(KEY_KP_ADD)) adjust(world, 1);
+        }
+        if (click) {
+            if (pointInRect(mouse, restore())) {
+                world.restoreDefaults();
+                blobs = DefaultBlobs;
+                trails = true;
+                stars = true;
+                names = true;
+                world.setRandomNames(true);
+                infrared=false;
+                return;
+            }
+            if (pointInRect(mouse, toggle(0))) blobs = !blobs;
+            if (pointInRect(mouse, toggle(1))) trails = !trails;
+            if (pointInRect(mouse, toggle(2))) stars = !stars;
+            if (pointInRect(mouse, toggle(3))) names = !names;
+            if (pointInRect(mouse,toggle(4))) world.setRandomNames(!world.randomNames());
+            if (!pointInRect(mouse, list())) return;
+            for (int i = 0; i < ControlCount; ++i) {
+                if (!pointInRect(mouse, row(i))) continue;
+                selected = i;
+                const auto bar = track(i);
+                dragging = pointInRect(mouse, {bar.x - 8, bar.y - 12, bar.width + 16, 32});
+                for (int sign : {-1, 1}) if (pointInRect(mouse, button(i, sign))) adjust(world, sign);
+            }
+        }
+        if (dragging) {
+            const auto bar = track(selected);
+            const auto& c = Controls[selected];
+            const float fraction = std::clamp((mouse.x - bar.x) / bar.width, 0.0f, 1.0f);
+            const int value=int(std::lround(c.minimum + fraction * (c.maximum-c.minimum)));
+            if(c.wavelength) world.setPhotonWavelength(value*.001);
+            else if(!c.value) world.setHeatConductivityScale(value*.0001);
+            else (world.*c.set)(value);
+        }
+    }
+
+    void draw(const sim::Simulation& world, bool blobs) const {
+        const int x = int(panel().x), y = int(panel().y);
+        DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), Color{0, 0, 0, 125});
+        DrawRectangleRounded(panel(), 0.04f, 8, Panel);
+        DrawRectangleRoundedLines(panel(), 0.04f, 8, Accent);
+        label("SETTINGS", x + 22, y + 16, Accent);
+        label("PAUSED", x + 327, y + 16, TextMuted);
+        BeginScissorMode(int(list().x), int(list().y), int(list().width), visible);
+        for (int i = 0; i < ControlCount; ++i) {
+            const auto& c = Controls[i];
+            const int value = c.wavelength ? int(std::lround(world.settings().photonWavelength*1000)) :
+                c.value ? world.settings().*c.value : int(std::lround(world.settings().heatConductivityScale*10000));
+            const auto bar = track(i);
+            const auto color = i == selected ? Accent : TextMuted;
+            const int top = int(row(i).y);
+            label("[DEBUG]", x + 22, top, color);
+            label(c.title, x + 99, top);
+            std::string text;
+            if(c.wavelength) text=std::string(TextFormat("%.9g",world.settings().photonWavelength))+" nm";
+            else if(!c.value) text=TextFormat("%.4f",world.settings().heatConductivityScale);
+            else if(c.value==&sim::SimulationSettings::packetEnergyMilli) {
+                text=TextFormat("%.3f",value/1000.0);
+                while(text.find('.')!=std::string::npos && text.back()=='0') text.pop_back();
+                if(!text.empty() && text.back()=='.') text.pop_back();
+                const auto dot=text.find('.');
+                const auto integer=text.substr(0,dot);
+                text=separatedNumber(std::stoll(integer))+(dot==std::string::npos?"":text.substr(dot));
+            } else {
+                text=separatedNumber(value);
+                if(c.unit[0]=='%') text+="%";
+                else { text+=" "; text+=c.unit; if(value!=1 && std::string(c.unit)!="nm") text+="s"; }
+            }
+            label(text.c_str(), x + 402 - width(text.c_str()), top, color);
+            for (int sign : {-1, 1}) {
+                const auto b = button(i, sign);
+                DrawRectangleRec(b, PanelEdge);
+                label(sign < 0 ? "-" : "+", int(b.x) + 12, int(b.y) + 5);
+            }
+            DrawRectangleRec(bar, PanelEdge);
+            const float fill = bar.width * (value-c.minimum) / (c.maximum-c.minimum);
+            DrawRectangleRec({bar.x, bar.y, fill, bar.height}, color);
+            // Leave both ends visible even when the handle is at its default.
+            const int notch = int(std::lround(bar.x + bar.width * ((c.wavelength ? int(sim::SimulationSettings{}.photonWavelength*1000) : c.value ? sim::SimulationSettings{}.*c.value : 500)-c.minimum) / (c.maximum-c.minimum)));
+            DrawRectangle(notch - 1, int(bar.y) - 8, 3, 24, Color{255, 208, 110, 255});
+            DrawCircleV({bar.x + fill, bar.y + 4}, 8, TextMain);
+        }
+        EndScissorMode();
+        DrawRectangle(x + 411, int(list().y), 4, visible, PanelEdge);
+        DrawRectangleRec(thumb(), scrollGrab >= 0 || pointInRect(GetMousePosition(), scrollbar()) ? WHITE : Accent);
+        for (int i=0;i<7;++i) {
+            const auto box=toggle(i);
+            const bool on=i==0 ? blobs : i==1 ? trails : i==2 ? stars : i==3 ? names : i==4 ? world.randomNames() : i==5 ? world.settings().radiationEnabled : infrared;
+            DrawRectangleRec(box, PanelEdge);
+            if (pointInRect(GetMousePosition(), box)) DrawRectangleLinesEx(box, 1, Accent);
+            const char* title=i==0?"Blobs":i==1?"Trails":i==2?"Stars":i==3?"Names":i==4?"Rand names":i==5?"Radiate":"Show IR";
+            label(title, int(box.x)+3, int(box.y)+6,TextMain,13);
+            label(on ? "ON" : "OFF",int(box.x)+68,int(box.y)+6,on ? Accent : TextMuted,13);
+        }
+        const bool hover = pointInRect(GetMousePosition(), restore());
+        DrawRectangleRec(restore(), hover ? Color{37, 67, 94, 255} : PanelEdge);
+        if (hover) DrawRectangleLinesEx(restore(), 1, Accent);
+        const char* caption = "Restore to defaults";
+        label(caption, x + (424 - width(caption)) / 2, int(restore().y) + 7, Accent);
+    }
+};
+
+void sidebar(const sim::Simulation& world, int radius, int h, bool paused, int brushShape) {
+    label(TextFormat("Brush size  %d", radius), 16, 263);
+    const char* shape=brushShape==0?"CIRCLE":brushShape==1?"SQUARE":"SPARSE";
+    DrawRectangle(14,283,200,20,PanelEdge);
+    label(TextFormat("%s  [B]",shape),24,283,Accent,17);
+    DrawLine(16, 305, Sidebar - 16, 305, PanelEdge);
+    label(TextFormat("%d FPS", GetFPS()), 16, 323, Accent);
+    label(TextFormat("%zu particles", world.particleCount()), 16, 347);
+    label(TextFormat("%zu chunks", world.allocatedChunkCount()), 16, 371);
+    const char* asleep = TextFormat("%zu asleep", world.planetoid().grid.sleepingCount());
+    label(asleep, Sidebar - 16 - width(asleep, 18), 373, TextMuted, 18);
+    label(TextFormat("Tick %llu", static_cast<unsigned long long>(world.tickCount())), 16, 395);
+    DrawLine(16, 425, Sidebar - 16, 425, PanelEdge);
+    const Rectangle controls{14, 438, Sidebar - 28, 30};
+    DrawRectangleRec(controls, PanelEdge);
+    label("CONTROLS  ?", 24, 443, TextMuted, 18);
+    if (pointInRect(GetMousePosition(), controls)) {
+        const char* lines[] = {"Left / right: paint / erase", "Shift-click: inspect pixel or gravicenter",
+            "Shift + drag: pan    Wheel: zoom", "[ ] / Shift + wheel: size   B: shape",
+            "Space: pause    .: single step", "0 / 1 / 6 / 7: chunks / gravity / temp / normal",
+            "D: settings    P: timings    C: clear   N: names", "In D: Up/Down select, Left/Right adjust",
+            "Shift + right: erase connected   L: radiation",
+            "Shift-click SET TEMP / PHOTON / BREMS to configure"};
+        const int boxW=440, boxH=231;
+        const int x=std::clamp(int(GetMousePosition().x+12),Sidebar,GetScreenWidth()-boxW-6);
+        const int y=std::clamp(int(GetMousePosition().y+12),8,h-boxH-Strip-6);
+        DrawRectangle(x,y,boxW,boxH,Color{12,17,29,245});
+        DrawRectangleLines(x,y,boxW,boxH,Accent);
+        for(int i=0;i<10;++i) label(lines[i],x+12,y+8+i*21,TextMain,17);
+    }
+    DrawRectangle(14, h - 52, Sidebar - 28, 38, PanelEdge);
+    label(paused ? "PAUSED" : "RUNNING", 24, h - 42, paused ? Color{255,204,120,255} : Color{133,220,166,255});
+}
+
+struct ScenarioMenu {
+    bool open = false;
+    int scroll=0;
+    static constexpr const char* names[] = {"ACCRETION", "ORBIT", "FLYBY", "SAND + WATER", "FOUR MATERIALS", "PLANETOIDS"};
+    Rectangle button(int h) const { return {14,float(h-128),Sidebar-28,30}; }
+    void load(int index, sim::Simulation& world, Camera2D& camera, int w, int h) {
+        switch(index) {
+            case 0: world.seedAccretion(); break;
+            case 1: world.seedOrbit(); break;
+            case 2: world.seedFlyby(); break;
+            case 3: world.seedDemo(false); break;
+            case 4: world.seedDemo(true); break;
+            case 5: {
+                std::random_device rd;
+                const auto seed=(std::uint32_t(rd())<<16U)^std::uint32_t(rd())^std::uint32_t(GetTime()*1000000);
+                world.seedPlanetoids(seed);
+                break;
+            }
+        }
+        camera.target={world.planetoid().grid.width()*.5f,world.planetoid().grid.height()*.5f};
+        const float vw=float(w-Sidebar), vh=float(h-Strip);
+        float fitW=index==5?5960.f:index==2?900.f:520.f;
+        float fitH=index==5?3820.f:index==2?560.f:520.f;
+        if(index==5) for(const auto& g:world.field().grids) {
+            fitW=std::max(fitW,2*(std::abs(g.center.x-camera.target.x)+180));
+            fitH=std::max(fitH,2*(std::abs(g.center.y-camera.target.y)+180));
+        }
+        camera.zoom=std::min(vw/fitW,vh/fitH);
+
+        open=false;
+    }
+    bool input(Vector2 mouse, bool click, sim::Simulation& world, Camera2D& camera, int w, int h) {
+        if(IsKeyPressed(KEY_ESCAPE)) { open=false; return false; }
+        if(click && CheckCollisionPointRec(mouse,button(h))) { open=!open; return false; }
+        if(open && click && Palette::categoryHit(mouse)) { open=false; return false; }
+        if(!open || mouse.y<h-Strip || mouse.x<Sidebar) return false;
+        const auto wheel=GetMouseWheelMoveV();
+        scroll=std::clamp(scroll-int((wheel.x+wheel.y)*52),0,std::max(0,Sidebar+912-w));
+        if(!click) return false;
+        for(int i=0;i<int(std::size(names));++i) {
+            Rectangle tile{float(Sidebar+16+i*148-scroll),float(h-31),140,24};
+            if(CheckCollisionPointRec(mouse,tile)) { load(i,world,camera,w,h); return true; }
+        }
+        return false;
+    }
+    void draw(int w,int h) const {
+        auto b=button(h); const bool hover=CheckCollisionPointRec(GetMousePosition(),b);
+        DrawRectangleRec(b,open||hover?Color{37,67,94,255}:PanelEdge);
+        label("SCENARIOS",24,h-123,open||hover?Accent:TextMuted,18);
+        if(!open) return;
+        DrawRectangle(Sidebar,h-Strip,w-Sidebar,Strip,Panel);
+        BeginScissorMode(Sidebar,h-Strip,w-Sidebar,Strip);
+        for(int i=0;i<int(std::size(names));++i) {
+            Rectangle tile{float(Sidebar+16+i*148-scroll),float(h-31),140,24};
+            const bool hot=CheckCollisionPointRec(GetMousePosition(),tile);
+            DrawRectangleRec(tile,hot?Color{37,67,94,255}:PanelEdge);
+            label(names[i],int(tile.x)+6,int(tile.y)+3,hot?Accent:TextMain,17);
+        }
+        EndScissorMode();
+    }
+};
+
+std::uint32_t hash32(std::uint32_t x) {
+    x^=x>>16;x*=0x7feb352dU;x^=x>>15;x*=0x846ca68bU;x^=x>>16;return x;
+}
+void drawStarfield(Texture2D clouds,const Camera2D& camera,int width,int height) {
+    BeginScissorMode(Sidebar,0,width-Sidebar,height-Strip);
+    constexpr int tile=216;
+    const float drift=float(GetTime())*.32f;
+    const float panX=(camera.target.x-5120)*.006f, panY=(camera.target.y-5120)*.006f;
+    for(int i=0;i<2;++i) {
+        const float scale=i?1.f/6:1.f/9;
+        Rectangle source{panX+drift*(i?-.5f:1.f),panY+137*i+drift*.15f,
+                         width*scale,height*scale};
+        DrawTexturePro(clouds,source,{0,0,float(width),float(height)},{},0,
+                       i?Color{70,170,216,39}:Color{144,99,233,58});
+    }
+    const float cx=5120.f,cy=5120.f;
+    for(int layer=0;layer<3;++layer) {
+        const float factor=.018f+.032f*layer;
+        const float ox=(camera.target.x-cx)*camera.zoom*factor;
+        const float oy=(camera.target.y-cy)*camera.zoom*factor;
+        const int firstX=int(std::floor((Sidebar+ox)/tile))-1;
+        const int lastX=int(std::floor((width+ox)/tile))+1;
+        const int firstY=int(std::floor(oy/tile))-1;
+        const int lastY=int(std::floor((height-Strip+oy)/tile))+1;
+        for(int gy=firstY;gy<=lastY;++gy) for(int gx=firstX;gx<=lastX;++gx) {
+            const auto base=hash32(std::uint32_t(gx)*0x9e3779b9U^std::uint32_t(gy)*0x85ebca6bU^std::uint32_t(layer*131));
+            const float px=gx*tile+float(hash32(base+1)%tile)-ox;
+            const float py=gy*tile+float(hash32(base+2)%tile)-oy;
+            if(px<Sidebar||px>=width||py<0||py>=height-Strip) continue;
+            const bool glint=hash32(base+3)%4==0;
+            constexpr Color palette[]={{190,220,255,205},{255,221,189,190},{210,192,255,190},{152,226,255,200}};
+            const auto color=palette[hash32(base+4)%4];
+            const float pulse=glint?.35f+.65f*(.5f+.5f*std::sin(float(GetTime())*2.4f+float(base%1000))):1.f;
+            const auto tint=Fade(color,pulse);
+            DrawCircleV({px,py},glint?1.5f:1.f,tint);
+            if(glint) {
+                const float arm=(2.f+float(hash32(base+5)%4))*pulse;
+                DrawLineEx({px-arm,py},{px+arm,py},1,tint);
+                DrawLineEx({px,py-arm},{px,py+arm},1,tint);
+            }
+        }
+    }
+    EndScissorMode();
+}
+
+} // namespace
+
+int main() {
+    SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
+    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.15.3");
+    SetExitKey(KEY_NULL);
+    SetWindowMinSize(670, 604);
+    SetTargetFPS(60);
+    const Texture2D blackbodyAura=makeBlackbodyAuraTexture();
+    std::array<int,96> fontCodepoints{};
+    for(int i=0;i<95;++i) fontCodepoints[i]=32+i;
+    fontCodepoints[95]=0x00b0; // Celsius degree symbol in the photon readout.
+    font = LoadFontEx(TextFormat("%sassets/Jersey10-Regular.ttf", GetApplicationDirectory()), 21, fontCodepoints.data(), int(fontCodepoints.size()));
+    SetTextureFilter(font.texture, TEXTURE_FILTER_POINT);
+    Palette palette;
+    palette.load();
+    // Crossfade the extra noise margin into the opposite edges so a
+    // repeating tile has continuous contours without reflected shapes.
+    constexpr int side=512, margin=96, span=side+margin;
+    Image noise=GenImagePerlinNoise(span,span,73,91,6);
+    auto* samples=LoadImageColors(noise);
+    UnloadImage(noise);
+    Image mist=GenImageColor(side,side,WHITE);
+    auto* texels=static_cast<Color*>(mist.data);
+    auto fade=[](int i) {
+        float t=std::min(1.f,float(i)/margin);
+        return t*t*(3-2*t);
+    };
+    for(int y=0;y<side;++y) for(int x=0;x<side;++x) {
+        auto row=[&](int j) {
+            const auto* line=samples+j*span;
+            return x>=margin ? float(line[x].r) : std::lerp(float(line[x+side].r),float(line[x].r),fade(x));
+        };
+        const float value=y>=margin ? row(y) : std::lerp(row(y+side),row(y),fade(y));
+        const float fog=std::clamp((value-88.f)/120.f,0.f,1.f);
+        texels[y*side+x].a=static_cast<unsigned char>(51*std::round(5*fog*fog));
+    }
+    UnloadImageColors(samples);
+    Texture2D clouds=LoadTextureFromImage(mist);
+    UnloadImage(mist);
+    SetTextureFilter(clouds,TEXTURE_FILTER_POINT);
+    SetTextureWrap(clouds,TEXTURE_WRAP_REPEAT);
+    Timings timings;
+    bool showTimings = false, blobs = DefaultBlobs;
+    Brush brush;
+    bool painting = false, erasing = false;
+    bool meteorDragging=false, meteorLaunched=false;
+    Vector2 meteorStart{};
+    float wheelRemainder = 0;
+
+    sim::Simulation simulation(WorldSide, WorldSide);
+    ViewSelector views;
+    const auto& grid = simulation.planetoid().grid;
+    bool paused = false;
+    bool debugMenuOpen = false;
+    DebugPanel debugPanel;
+    ElementEditor editor;
+    BodyEditor bodyEditor;
+    ToolEditor toolEditor;
+    ScenarioMenu scenarios;
+    int brushRadius = 3;
+    double accumulator = 0.0;
+    double pausedHeatTime=0.0;
+
+    std::vector<Color> pixels;
+    Texture2D worldTexture{};
+    ChunkRenderer renderer;
+    PixelWindow previousWindow{};
+
+    Camera2D camera{};
+    camera.target = {grid.width() * 0.5f, grid.height() * 0.5f};
+    camera.offset = {Sidebar + (GetScreenWidth() - Sidebar) * 0.5f, (GetScreenHeight() - Strip) * 0.5f};
+    camera.rotation = 0.0f;
+    camera.zoom = 1.35f;
+    scenarios.load(5,simulation,camera,GetScreenWidth(),GetScreenHeight());
+
+    Vector2 previousMouse = GetMousePosition();
+    bool draggingCamera = false;
+
+    std::uint64_t lastRevision = 0;
+    unsigned lastSparkle = 0;
+    unsigned lastLiquidFrame = 0;
+    std::uint64_t lastThermalRevision=0, lastVisualRevision=0;
+    bool lastTemperatureView=false, lastIncandescentView=false;
+    TemperatureScale temperatureScale;
+    bool lastBlobs = false;
+    while (!WindowShouldClose()) {
+        const float frameTime = std::min(GetFrameTime(), 0.1f);
+        const int screenWidth = GetScreenWidth();
+        const int screenHeight = GetScreenHeight();
+        camera.offset = {Sidebar + (screenWidth - Sidebar) * 0.5f,
+                         (screenHeight - Strip) * 0.5f};
+
+        const Vector2 mouse = GetMousePosition();
+        const bool shift = shiftDown();
+        const bool overTimings=showTimings && pointInRect(mouse,{float(screenWidth-266),12,254,422});
+        const bool overWorld = !overTimings && mouse.x >= Sidebar && mouse.x < screenWidth &&
+                               mouse.y >= 0 && mouse.y < screenHeight - Strip;
+        const bool leftPress = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+
+        // Shift-click edits a configurable pixel. Give tiny anchors a
+        // small screen-space hit target, without enlarging the actual grain.
+        const bool wasEditing = editor.target || bodyEditor.target || toolEditor.kind;
+        if (toolEditor.kind) toolEditor.input(palette,simulation,mouse,leftPress);
+        else if (bodyEditor.target) bodyEditor.input(simulation,mouse,leftPress);
+        else if (wasEditing) editor.input(simulation, mouse, leftPress);
+        else if (!debugMenuOpen && overWorld && shift && leftPress) {
+            const auto at = GetScreenToWorld2D(mouse, camera);
+            auto h = grid.at(int(std::floor(at.x)), int(std::floor(at.y)));
+            if (!editor.open(simulation, h, mouse)) {
+                float nearest = 9;
+                sim::GravityGrid* selected=nullptr;
+                for (auto& g : simulation.planetoid().field.grids) {
+                    const auto p=g.origin();
+                    const float d = camera.zoom * std::hypot(at.x-p.x,at.y-p.y);
+                    if (d<nearest) { nearest=d; selected=&g; }
+                }
+                if (selected && selected->natural()) bodyEditor.open(simulation,*selected,mouse);
+                else if (selected) editor.open(simulation,selected->anchor,mouse);
+            }
+        }
+        const bool editing = wasEditing || editor.target || bodyEditor.target || toolEditor.kind;
+        if (editing) {
+            painting = erasing = draggingCamera = false;
+        } else {
+            // The debug panel is modal and always pauses simulation. Closing it
+            // leaves the simulation paused so changed parameters can be inspected.
+            if (IsKeyPressed(KEY_D) && !debugMenuOpen) {
+                debugMenuOpen = true;
+                painting = erasing = false;
+                paused = true;
+                draggingCamera = false;
+                debugPanel.dragging = false;
+                debugPanel.scrollGrab = -1;
+            } else if (debugMenuOpen && (IsKeyPressed(KEY_D) || IsKeyPressed(KEY_ESCAPE))) {
+                debugMenuOpen = false;
+                debugPanel.dragging = false;
+                debugPanel.scrollGrab = -1;
+            }
+
+            if (!debugMenuOpen) {
+                views.input();
+                if(IsKeyPressed(KEY_N)) debugPanel.names=!debugPanel.names;
+                if(scenarios.input(mouse,leftPress,simulation,camera,screenWidth,screenHeight)) {
+                    painting=erasing=draggingCamera=false;
+                    brush.reset();
+                }
+                else if(!scenarios.open) {
+                    const int config=shift && leftPress ? palette.configurationHit(mouse,screenWidth,screenHeight) : 0;
+                    palette.input(mouse, screenWidth, screenHeight, leftPress);
+                    if(config) { toolEditor.open(config,palette,simulation,mouse); painting=erasing=false; brush.reset(); }
+                }
+                if(IsKeyPressed(KEY_B) || (leftPress && pointInRect(mouse,{14,283,200,20}))) {
+                    brush.shape=static_cast<Brush::Shape>((brush.shape+1)%3);
+                    brush.reset();
+                }
+                if (IsKeyPressed(KEY_L)) simulation.setRadiationEnabled(!simulation.settings().radiationEnabled);
+                if (IsKeyPressed(KEY_P)) { showTimings = !showTimings; simulation.setProfiling(showTimings); }
+                if (IsKeyPressed(KEY_SPACE)) paused = !paused;
+                if (IsKeyPressed(KEY_C)) simulation.clearSpace();
+                if (IsKeyPressed(KEY_LEFT_BRACKET)) brushRadius = std::max(1, brushRadius - 1);
+                if (IsKeyPressed(KEY_RIGHT_BRACKET)) brushRadius = std::min(100, brushRadius + 1);
+            } else {
+                debugPanel.input(simulation, blobs, mouse, leftPress);
+            }
+
+        }
+        const bool modal = debugMenuOpen || editing;
+        // Shift + left-button drag pans; an ordinary left drag paints.
+        if (!modal && overWorld) {
+            if (leftPress) {
+                draggingCamera = shift;
+                painting = !shift;
+            }
+            if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) {
+                if(shift) {
+                    const auto point=GetScreenToWorld2D(mouse,camera);
+                    simulation.eraseConnected(int(std::floor(point.x)),int(std::floor(point.y)));
+                    erasing=false;
+                } else erasing=true;
+            }
+        }
+        if (IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) draggingCamera = false;
+        if (draggingCamera && shift && IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+            const Vector2 delta{mouse.x - previousMouse.x, mouse.y - previousMouse.y};
+            camera.target.x -= delta.x / camera.zoom;
+            camera.target.y -= delta.y / camera.zoom;
+        }
+
+        const float wheel = GetMouseWheelMove();
+        if (!modal && overWorld && shift && wheel != 0) {
+            wheelRemainder -= wheel;
+            const int delta = int(wheelRemainder);
+            wheelRemainder -= delta;
+            brushRadius = std::clamp(brushRadius + delta, 1, 100);
+        } else if (!modal && overWorld && wheel != 0) {
+            const Vector2 worldBeforeZoom = GetScreenToWorld2D(mouse, camera);
+            camera.zoom = std::clamp(camera.zoom * std::pow(1.12f, wheel), 0.035f, 12.0f);
+            const Vector2 worldAfterZoom = GetScreenToWorld2D(mouse, camera);
+            camera.target.x += worldBeforeZoom.x - worldAfterZoom.x;
+            camera.target.y += worldBeforeZoom.y - worldAfterZoom.y;
+        }
+
+        camera.target.x = std::clamp(camera.target.x, 0.0f, float(grid.width()));
+        camera.target.y = std::clamp(camera.target.y, 0.0f, float(grid.height()));
+        const int sign = palette.gravitySign();
+        const auto cursor = GetScreenToWorld2D(mouse, camera);
+        const bool held = painting && !erasing && !shift && !modal && overWorld &&
+                          !draggingCamera && IsMouseButtonDown(MOUSE_BUTTON_LEFT);
+        simulation.setGravityTool(int(std::floor(cursor.x)), int(std::floor(cursor.y)), brushRadius,
+                                  held ? sign : 0);
+        simulation.pushTool({cursor.x,cursor.y}, held && palette.pushing() ? brushRadius : 0);
+        if(leftPress && held && palette.meteorTool()) {
+            meteorStart=cursor;
+            meteorDragging=simulation.meteorEdge({cursor.x,cursor.y});
+            meteorLaunched=false;
+        }
+        if(held && palette.meteorTool() && meteorDragging && !meteorLaunched) {
+            const Vector2 delta{cursor.x-meteorStart.x,cursor.y-meteorStart.y};
+            if(std::hypot(delta.x,delta.y)*camera.zoom>=8.f) {
+                simulation.spawnMeteorShower({meteorStart.x,meteorStart.y},{delta.x,delta.y},palette.meteorCount());
+                meteorLaunched=true;
+            }
+        }
+        if(!held || !palette.meteorTool()) meteorDragging=false;
+        if (held && palette.stopping()) simulation.stopTool({cursor.x,cursor.y},brushRadius);
+        if(leftPress && held && palette.planetTool()) simulation.placePlanetoid(int(cursor.x),int(cursor.y));
+        const auto applyThermal=[&] {
+            if(!held || !palette.thermalSign()) return;
+            const int cx=int(std::floor(cursor.x)),cy=int(std::floor(cursor.y));
+            const int low=-(brushRadius-1)/2, high=brushRadius/2;
+            for(int y=low;y<=high;++y) for(int x=low;x<=high;++x)
+                if(Brush::contains(x,y,brushRadius,brush.shape))
+                    simulation.addHeat(cx+x,cy+y,palette.thermalSign()*brushRadius*.25f);
+        };
+        if(paused && !modal && held && palette.thermalSign()) {
+            pausedHeatTime+=frameTime;
+            while(pausedHeatTime>=FixedStep) {
+                applyThermal();
+                simulation.updatePhases();
+                pausedHeatTime-=FixedStep;
+            }
+        } else pausedHeatTime=0;
+        const double start = GetTime();
+        int steps = 0;
+        std::array<double,Timings::count> frameCategories{};
+        double frameTickTotal=0;
+        auto recordTick=[&] {
+            if(!showTimings) return;
+            const auto& sample=simulation.timings();
+            frameTickTotal+=sample.total;
+            for(std::size_t i=0;i<frameCategories.size();++i) frameCategories[i]+=sample.ms[i];
+        };
+        if (!modal && IsKeyPressed(KEY_PERIOD) && paused) {
+            applyThermal();
+            simulation.step();
+            recordTick();
+            ++steps;
+        }
+        if (!paused && !modal) {
+            accumulator += frameTime;
+            while (accumulator >= FixedStep) {
+                applyThermal();
+                simulation.step();
+                recordTick();
+                accumulator -= FixedStep;
+                ++steps;
+                // Keep fixed physics steps. Discard overdue whole ticks
+                // when catch-up would consume another frame of input time.
+                if (steps >= 2 || GetTime()-start >= FixedStep) {
+                    accumulator = std::fmod(accumulator,FixedStep);
+                    break;
+                }
+            }
+        }
+
+        const double stepped = GetTime();
+        const unsigned sparkle = static_cast<unsigned>(stepped * 24);
+        const unsigned liquidFrame = static_cast<unsigned>(stepped * 5);
+        const auto revision = simulation.planetoid().grid.revision();
+        const auto origin = GetScreenToWorld2D({Sidebar, 0}, camera);
+        const auto window = pixelWindow(origin.x, origin.y, screenWidth - Sidebar, screenHeight - Strip, camera.zoom);
+        const bool temperatureView=views.current==View::Temperature;
+        const bool incandescentView=views.current==View::Normal;
+        const bool redraw = temperatureView!=lastTemperatureView || incandescentView!=lastIncandescentView ||
+                            ((temperatureView || incandescentView) && simulation.thermalRevision()!=lastThermalRevision) ||
+                            simulation.visualRevision()!=lastVisualRevision || window != previousWindow || revision != lastRevision ||
+                            sparkle != lastSparkle || liquidFrame != lastLiquidFrame || blobs != lastBlobs;
+        const bool interpolate = window.stride==1 && !paused && !modal && !painting && views.current!=View::Chunks;
+        if (window.stride == 1) renderer.prepare(simulation, window, blobs, sparkle, liquidFrame, interpolate,temperatureView,temperatureScale,incandescentView);
+        else if (redraw) rasterize(pixels, simulation, blobs, sparkle, window, liquidFrame,temperatureView,temperatureScale,incandescentView);
+        previousWindow = window;
+        lastRevision = revision;
+        lastTemperatureView=temperatureView;
+        lastIncandescentView=incandescentView;
+        lastThermalRevision=simulation.thermalRevision();
+        lastVisualRevision=simulation.visualRevision();
+        lastSparkle = sparkle;
+        lastLiquidFrame = liquidFrame;
+        lastBlobs = blobs;
+        const double prepared = GetTime();
+        if (window.stride == 1) renderer.upload();
+        else if (window.width != worldTexture.width || window.height != worldTexture.height) {
+            if (worldTexture.id) UnloadTexture(worldTexture);
+            // The vector owns the image data. Loading the texture copies it to the GPU.
+            worldTexture = LoadTextureFromImage({pixels.data(), window.width, window.height, 1,
+                                                PIXELFORMAT_UNCOMPRESSED_R8G8B8A8});
+            SetTextureFilter(worldTexture, TEXTURE_FILTER_POINT);
+        } else if (redraw) UpdateTexture(worldTexture, pixels.data());
+        const double uploaded = GetTime();
+
+        BeginDrawing();
+        ClearBackground(Background);
+        if(debugPanel.stars && views.current==View::Normal) drawStarfield(clouds,camera,screenWidth,screenHeight);
+
+        BeginMode2D(camera);
+        const Color tint = views.current == View::Gravity ? Color{178,185,200,200} : WHITE;
+        if(incandescentView) drawBlackbodyAuras(simulation,window,camera.zoom,interpolate,blackbodyAura);
+        if (window.stride == 1) renderer.draw(tint);
+        else DrawTextureEx(worldTexture, {float(window.left), float(window.top)}, 0, float(window.stride), tint);
+        // Far-away single pixels are subpixel-sized; skip this whole pass.
+        // At high packet counts, sample drawing (never simulation) and avoid
+        // expensive radial gradients once their screen-space benefit is small.
+        const auto& photons=simulation.photons();
+        if(camera.zoom>=.125f) {
+            const std::size_t pixelStride=std::max<std::size_t>(1,(photons.size()+11999)/12000);
+            const bool glow=camera.zoom>=1.f && photons.size()<=12000;
+            const double left=window.left,top=window.top;
+            const double right=left+window.width*window.stride,bottom=top+window.height*window.stride;
+            // Select the shortest wavelengths first when the trail budget is
+            // exceeded; photon energy per packet is proportional to 1/lambda.
+            std::vector<std::size_t> trails;
+            if(views.current==View::Temperature) {
+                for(std::size_t i=0;i<photons.size();++i) {
+                    const auto& p=photons[i];
+                    if(p.x>=left-1920 && p.y>=top-1920 && p.x<=right+1920 && p.y<=bottom+1920) trails.push_back(i);
+                }
+                if(trails.size()>2500) {
+                    std::nth_element(trails.begin(),trails.begin()+2500,trails.end(),[&](auto a,auto b) {
+                        return photons[a].wavelength<photons[b].wavelength;
+                    });
+                    trails.resize(2500);
+                }
+            }
+            std::vector<bool> selectedTrail(photons.size());
+            for(auto i:trails) selectedTrail[i]=true;
+            int highEnergyGlows=0;
+            for(std::size_t index=0;index<photons.size();++index) {
+                const auto& photon=photons[index];
+                if(photon.wavelength>=780 && !debugPanel.infrared && views.current!=View::Temperature) continue;
+                const bool inView=photon.x>=left-4 && photon.y>=top-4 && photon.x<=right+4 && photon.y<=bottom+4;
+                // A fast photon can leave a visible trail even after its head
+                // has moved off screen; 1,920 is 120 ticks at max speed 16.
+                const bool trailNear=photon.x>=left-1920 && photon.y>=top-1920 &&
+                                     photon.x<=right+1920 && photon.y<=bottom+1920;
+                const bool drawTrail=selectedTrail[index] && trailNear;
+                const bool drawPixel=inView && index%pixelStride==0;
+                if(!drawTrail && !drawPixel) continue;
+                const auto color=photonColor(photon.wavelength);
+                if(drawTrail) {
+                    const double now=double(simulation.radiationTick());
+                    const double cutoff=std::max(0.,now-120.);
+                    auto previous=photon.trailStart;
+                    auto segment=[&](sim::PhotonTrailPoint end) {
+                        const double a=double(previous.tick), b=double(end.tick);
+                        if(b>=cutoff && b>a) {
+                            const float t=float(std::clamp((cutoff-a)/(b-a),0.,1.));
+                            const Vector2 from{previous.x+(end.x-previous.x)*t,previous.y+(end.y-previous.y)*t};
+                            const Vector2 to{end.x,end.y};
+                            if(std::max(from.x,to.x)>=left && std::min(from.x,to.x)<=right &&
+                               std::max(from.y,to.y)>=top && std::min(from.y,to.y)<=bottom)
+                                DrawLineEx(from,to,std::max(.35f,1.f/camera.zoom),Fade(color,.34f));
+                        }
+                        previous=end;
+                    };
+                    for(const auto& point:photon.trail) segment(point);
+                    segment({float(photon.x),float(photon.y),simulation.radiationTick()+1});
+                }
+                if(drawPixel) {
+                    if(photon.wavelength<380 && highEnergyGlows<2048) {
+                        DrawCircleGradient({float(photon.x),float(photon.y)},8.0f,Fade(color,.85f),Fade(color,0));
+                        ++highEnergyGlows;
+                    } else if(glow) DrawCircleGradient({float(photon.x),float(photon.y)},3.0f,Fade(color,.48f),Fade(color,0));
+                    DrawRectangle(int(photon.x),int(photon.y),1,1,Fade(color,.82f));
+                }
+            }
+        }
+        if (views.current == View::Chunks) drawChunks(simulation, window, camera.zoom);
+        if (views.current == View::Gravity) drawGravity(simulation, window, camera.zoom, interpolate, debugPanel.trails);
+        EndMode2D();
+        if(debugPanel.names) {
+            BeginScissorMode(Sidebar,0,screenWidth-Sidebar,screenHeight-Strip);
+            for(const auto& g:simulation.field().grids) {
+                if(!g.natural()) continue;
+                // Sample the silhouette along the label's midline in local cells.
+                int edge=std::min(sim::GravityGrid::Mid-1,g.rail.range);
+                while(edge>0 && !g.at(edge,0)) --edge;
+                const auto off=interpolate?g.displayOffset():sim::Vec2{};
+                const auto pos=GetWorldToScreen2D({g.center.x+off.x+edge+1,g.center.y+off.y},camera);
+                const int x=int(pos.x)+8, y=int(pos.y)-9;
+                DrawRectangle(x-4,y-2,width(g.name.c_str(),24)+8,28,Color{7,13,29,180});
+                label(g.name.c_str(),x,y,ColorFromHSV(g.hue,.42f,1),24);
+            }
+            EndScissorMode();
+        }
+
+        // A screen-space glow keeps single-pixel anchors visible when zoomed out.
+        if (views.current != View::Gravity && views.current != View::Temperature) {
+            for (const auto& g : simulation.field().grids) {
+                if (!g.anchor) continue;
+                const auto pos = GetWorldToScreen2D({g.origin().x, g.origin().y}, camera);
+                DrawCircleGradient(pos, 5 + camera.zoom,
+                                   Color{25, 155, 255, 126}, Color{0, 70, 255, 0});
+                DrawRectangleV({pos.x - camera.zoom / 2, pos.y - camera.zoom / 2},
+                               {camera.zoom, camera.zoom}, grain(sim::Material::Grail, 0, 0));
+            }
+        }
+
+        // Include the release position, then end the stroke. Leaving the
+        // canvas also breaks interpolation so re-entry cannot draw a chord.
+        bool stroked = false;
+        if (!modal && !draggingCamera && overWorld) {
+            const Vector2 world = GetScreenToWorld2D(mouse, camera);
+            const int cellX = static_cast<int>(std::floor(world.x));
+            const int cellY = static_cast<int>(std::floor(world.y));
+            if (cellX >= 0 && cellY >= 0 && cellX < grid.width() && cellY < grid.height()) {
+                const Vector2 screen = GetWorldToScreen2D({cellX + 0.5f, cellY + 0.5f}, camera);
+                BeginMode2D(camera);
+                const int low=-(brushRadius-1)/2, high=brushRadius/2;
+                for(int by=low;by<=high;++by) for(int bx=low;bx<=high;++bx) {
+                    if(!Brush::contains(bx,by,brushRadius,brush.shape)) continue;
+                    const float x=float(cellX+bx), y=float(cellY+by);
+                    const Color outline{220,230,245,200};
+                    const float thickness=1.f/camera.zoom;
+                    if(!Brush::contains(bx-1,by,brushRadius,brush.shape)) DrawLineEx({x,y},{x,y+1},thickness,outline);
+                    if(!Brush::contains(bx+1,by,brushRadius,brush.shape)) DrawLineEx({x+1,y},{x+1,y+1},thickness,outline);
+                    if(!Brush::contains(bx,by-1,brushRadius,brush.shape)) DrawLineEx({x,y},{x+1,y},thickness,outline);
+                    if(!Brush::contains(bx,by+1,brushRadius,brush.shape)) DrawLineEx({x,y+1},{x+1,y+1},thickness,outline);
+                }
+
+                EndMode2D();
+                if (sign && !erasing) {
+                    const Color tint = sign > 0 ? Color{113,255,170,255} : Color{255,129,171,255};
+                    DrawLineEx({screen.x-4,screen.y}, {screen.x+4,screen.y}, 2, tint);
+                    if (sign > 0) DrawLineEx({screen.x,screen.y-4}, {screen.x,screen.y+4}, 2, tint);
+                    if (held && views.current != View::Gravity)
+                        DrawCircleLinesV(screen, simulation.field().tool.range() * camera.zoom, Fade(tint, 0.45f));
+                }
+                const bool allowed=Brush::allowedAtZoom(float(screenWidth-Sidebar),camera.zoom,palette.isToolCategory(),erasing);
+                if(!allowed && !palette.isToolCategory()) {
+                    const char* hint="ZOOM IN TO PLACE";
+                    const int hx=std::clamp(int(mouse.x)+12,Sidebar,screenWidth-width(hint,17)-8);
+                    const int hy=std::clamp(int(mouse.y)+12,0,screenHeight-Strip-22);
+                    DrawRectangle(hx-4,hy-2,width(hint,17)+8,21,Color{12,17,29,220});
+                    label(hint,hx,hy,TextMuted,17);
+                }
+                if(palette.meteorTool() && !simulation.meteorEdge({world.x,world.y}) && !meteorDragging) {
+                    const char* hint="SWIPE NEAR WORLD EDGE";
+                    const int hx=std::clamp(int(mouse.x)+12,Sidebar,screenWidth-width(hint,17)-8);
+                    const int hy=std::clamp(int(mouse.y)+12,0,screenHeight-Strip-22);
+                    DrawRectangle(hx-4,hy-2,width(hint,17)+8,21,Color{12,17,29,220});
+                    label(hint,hx,hy,TextMuted,17);
+                }
+                if (allowed && (erasing || (!sign && !palette.pushing() && !palette.stopping() && !palette.planetTool() && !palette.meteorTool() && !palette.thermalSign() && !shift && painting))) {
+                    brush.stroke(simulation, palette.paintMaterial(), erasing, cellX, cellY, brushRadius, palette.mixing(),palette.paintOrigin(),palette.photonTool(),
+                                 palette.setTemperatureTool(),palette.targetTemperature(),palette.photonWeight());
+                    if(!erasing && paused && palette.setTemperatureTool()) simulation.updatePhases();
+                    stroked = true;
+                }
+            }
+        }
+        if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) painting = false;
+        if (!IsMouseButtonDown(MOUSE_BUTTON_RIGHT)) erasing = false;
+        if (!stroked || (!painting && !erasing)) brush.reset();
+
+        if(overWorld) {
+            const int wx=int(std::floor(cursor.x)),wy=int(std::floor(cursor.y));
+            const auto* hovered=simulation.particles().get(grid.at(wx,wy));
+            const auto* light=simulation.photonAt(wx,wy);
+            const char* name="Empty";
+            if(hovered) name=materialName(hovered->material);
+            if(hovered && hovered->material==sim::Material::Lava && hovered->phaseOrigin!=sim::Material{}) {
+                for(const auto& e:Elements) if(e.material==hovered->phaseOrigin) { name=TextFormat("LAVA (%s)",e.name); break; }
+            }
+            std::string prefix, wave, suffix;
+            bool wavelengthWarning=false;
+            if(light) {
+                if(hovered) prefix=TextFormat("%s %.1f C  +  ",name,hovered->temperature);
+                prefix+=TextFormat("PHOTON %d x%.0f  ",sim::PhotonElementId,light->weight);
+                const auto shown=photonWavelengthLabel(light->wavelength);
+                wave=shown.text; wavelengthWarning=shown.warning;
+                const auto count=simulation.photonCountAt(wx,wy);
+                // Equivalent temperature rise if this complete photon pixel
+                // is absorbed by one ordinary water pixel; no temperature cap.
+                suffix=TextFormat("  (+%.3g\xc2\xb0" "C)",light->waterTemperatureRise());
+                if(count>1) suffix+=TextFormat("  (%zu packets)",count);
+                if(!hovered) suffix+=TextFormat("  (%d, %d)",wx,wy);
+            } else if(hovered) prefix=TextFormat("%s  %.1f C  (%d, %d)",name,hovered->temperature,wx,wy);
+            else prefix=TextFormat("%s  (%d, %d)",name,wx,wy);
+            const int prefixWidth=width(prefix.c_str(),18),waveWidth=width(wave.c_str(),18);
+            const int totalWidth=prefixWidth+waveWidth+width(suffix.c_str(),18);
+            const int left=screenWidth-totalWidth-18;
+            const int top=showTimings ? 442 : 8;
+            DrawRectangle(left-6,top,totalWidth+12,24,Color{12,17,29,220});
+            label(prefix.c_str(),left,top+3,TextMain,18);
+            if(!wave.empty()) label(wave.c_str(),left+prefixWidth,top+3,
+                                    wavelengthWarning ? Color{255,65,75,255} : TextMain,18);
+            if(!suffix.empty()) label(suffix.c_str(),left+prefixWidth+waveWidth,top+3,TextMain,18);
+        }
+        if(temperatureView) {
+            const int left=Sidebar+14, top=14, barWidth=std::min(350,screenWidth-Sidebar-35);
+            DrawRectangle(left-7,top-4,barWidth+14,44,Color{12,17,29,220});
+            for(int x=0;x<barWidth;++x) {
+                const float t=float(x)/std::max(1,barWidth-1);
+                DrawRectangle(left+x,top,1,10,temperatureScale.color(temperatureScale.valueAt(t)));
+            }
+            for(float temp : {sim::MinTemperature,-100.f,0.f,100.f,200.f,1000.f,sim::MaxTemperature}) {
+                const int x=left+int(temperatureScale.position(temp)*(barWidth-1));
+                DrawLine(x,top+10,x,top+14,TextMain);
+                const char* caption=TextFormat("%.0f",temp);
+                const int labelX=std::clamp(x-width(caption,14)/2,left,left+barWidth-width(caption,14));
+                label(caption,labelX,top+15,TextMain,14);
+            }
+            label("C",left+barWidth-7,top+28,TextMuted,13);
+        }
+        palette.draw(screenWidth, screenHeight, sparkle);
+        sidebar(simulation, brushRadius, screenHeight, paused || editing,brush.shape);
+        scenarios.draw(screenWidth,screenHeight);
+        views.draw(screenHeight);
+        if (showTimings) timings.display(screenWidth - 266);
+        if (toolEditor.kind) toolEditor.draw();
+        if (bodyEditor.target) bodyEditor.draw();
+        if (editor.target) editor.draw();
+        if (debugMenuOpen) debugPanel.draw(simulation, blobs);
+
+        const double drawn = GetTime();
+        EndDrawing();
+        timings.add(start, stepped, prepared, uploaded, drawn, GetTime(),steps,frameCategories,frameTickTotal);
+        previousMouse = mouse;
+    }
+
+    UnloadTexture(blackbodyAura);
+    UnloadTexture(clouds);
+    palette.unload();
+    UnloadFont(font);
+    renderer.clear();
+    if (worldTexture.id) UnloadTexture(worldTexture);
+    CloseWindow();
+    return 0;
+}

@@ -1,0 +1,528 @@
+# Planetoids changelog
+
+## 0.15 Impact heating
+
+### 0.15.3
+
+- Give meteors irregular, elongated outlines while retaining their approximate mass, and soften iridium and glass sparkles.
+- Add cryolite, a rare blue-white meteor fleck and powder that stays at absolute zero and steadily draws heat from neighboring matter.
+
+### 0.15.2
+
+- Keep gravicenters with their surviving mass after high-speed impacts, retire centers whose matter has transferred into another body, and prevent isolated dense dust grains from linking a dispersed cloud into a false source.
+- Reduce typical meteor mass to roughly 1,000–2,000, retaining occasional larger examples and respecting the configured formation threshold.
+
+### 0.15.1 (a special treat for chat!)
+
+- Add a configurable METEORS tool: swipe near the world edge to launch a spaced shower of small self-gravitating bodies at 0.25–3 cells per tick. Fast bodies sweep each intervening cell for collisions.
+- Add heavy iridium, osmium and lead powders, with animated metallic sparkles, plus sulfur flecks for future reactions. Each has a molten state.
+- Preserve swipe direction when Push reaches its speed limit.
+
+### 0.15.0
+
+- Heat contacting particles on distinct planetoid grids immediately, with continued heating while their relative motion presses them together. Heat scales with the square of the closing speed and can be tuned or disabled in settings.
+- Apply resulting phase changes in the same tick; loose particles and grains on the same grid do not produce impact heat.
+
+## 0.14 Blackbody radiation
+
+### 0.14.15
+
+- Render blackbody auras using a shared radial texture and cache the quantized glow colors used for hot particles, reducing per-frame rendering work.
+
+### 0.14.14
+
+- Show a photon pixel's energy as its equivalent temperature increase for one standard water pixel in the hover readout.
+- Assign PHOTON the reserved element number 24 and allow fractional photon wavelengths down to 0.001 nm in its editor.
+
+### 0.14.13
+
+- Reach the former maximum glow size and brightness at 5,000°C, with a larger and brighter bloom above that temperature.
+
+### 0.14.12
+
+- Add a normal-view incandescent glow beginning at 525°C, with temperature-based red-to-white color and a brighter, larger aura for hotter matter.
+- Group nearby hot pixels for rendering and cache quantized surface colors to limit rendering cost.
+
+### 0.14.11
+
+- Prevent material and photon dispensing when the viewport is wider than 5,000 world cells; tools and erasing still work.
+- Give bremsstrahlite a per-grain countdown of 100–300 successful emissions (including blackbody), after which it becomes inert and gray-green.
+- Reduce its default bundle to one packet, with eight times the configured amount for UV.
+
+### 0.14.10
+
+- Preserve each particle's mass across melting and freezing, while keeping the current material density for buoyancy. Use conserved mass for gravity, conduction and radiation heat capacity.
+- Correct the doubled orbital velocity inherited by particles released from moving planetoid grids, including while the source remains intact.
+- Add a heated olivine moon reproduction with radiation on and off, plus phase-mass, thermal-energy and released-velocity checks.
+
+### 0.14.9
+
+- Move BREMS into the Radiation category alongside PHOTON. Set its default bundle to five packets and use four times that setting for UV emissions.
+- Show wavelengths below 1 nm in picometers with a red hover readout.
+
+### 0.14.8
+
+- Sample bremsstrahlite wavelengths uniformly in log wavelength and reduce its default bundle to 10 packets.
+
+### 0.14.7
+
+- Limit bremsstrahlite emissions to wavelengths of 0.005 nm or longer, while continuing to sample uniformly in frequency.
+
+### 0.14.6
+
+- Let unabsorbed photon energy continue through matter when a cell reaches the temperature ceiling, preventing repeated reversals and trapping in liquids.
+- Account for the temperature change actually representable by each particle when deducting absorbed energy.
+
+### 0.14.5
+
+- Raise default radiation sigma to 250,000; format large settings with commas and show packet energy in ordinary units.
+- Prioritize high-frequency photon trails and distinguish UV, X-ray, and gamma photons with bright colored glows.
+- Add light-green bremsstrahlite powder, which emits independently of temperature on a random 40–120 tick schedule; shift-click its palette tile to configure packet count.
+
+### 0.14.4
+
+- Raise the global limit on simulated photon pixels from 50,000 to 100,000. Each pixel can represent a bundle of many photons.
+- Scale packets per pixel with the square root of absolute temperature, calibrated to the prior settings at 1500°C; preserve expected heat flux and wavelength distribution.
+
+### 0.14.3
+
+- Add a SET TEMP brush with a shift-click numeric editor, including while paused.
+- Add a shift-click photon editor for wavelength and photons per packet; painted photons can use infrared wavelengths up to 100,000 nm.
+- Add statistical checks of the blackbody photon spectrum and average emitted energy, including the low-energy limit.
+
+### 0.14.2
+
+- Increase default radiation strength, average packet energy, and the photon energy constant by 1,000×. The expected packet count stays the same while each packet transfers more heat.
+- Rotate emission order to avoid favoring one side of a body when the 50,000-packet budget is full, and clarify photon bundle and overlap counts on hover.
+- Test radiative heating between bodies and the relationship between emission rate and packet energy.
+- Reduce photon rendering work at distant zooms and high packet counts, while continuing to simulate every packet.
+
+### 0.14.1
+
+- Let photon packets overlap and pass through each other; show bundle weight and packet count on hover.
+- Add glowing photon auras and 120-tick trails in temperature view; halve default photon speed.
+- Increase default packet frequency tenfold without increasing expected heat loss, with a Packet energy control for tuning. Adjust the photon energy unit so the represented bundle counts remain convenient.
+
+### 0.14.0
+
+- Add a global photon layer, a Radiation palette, wavelength colors, straight-line motion and interactions with matter, including absorption, scattering and transmission.
+- Add toggleable blackbody emission with a configurable Stefan–Boltzmann strength, photon speed and brush wavelength; photon packets preserve the sampled spectrum while carrying adjustable energy.
+- Show infrared in temperature view and optionally elsewhere, and profile radiation separately.
+
+## 0.13 Temperature
+
+### 0.13.7
+
+- Start with the randomized Planetoids scenario.
+
+
+### 0.13.6
+
+- Keep phase-change and changing-source wakeups local to affected chunks and gravity fields. Distant planets can stay asleep while one planet melts or refreezes.
+- Let palette-category clicks close the Scenarios strip and select the category. Prevent pointer input passing through the timing panel and move the hover readout below it.
+- Add a regression for a distant sleeping planet during melting and source-strength changes, plus field expansion reaching that planet.
+
+### 0.13.5
+
+- Expand the P timing panel with exclusive frame totals for powder, liquid, debris, heat, phase changes, N-body gravity, sources, transport, ownership, scheduling and other work.
+- Collect detailed per-particle timings only while the timing panel is open.
+
+### 0.13.4
+
+- Profile heat conduction and phase changes separately, and add a mixed-material melting and freezing benchmark.
+- Add a Heat interval setting, default five ticks. Chunks process different ticks and transfer the equivalent of the interval in heat.
+- Cache material-pair conductivity coefficients and skip unchanged temperature updates. In a local 12,853-particle profile, mean conduction fell from 0.58–0.75 ms/tick to 0.07–0.08 ms/tick across melting and cooling windows.
+
+### 0.13.3
+
+- Heat and cool while paused at the same time-based rate, and increase maximum brush diameter to 100.
+- Give −100 to 200 °C more of the continuous temperature spectrum and add a temperature legend.
+- Assign negative internal IDs to generic phase variants and add persistent Frozen and Molten palette selectors.
+
+### 0.13.2
+
+- Add ice, carbon, glass, obsidian, lava and distinct molten or frozen material states, with temperature-driven transitions and material-specific update logic.
+- Lava remembers its source rock and becomes obsidian after rapid cooling. Phase changes preserve particles and wake their chunks.
+- Replace the conductivity percentage and separate time multiplier with one direct coefficient, defaulting to 0.05. Add equation comments to thermal and gravity code.
+
+### 0.13.1
+
+- Place HEAT and COOL first in Tools and halve their temperature change per tick.
+- Add temperature view on 6, with a logarithmic color scale from violet at absolute zero through red to magenta at the upper limit.
+
+### 0.13.0
+
+- Add per-particle temperatures between −273.15 °C and 9726.85 °C, displayed in the hover readout.
+- Add HEAT and COOL brushes and a conductivity scale in settings.
+- Conduct heat between touching particles using material conductivity, density and specific heat. Add thermal conservation and boundary tests.
+
+## 0.12 Quality of Life
+
+### 0.12.1
+
+- Enable planet name labels and random names by default. Restore to defaults enables both settings.
+
+### 0.12.0
+
+- Show the material and coordinates under the cursor.
+- Brush size now represents diameter, with a cell-aligned preview. Added square and sparse brushes, selectable with B or the sidebar.
+- Shift-right-click removes connected particles of the same material using four-way connectivity.
+
+## 0.11 The Liveliness Update
+
+### 0.11.9
+
+- Correct quartz glint color, exchange sand and sandstone colors, and enlarge planetoid labels.
+- Add a Planetoid placement tool and an inspectable kill list recording merged bodies and configured orbital relationships.
+
+### 0.11.8
+
+- Continue natural-grid transport through contacts with mobile debris, while retaining stops for pinned solids and world boundaries.
+- Link contacting natural bodies with a narrower interface to start consolidation sooner.
+- Set both natural bodies' velocities for a clockwise orbit around a stationary center of mass.
+
+- Prevent surface droplets from repeatedly climbing toward a distant opening and draining back. A level or uphill first step now requires a clear downhill continuation. On Planetoids seed 1, scheduled grains fell from 45,818 to 1,096 at tick 840 and mean settled simulation time fell from 12.42 to 0.77 ms/tick.
+
+- Skip distant field and ownership checks in isolated regions, skip redundant sorting inside equal-density rock and speed up connectivity checks for dense bodies.
+- Allow a seed after `--planetoids` in both benchmark programs. On seed 1 in a local Release build, mean simulation time fell from 27.97 to 14.27 ms/tick at startup and from 24.00 to 12.42 ms/tick after settling. Settled p95 fell from 32.78 to 18.98 ms/tick. These timings exclude rendering.
+
+- Remove the fixed grid fallback from Planetoids. Crowded systems can expand their random layout and camera framing.
+
+- Generate island worlds with exposed peaks (15%) and fully submerged ocean worlds (10%). Deep oceans surround a small rocky core and keep a continuous water surface through the initial Mix passes.
+
+### 0.11.7
+
+- Move gravity mass labels to the left of each center.
+- Add optional random names built from weighted syllables. Manual names survive toggling and the largest contributor passes its name on at merger.
+- Replace mirrored clouds with seamless, repeating pixel clouds.
+- Give each generated planet a 10% chance of a deep ocean around a rocky core.
+
+### 0.11.6
+
+- Allow occasional planets around 50,000 mass and roll a 20% moon chance independently for each planet.
+- Apply zero to four random Mix passes to each generated body to soften the edges of rock seams.
+- Toggle natural planet and moon names with N or Names in settings. Labels start hidden.
+
+### 0.11.5
+
+- Scatter planets across the starting view with minimum spacing and room for the moon’s orbit.
+- Give the drifting clouds crisp pixel edges and six opacity levels.
+
+### 0.11.4
+
+- Added drifting violet and blue clouds to the Stars setting, increased star density and gave one in four stars a four-point glint.
+- Spread ten planets across a wider area with varied sizes, mountainous coastlines, ocean basins, uneven soil, folded rock seams and occasional small metal cores. Pumice remains available in the palette only.
+- Half of generated systems get a rocky moon in a clockwise orbit. The parent and moon share the orbital motion. Added checks for spacing and circular velocity across several seeds.
+- Made the scenario strip scrollable in narrow windows.
+
+### 0.11.3
+
+- Added a Scenarios drawer with Accretion, Orbit, Flyby, Sand + Water, Four Materials and randomized Planetoids scenes. Each generated system prints its seed for replay; scenario hotkeys were removed.
+- Replaced the long sidebar hint list with a hoverable Controls reference.
+- Added tests for deterministic generation, body separation, material variety and mass accounting.
+- Added a fixed-seed ten-body scenario to the profiling executable.
+
+### 0.11.2
+
+- Added Gold, Olivine, Basalt, Granite, Sandstone, Pumice, Quartz, Anar and Soil as powder materials with stable IDs 9–17.
+- Anar responds opposite to gravity with positive density. Pumice rises through water according to its lower density.
+- Added tests for Anar's field response and submerged pumice buoyancy.
+
+### 0.11.1
+
+- Added bounded deterministic lateral wandering for unbound particles using changing offsets rather than accumulated acceleration.
+- Chunks count distinct active handles and can keep sparse local motion scheduled while restricting conservative neighbor wakeups.
+- Water and oil accents animate on a slow visual clock, including cached tiles, without advancing physics.
+
+### 0.11.0
+
+- Changed the normal-view background to deep navy and added zoom-independent parallax stars with occasional four-point glints. Stars are enabled by default and can be toggled in **D**.
+- Added subtle water and oil accent animation while preserving pixel alpha and liquid edge blending.
+- Added pixel-rendering checks for liquid animation and unchanged simulation revision.
+
+## 0.10 The Orbital Mechanics Update
+
+### 0.10.5
+
+- Double the outer orbital radius to four times the inner radius. Gravity tapers across the final 10% of the outer radius.
+
+### 0.10.4
+
+- Draw fading paths in gravity view and add a Gravity trails toggle to settings. The history spans 7,200 simulation ticks.
+- Give each sand grain a settling interval in water so neighboring liquid pixels cannot repeatedly accelerate the same grain in one tick.
+
+### 0.10.3
+
+- Continue orbital acceleration smoothly across the inner circle using the same pair radius for both bodies. Add a low-speed reversal test in the moon demo.
+
+- Shift-click a natural center to rename it, pick a color, inspect material masses, edit velocity or set a clockwise orbit. Merged bodies inherit the largest contributor's name and color.
+- Show GRAIL mass in gravity view and suppress lighter candidates inside a GRAIL's inner circle.
+
+### 0.10.2
+
+- Free grains inherit launch velocity, coast across empty space and respond to orbital gravity until capture. Bound grains use the existing material rules.
+
+### 0.10.1
+
+- Add STOP and persistent PUSH and gravity brush motion. Press O for a water planet with a clay moon and 1 for both gravity circles.
+
+### 0.10.0
+
+- Integrate orbital motion with two half kicks per tick and fractional positions. Use inverse-square acceleration in the outer zone and the existing close approach and contact rules inside.
+
+## 0.9: The Planetoid Update
+
+### 0.09.8
+
+- Add PUSH to Tools. Drag from a natural center to push its grid. Brush size controls the impulse.
+- Let natural bodies coast after PUSH, PGRV and NGRV. Combine remaining tool velocities by mass at merger.
+- Let clear powder rows continue moving during partial planet contact. Blend particle gravity and potential across 24 ticks at merger.
+
+### 0.09.7
+
+- Add a Merge radius slider for centers in sustained contact. It ranges from 1% to 200% of the combined material's estimated radius and defaults to 100%.
+
+- Keep unobstructed material moving faster during sustained contact between two self-gravitating bodies. Water starts spreading earlier in the sand and water demo.
+
+### 0.09.6
+
+- Apply the same formation rule to previously bound fragments that split off inside a larger body's field.
+
+- Replace the unreliable Nearby formation slider with a deterministic rule: a fresh candidate lighter than an established host cannot form a gravicenter inside that host's gravity radius.
+- Speed up consolidation once three or more gravicenters are already in sustained contact, with a wider convergence tolerance to avoid stuck fragments.
+- Add regression coverage for small deposits inside massive hosts.
+
+### 0.09.5
+
+- Extended Nearby formation to cover deposits halfway into the visible gravity field. Slider edits no longer trigger extra discovery or wake sleeping chunks.
+- Replaced exclusive pairs with groups of centers in sustained physical contact. Embedded centers now converge together and tolerate small changes in contact width.
+- Added regression tests for half-range deposits, slider changes on sleeping planets and a six-center clay merger.
+
+### 0.09.4
+
+- Raise the formation threshold for fresh deposits near larger planets. Adjust **Nearby formation** in settings or set it to zero to disable.
+- Let unobstructed liquid rows continue around first contact until the grid handoff. Pinned obstacles still stop bulk movement.
+- Added a clay accretion benchmark, tests for clumps and rings, and checks for water compression and spread through impact in S.
+
+### 0.09.3
+
+- Restore the full pull on material when grid travel is blocked. Stop contact partners from driving each other’s grids during the handoff, so water can continue flowing before the centers merge.
+- Vary the direction of unsupported liquid drops during collapse to reduce the temporary eight-pointed pattern.
+- Test the early water shape and track water movement through contact in the S demo.
+
+### 0.09.2
+
+- Keep material in its own natural core while gravity fields overlap. Subtract shared acceleration from local movement and potential comparisons to reduce distortion during free fall.
+- Smooth normal-zoom motion using the grid’s fractional drift for drawing. Simulation cells retain integer coordinates.
+- Test the S demo for a filled water core, gradual tidal stretching, stable ownership and smooth approach before merger.
+
+### 0.09.1
+
+- Natural centers track their material across grid changes. Gravity strength adjusts gradually, and unsupported centers follow surviving fragments or disappear.
+- Require sustained material contact and convergence before combining established centers. Added controls for response time, center correction, contact width and merger delay.
+- Skip redundant work inside packed material and reuse failed liquid searches until relevant conditions change.
+- Limit catch-up ticks to keep the viewer responsive. P shows time per tick as well as total frame simulation time.
+- Added persistence and cache tests, water and oil benchmarks, a layered two-planet scene and separate timings for gravity, transport, scheduling and searches.
+
+### 0.09.0
+
+- Added material-generated gravity to startup and cleared worlds. Press S for the sand and water merger demo. R, M and F retain their original GRAIL scenarios.
+- Added mass-weighted centers, integer grid drift, splitting and merging. Adamantite stays fixed and contributes no gravity.
+- Added formation mass, radius cap and drift controls to settings and mass labels in gravity view.
+- Added self-gravity tests and expanded 0.08 coverage with repeated rail replacement, source deletion, overlapping moving grids, mass edits, pinned walls and occupancy checks across layers.
+
+## 0.8: The Gravity Grid Update
+
+### 0.08.6
+
+- Cached visible chunk textures at normal zoom. Moving a planet reuses unchanged textures, including sleeping chunks. The overview keeps the downsampled viewport renderer.
+- Added colored local boundaries to chunk view alongside the white universal grid.
+- Added a headless travel benchmark for settled disks of up to about one million grains and tests for texture reuse and invalidation.
+
+### 0.08.5
+
+- Made sleep independent per grid. Settled chunks can stay asleep through integer translation and rail speed edits.
+- Wake nearby chunks for relative field motion, gravity tools and material edits. Isolated rim dust can move without waking the core.
+
+### 0.08.4
+
+- Added row occupancy masks for contact detection across misaligned grids. Blocked rigid rows can stay behind while the rest of the planet moves.
+- Preserved fractional pickup at the rim, packed boundary checks and world positions during ownership changes. Added regression coverage for adjacent blocked rows.
+
+### 0.08.3
+
+- Moved captured particles into sparse chunks owned by each gravity grid. Free particles and Adamantite stay in universal chunks.
+- Added a shared world lookup for brushes, material interactions and collisions. An unobstructed planet can translate by changing its integer origin.
+
+### 0.08.2
+
+- Changed the GRAIL mass scale to water-pixel units. One previous mass unit equals 2,500 water pixels. Existing demo strengths and ranges are unchanged.
+- Reduced gaps at packed boundaries between moving and stationary grids. Added slow-pass tests in water and sand at −0.040 cells per tick.
+- Added a blue glow to GRAIL and softened the water palette.
+
+### 0.08.1
+
+- Gradually couple dust to moving grids across the outer 35% of each sphere of influence. Inner grains continue moving in lockstep.
+- Added electric-blue GRAIL pixels under Special and used them for the demo centers. Shift-click to edit mass and X/Y velocity. Mass affects both strength and range.
+- Added coverage for gradual capture, solid anchors, editing, removal and single-pixel placement. Chunk view continues to show universal storage.
+
+### 0.08.0
+
+- Added integer-aligned moving gravity grids with overlapping forces, free dust, capture and transfers. Adamantite remains fixed to the world.
+- Added the two-ring flyby on `F`. The centers follow opposite rails and pass 64 cells apart.
+- Added gravity view on `1` with force arrows, centers, ranges and rail paths. `G` also selects this view.
+- Added PGRV and NGRV under Tools. Hold to attract or repel and adjust brush size to change strength and reach.
+- Tested packed grid translation, collisions, escape, capture, return transfers, tool behavior and the full encounter.
+
+## 0.07: The Fabric of Spacetime Update
+
+### 0.07.2
+
+- Added gold default markers to the settings sliders and a Restore to defaults button for all six sliders and liquid blobs.
+- Release chunk storage after 300 consecutive empty ticks. Occupied chunks stay allocated even while asleep.
+- Tint untracked chunks purple in chunk view, including chunks whose storage was released.
+
+### 0.07.1
+
+- Expanded the viewer world to 10,240 × 10,240 cells. Limited the texture to the viewport and sleep checks to allocated chunks.
+- Added chunk view on `0` and normal view on `7`. The current view flashes in the lower left. Chunk view marks sleeping chunks, grid lines and the world border.
+- Added powder friction, search distance and exit weight to the scrollable debug settings. Removed the liquid search readout from the sidebar.
+- Moved Mix to the bottom strip under Tools.
+
+### 0.07.0
+
+- Expanded the viewer from 512 × 512 to 1024 × 1024. Kept the original default dimensions for headless comparisons.
+- Excluded Adamantite from movement updates and put quiet chunks to sleep after 90 ticks. Nearby edits and motion wake them. The sidebar shows the sleeping count.
+- Reused the world texture between edits and sparkle frames.
+- Added a full Adamantite benchmark and tests for wake-up across chunk boundaries and large-world edits.
+- Split powder movement, density sorting and curved flow into separate source files.
+
+## 0.06: The Powder Update
+
+### 0.06.10
+
+- Reduced late sideways smoothing of buried powders by accounting for the direction of gravity at the end of a curved exchange.
+- Checked eligible powder boundaries every two ticks instead of four. Kept the swap cooldown and the friction setting from 0.06.9.
+- Added settling-time limits and tightened the asymmetry check for the iron pour.
+
+### 0.06.9
+
+- Doubled the minimum inward drop per cell for powder exchanges from 0.20 to 0.40. Iron still sinks through sand while retaining more of the pour’s original shape. Sand and slurry already require 0.70.
+- Extended the iron pour test to 800 ticks to measure how much stays on the entry side. The stacked-layer check now allows an uneven fringe while limiting eightfold bias and the fraction of iron left near the surface.
+
+### 0.06.8
+
+- Applied granular friction to both direct and curved powder exchanges. Shallow buried layers can retain their slopes while steeper density inversions still settle.
+- Added regression checks for off-center sand and iron cores and an inverted sand–slurry pair. Kept the iron faceting test and the 0.07 world and performance changes.
+
+### 0.06.7
+
+- Added a Mix brush to the wider sidebar. It shuffles neighboring mobile particles, including while paused.
+- Made liquid halos more transparent and capped their combined opacity at 42%. Occupied pixels remain opaque.
+- Added checks for mixing around pinned solids and liquid transparency.
+
+### 0.06.6
+
+- Reduced eight-sided patterns at buried powder boundaries with short curved exchanges.
+- Let unsupported streams drain diagonally around drops of the same liquid away from material boundaries.
+- Added regression tests for iron settling through sand and water columns draining toward the center.
+
+### 0.06.5
+
+- Prevented sand from repeatedly climbing out of a groove it just filled. Improved settling into diagonal notches and under thin overhangs.
+- Added slight sideways dispersion during inward free fall, stronger in water than oil. Powder free fall is unchanged.
+- Added tests for a south-pole pit, a diagonal notch and spread over a 60-cell drop.
+
+### 0.06.4
+
+- Reduced trapped air in dropped clay towers by limiting diagonal bracing at internal gaps.
+- Prevented liquid from pulling grains sideways out of supported clay. Unsupported clay still sinks.
+- Let sand fill narrow downhill grooves that the surrounding slope can hide.
+- Added tests for dropped and flooded towers, clay sinking through water and sand indentations.
+
+### 0.06.3
+
+- Let poorly supported powder tips collapse downhill and improved support for tilted clay columns.
+- Stopped clay from swapping through other powders. It can still fall and displace liquid.
+- Gave displaced powder a sideways escape route through the bed and doubled its wait before another powder exchange.
+- Raised slurry’s repose setting from 6° to 9°.
+- Added regression tests for narrow spikes, clay and slurry on sand, and dry and submerged iron pours.
+
+### 0.06.2
+
+- Added a per-material angle of repose. Blocked grains use a local slope estimate to decide when and where to slide.
+- Added light-gray Clay (6) for steep columns and brown Slurry (7) for shallow piles in Powders.
+- Added tests for pile height, spread and stability at three orientations relative to the grid.
+
+### 0.06.1
+
+- Reduced the liquid delay from five ticks to one. Falling powder now passes along support only once supported itself.
+- Reduced the minimum interval between powder swaps from three ticks to two.
+- Added both timing sliders to settings and marked them and liquid search distance with [DEBUG].
+
+### 0.06.0
+
+- Delayed lateral liquid flow and density displacement until the liquid has support for five ticks. Freely falling liquid no longer supports the rest of its cloud.
+- Limited each grain to one powder exchange every three ticks so iron sinks gradually through sand.
+- Added motion regression tests for both halo demos, two pure oil drops and an iron pour.
+
+## 0.05: UI Update 1
+
+### 0.05.2
+
+- Strengthened liquid edges. The effect starts enabled and its toggle moved from B to the debug settings panel (D).
+- Darkened Adamantite to steel blue and added pale yellow highlights to its sparkle.
+- Filled gaps between cursor samples for continuous painting and erasing.
+- Increased material label size from 18 to 24 and widened the tiles to fit.
+
+### 0.05.1
+
+- Reversed Shift + wheel brush sizing. Zoom and bracket controls are unchanged.
+- Halved the bottom strip and tile heights, narrowed the tiles and switched to Jersey 10.
+
+### 0.05.0
+
+- Replaced number shortcuts with a category sidebar and a bottom strip of textured material tiles. IDs stay visible. The strip scrolls when it overflows.
+- Renamed pinned solid to Adamantite and gave it a silver finish with animated glints.
+- Switched the interface to DotGothic16. Escape closes settings and leaves the app running.
+- Added Shift + wheel for brush size alongside `[` and `]`.
+- Added soft liquid edges, toggled with `B`. Simulation rules are unchanged.
+- Added live frame timings (`P`), six headless benchmark scenes, per-phase profiling and a rendering test.
+
+## 0.04: The Density Update
+
+### 0.04.2
+
+- Let lighter liquid move sideways before swapping with an incoming grain or denser liquid. This reduces the oil plume above an impact.
+- Added right-edge sand and water impact tests that measure peak oil height, plume size and penetration.
+
+### 0.04.1
+
+- Let water and oil exchange along a connected liquid path so oil can cover the surface again after sand breaks through it. Liquid pairs now respond to shallow density gradients.
+- Added a sand impact test that checks oil coverage, water depth and material counts.
+- Darkened iron to brown with subtle metallic highlights.
+
+### 0.04.0
+
+- Reduced octagonal water surfaces by carrying fractional positions along curved searches and measuring downhill openings from the starting particle. Buried liquid skips the search.
+- Renamed powder to sand (`1`) and liquid to water (`2`). Added yellow-green oil (`4`) and reddish metallic iron powder (`5`). Pinned solid stays on `3`.
+- Added a mixed cloud (`M`) to try all four mobile materials. Iron sinks through sand, and oil floats above water. `R` still resets the original demo.
+- Added headless tests for circular settling and density ordering across all four materials.
+
+## 0.03: Liquid Improvements
+
+- Added a curved search for blocked liquid. Particles look clockwise and counterclockwise for a route toward the gravity center. A successful search moves a particle or shifts a connected row of liquid one cell along the path. Pools can still get stuck if no opening is within reach.
+- Added pinned solids (`3`) for drawing basins and obstacles. They block powder and liquid and stay fixed during density swaps.
+- Added a debug panel (`D`) to adjust liquid search distance from 0 to 64 cells. The default is 24. Zero disables the search. Opening the panel pauses the simulation, and closing it leaves it paused.
+- Added Shift + left-drag panning so panning works without a middle mouse button.
+
+## 0.02: Movement Improvements
+
+- Carried fractional gravity displacement across ticks, reducing the eight-pointed star pattern that appeared as the demo ring collapsed.
+- Made density swaps deterministic so denser powder settled beneath liquid more reliably.
+- Revised how blocked liquid moves and removed random uphill steps. Large pools could still settle with flat sides or concave patches, especially after adding liquid on one side.
+
+## 0.01: Init Commit
+
+- Introduced the first playable sandbox with powder and liquid falling toward a fixed gravity center on a 2D grid.
+- Included a ring of mixed powder and liquid to demonstrate collapse and density separation. The grid strongly influenced the result, often leaving an octagonal liquid surface.

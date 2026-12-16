@@ -1,0 +1,48 @@
+#include "ToolEditor.hpp"
+#include <cmath>
+int main() {
+    if(sim::PhotonElementId<=sim::materialId(sim::Material::Bremsstrahlite)) return 15;
+    const auto pm=ui::photonWavelengthLabel(.0275);
+    const auto nm=ui::photonWavelengthLabel(1.0);
+    if(!pm.warning || pm.text!="27.5 pm" || nm.warning || nm.text!="1 nm") return 8;
+    sim::Simulation world(256,256); world.clearSpace();
+    ui::Palette palette;
+    // Radiation contains separate PHOTON and BREMS tiles, each with its own editor.
+    palette.input({30,220},1280,800,true);
+    if(!palette.photonTool() || palette.configurationHit({250,775},1280,800)!=2 ||
+       palette.configurationHit({400,775},1280,800)!=3) return 9;
+    palette.input({400,775},1280,800,true);
+    if(palette.photonTool() || palette.paintMaterial()!=sim::Material::Bremsstrahlite) return 10;
+    palette.input({250,775},1280,800,true);
+    if(!palette.photonTool()) return 11;
+    ui::ToolEditor editor;
+    editor.kind=1; editor.draft[0]="-273.15";
+    if(!editor.apply(palette,world) || std::abs(palette.targetTemperature()-sim::MinTemperature)>.001f) return 1;
+    editor.kind=1; editor.draft[0]="-274";
+    if(editor.apply(palette,world) || !editor.invalid || !editor.kind) return 2;
+    editor.kind=2; editor.draft[0]="3000"; editor.draft[1]="30";
+    if(!editor.apply(palette,world) || world.settings().photonWavelength!=3000 || palette.photonWeight()!=30) return 3;
+    editor.kind=2; editor.draft[0]="900"; editor.draft[1]="0";
+    if(editor.apply(palette,world) || world.settings().photonWavelength!=3000 || palette.photonWeight()!=30) return 4;
+    editor.draft[0]="500oops"; editor.draft[1]="1";
+    if(editor.apply(palette,world)) return 5;
+    // Fractional nanometers survive editor application and invalid input
+    // leaves the previous photon configuration unchanged.
+    editor.kind=2; editor.draft[0]="0.001234567"; editor.draft[1]="2";
+    if(!editor.apply(palette,world) || std::abs(world.settings().photonWavelength-.001234567)>1e-12) return 12;
+    editor.kind=2; editor.draft[0]="0.001"; editor.draft[1]="2";
+    if(!editor.apply(palette,world) || std::abs(world.settings().photonWavelength-.001)>1e-12) return 13;
+    editor.kind=2; editor.draft[0]="0.000999"; editor.draft[1]="2";
+    if(editor.apply(palette,world) || std::abs(world.settings().photonWavelength-.001)>1e-12) return 14;
+    editor.kind=3; editor.draft[0]="42";
+    if(!editor.apply(palette,world) || world.bremsstrahliteWeight()!=42) return 6;
+    editor.kind=3; editor.draft[0]="0";
+    if(editor.apply(palette,world) || world.bremsstrahliteWeight()!=42) return 7;
+    if(palette.meteorCount()!=3) return 16;
+    editor.kind=4; editor.draft[0]="7";
+    if(!editor.apply(palette,world) || palette.meteorCount()!=7) return 17;
+    editor.kind=4; editor.draft[0]="2.5";
+    if(editor.apply(palette,world) || palette.meteorCount()!=7) return 18;
+    editor.kind=4; editor.draft[0]="31";
+    if(editor.apply(palette,world) || palette.meteorCount()!=7) return 19;
+}

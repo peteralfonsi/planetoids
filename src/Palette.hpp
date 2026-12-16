@@ -1,0 +1,373 @@
+#pragma once
+#include "Simulation.hpp"
+#include "raylib.h"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <string>
+
+namespace ui {
+constexpr int Sidebar = 228;
+constexpr int Strip = 38;
+constexpr int Tile = 136;
+constexpr int TileHeight = 24;
+constexpr int TileFont = 24;
+constexpr int Pitch = Tile + 12;
+constexpr Color Panel{21, 25, 36, 255};
+constexpr Color PanelEdge{49, 58, 76, 255};
+constexpr Color TextMain{236, 241, 250, 255};
+constexpr Color TextMuted{163, 177, 199, 255};
+constexpr Color Accent{115, 207, 255, 255};
+inline Font font;
+
+inline int width(const char* text, int size = 21) {
+    return static_cast<int>(MeasureTextEx(font, text, size, 1).x);
+}
+inline void label(const char* text, int x, int y, Color color = TextMain, int size = 21) {
+    DrawTextEx(font, text, {float(x), float(y)}, size, 1, color);
+}
+
+inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsigned liquidFrame = 0, bool inert=false) {
+    unsigned x = seed;
+    x ^= x >> 16U;
+    x *= 0x7feb352dU;
+    x ^= x >> 15U;
+    x *= 0x846ca68bU;
+    x ^= x >> 16U;
+    const int v = static_cast<int>(x % 31U) - 15;
+    auto rgb = [](int r, int g, int b) {
+        return Color{static_cast<unsigned char>(r), static_cast<unsigned char>(g),
+                     static_cast<unsigned char>(b), 255};
+    };
+    switch (material) {
+        case sim::Material::Iridium: {
+            if((x+frame*7)%37<5) {
+                constexpr Color rainbow[]={{255,105,175,255},{110,215,255,255},{255,224,110,255},
+                                           {170,255,170,255},{218,170,255,255}};
+                return rainbow[(x/29+frame/3)%5];
+            }
+            return rgb(137+v,126+v,151+v);
+        }
+        case sim::Material::Osmium: {
+            const int shine=(x+frame*5)%61<3 ? 90 : 0;
+            return rgb(100+v+shine,119+v+shine,139+v+shine);
+        }
+        case sim::Material::Lead: return rgb(68+v,75+v,89+v);
+        case sim::Material::Sulfur: return rgb(213+v,190+v,59+v/2);
+        case sim::Material::Cryolite: return rgb(190+v/2,215+v/2,235+v/2);
+        case sim::Material::MoltenIridium: return rgb(220+v,155+v,172+v);
+        case sim::Material::MoltenOsmium: return rgb(214+v,166+v,149+v);
+        case sim::Material::MoltenLead: return rgb(194+v,105+v,87+v);
+        case sim::Material::MoltenSulfur: return rgb(223+v,157+v,30+v);
+        case sim::Material::Bremsstrahlite: return inert ? rgb(115+v,137+v,108+v/2) : rgb(161+v,211+v,144+v/2);
+        case sim::Material::Ice: return rgb(170+v,214+v,240+v/2);
+        case sim::Material::Carbon: return rgb(48+v,46+v,48+v);
+        case sim::Material::Glass: {
+            const bool flash=(x+frame)%101<2;
+            return rgb(140+v+(flash && x%3==0?45:0),150+v+(flash && x%3==1?45:0),158+v+(flash && x%3==2?45:0));
+        }
+        case sim::Material::Obsidian: { const int flash=((x+frame)%101<2)?100:0; return rgb(30+v/2+flash,23+v/2+flash,42+v/2+flash); }
+        case sim::Material::FrozenOil: return rgb(160+v,177+v,85+v);
+        case sim::Material::Lava: return rgb(235+v,70+v*2,18+v/2);
+        case sim::Material::MoltenIron: return rgb(210+v,90+v,35+v);
+        case sim::Material::MoltenGold: return rgb(235+v,160+v,35+v);
+        case sim::Material::MoltenGlass: case sim::Material::MoltenQuartz: return rgb(220+v,130+v,95+v);
+        case sim::Material::MoltenPumice: case sim::Material::MoltenClay: case sim::Material::MoltenSlurry: return rgb(210+v,100+v,50+v);
+        case sim::Material::MoltenAnar: return rgb(235+v/2,225+v/2,190+v);
+        case sim::Material::MoltenCarbon: return rgb(180+v,70+v,45+v);
+        case sim::Material::MoltenGrail: return rgb(40+v,180+v,220+v);
+        case sim::Material::Clay: return rgb(198 + v, 196 + v, 191 + v);
+        case sim::Material::Slurry: return rgb(139 + v, 85 + v, 43 + v / 2);
+        case sim::Material::Sand: return rgb(204+v,174+v,104+v);
+        case sim::Material::Water: {
+            const int accent = (seed % 5 == 0) ? int(std::lround(5*std::sin((liquidFrame + (x%19)*2)*0.261799f))) : 0;
+            return rgb(48 + v / 3 + accent/2, 105 + v + accent, 184 + v / 2 + accent);
+        }
+        case sim::Material::Oil: {
+            const int accent = (seed % 5 == 0) ? int(std::lround(5*std::sin((liquidFrame + (x%19)*2)*0.261799f))) : 0;
+            return rgb(153 + v + accent, 181 + v + accent, 46 + v / 2 + accent/2);
+        }
+        case sim::Material::Iron: {
+            const int shine = v > 12 ? 38 : v;
+            return rgb(97 + shine, 57 + shine, 36 + shine);
+        }
+        case sim::Material::Gold: return rgb(218+v,170+v,48+v/2);
+        case sim::Material::Olivine: return rgb(104+v,132+v,48+v/2);
+        case sim::Material::Basalt: return rgb(70+v,76+v,83+v);
+        case sim::Material::Granite: return rgb(136+v,139+v,145+v);
+        case sim::Material::Sandstone: return rgb(188+v,139+v,78+v/2);
+        case sim::Material::Pumice: return rgb(204+v,208+v,202+v);
+        case sim::Material::Quartz: return rgb(166+v,199+v,std::min(255,229+v+(((x+frame*7)%53)<2?35:0)));
+        case sim::Material::Anar: return rgb(232+v/2,236+v/2,237+v/2);
+        case sim::Material::Soil: return rgb(100+v,63+v,37+v/2);
+        case sim::Material::Grail: return {22, 211, 255, 255};
+        case sim::Material::Adamantite: {
+            // Stagger short glints by seed, independent of simulation ticks.
+            const int phase = int((frame + x) % 101);
+            const int glint = std::max(0, 4 - std::abs(phase - 4));
+            auto flash = [glint](int base, int peak) { return base + (peak - base) * glint / 4; };
+            return rgb(flash(109 + v, 255), flash(142 + v, 248), flash(184 + v, 193));
+        }
+    }
+    return MAGENTA;
+}
+
+struct PhotonWavelengthLabel { std::string text; bool warning; };
+inline PhotonWavelengthLabel photonWavelengthLabel(double nm) {
+    char text[48];
+    const bool warning=nm<1.;
+    if(warning) std::snprintf(text,sizeof(text),"%.1f pm",nm*1000.);
+    else std::snprintf(text,sizeof(text),"%.0f nm",nm);
+    return {text,warning};
+}
+
+enum Category { Powders, Liquids, Special, Tools, Radiation };
+constexpr const char* Categories[] = {"Powders", "Liquids", "Special", "Tools", "Radiation"};
+struct Element {
+    sim::Material material;
+    Category category;
+    const char* name;
+};
+constexpr Element Elements[] = {
+    {sim::Material::Sand, Powders, "SAND"},
+    {sim::Material::Iron, Powders, "IRON"},
+    {sim::Material::Clay, Powders, "CLAY"},
+    {sim::Material::Slurry, Powders, "SLURRY"},
+    {sim::Material::Water, Liquids, "WATER"},
+    {sim::Material::Oil, Liquids, "OIL"},
+    {sim::Material::Adamantite, Special, "ADAMANTITE"},
+    {sim::Material::Grail, Special, "GRAIL"},
+    {sim::Material::Gold, Powders, "GOLD"}, {sim::Material::Olivine, Powders, "OLIVINE"},
+    {sim::Material::Basalt, Powders, "BASALT"}, {sim::Material::Granite, Powders, "GRANITE"},
+    {sim::Material::Sandstone, Powders, "SANDSTONE"}, {sim::Material::Pumice, Powders, "PUMICE"},
+    {sim::Material::Quartz, Powders, "QUARTZ"}, {sim::Material::Anar, Powders, "ANAR"},
+    {sim::Material::Soil, Powders, "SOIL"},
+    {sim::Material::Ice, Powders, "ICE"},
+    {sim::Material::Carbon, Powders, "CARBON"},
+    {sim::Material::Glass, Powders, "GLASS"},
+    {sim::Material::Obsidian, Powders, "OBSIDIAN"},
+    {sim::Material::Lava, Liquids, "LAVA"},
+    {sim::Material::Bremsstrahlite, Radiation, "BREMS"},
+    {sim::Material::Iridium, Powders, "IRIDIUM"},
+    {sim::Material::Osmium, Powders, "OSMIUM"},
+    {sim::Material::Lead, Powders, "LEAD"},
+    {sim::Material::Sulfur, Powders, "SULFUR"},
+    {sim::Material::Cryolite, Powders, "CRYOLITE"},
+};
+
+inline const char* materialName(sim::Material m) {
+    if(m==sim::Material::Bremsstrahlite) return "BREMSSTRAHLITE";
+    for(const auto& e:Elements) if(e.material==m) return e.name;
+    switch(m) {
+        case sim::Material::FrozenOil: return "FROZEN OIL";
+        case sim::Material::MoltenIron: return "MOLTEN IRON";
+        case sim::Material::MoltenGold: return "MOLTEN GOLD";
+        case sim::Material::MoltenGlass: return "MOLTEN GLASS";
+        case sim::Material::MoltenQuartz: return "MOLTEN QUARTZ";
+        case sim::Material::MoltenPumice: return "MOLTEN PUMICE";
+        case sim::Material::MoltenAnar: return "MOLTEN ANAR";
+        case sim::Material::MoltenCarbon: return "MOLTEN CARBON";
+        case sim::Material::MoltenClay: return "MOLTEN CLAY";
+        case sim::Material::MoltenSlurry: return "MOLTEN SLURRY";
+        case sim::Material::MoltenGrail: return "MOLTEN GRAIL";
+        case sim::Material::MoltenIridium: return "MOLTEN IRIDIUM";
+        case sim::Material::MoltenOsmium: return "MOLTEN OSMIUM";
+        case sim::Material::MoltenLead: return "MOLTEN LEAD";
+        case sim::Material::MoltenSulfur: return "MOLTEN SULFUR";
+        default: return "UNKNOWN";
+    }
+}
+
+class Palette {
+    static constexpr const char* ToolNames[] = {"HEAT", "COOL", "MIX", "PGRV  +", "NGRV  -", "PUSH", "STOP", "PLANET", "SET TEMP", "METEORS"};
+    int category = Powders;
+    std::array<int, std::size(Categories)> selected{};
+    std::array<Texture2D, std::size(Elements)> tiles{};
+    int scroll = 0;
+    int phase=0;
+    int radiationSlot=0;
+    float targetTemperature_=20.f;
+    double photonWeight_=1.;
+    int meteorCount_=3;
+    static constexpr int PhaseWidth=164;
+    static Rectangle phaseBox(int i,int w,int h) { return {float(w-PhaseWidth+6),float(h-Strip+3+i*16),float(PhaseWidth-12),15}; }
+    sim::Material variant(sim::Material base) const {
+        if(!phase) return base;
+        const auto t=sim::thermalProperties(base);
+        const auto other=phase==1 ? (sim::isLiquid(base)?t.coolInto:sim::Material{})
+                                  : (!sim::isLiquid(base)?t.heatInto:sim::Material{});
+        if(other==sim::Material{} || (phase==1 && sim::isLiquid(other)) ||
+           (phase==2 && !sim::isLiquid(other))) return base;
+        return other;
+    }
+    unsigned lastFrame = 0;
+    static Rectangle tab(int i) { return {14, float(78 + i * 34), Sidebar - 28, 32}; }
+    Rectangle tile(int index, int height) const {
+        return {float(Sidebar + 16 + index * Pitch - scroll), float(height - Strip + (Strip - TileHeight) / 2), Tile, TileHeight};
+    }
+    void refresh(int i, unsigned frame) {
+        std::array<Color, Tile / 2 * (TileHeight / 2)> data;
+        for (unsigned j = 0; j < data.size(); ++j) data[j] = grain(variant(Elements[i].material), j + 1, frame);
+        UpdateTexture(tiles[i], data.data());
+    }
+public:
+    Palette() {
+        for(int i=0;i<int(std::size(Elements));++i)
+            if(Elements[i].material==sim::Material::Bremsstrahlite) selected[Radiation]=i;
+    }
+    static bool categoryHit(Vector2 mouse) {
+        for(int i=0;i<int(std::size(Categories));++i)
+            if(CheckCollisionPointRec(mouse,tab(i))) return true;
+        return false;
+    }
+    int thermalSign() const { return category==Tools ? (selected[Tools]==0 ? 1 : selected[Tools]==1 ? -1 : 0) : 0; }
+    bool isToolCategory() const { return category==Tools; }
+    bool photonTool() const { return category==Radiation && radiationSlot==0; }
+    bool setTemperatureTool() const { return category==Tools && selected[Tools]==8; }
+    float targetTemperature() const { return targetTemperature_; }
+    void setTargetTemperature(float t) { targetTemperature_=std::clamp(t,sim::MinTemperature,sim::MaxTemperature); }
+    double photonWeight() const { return photonWeight_; }
+    void setPhotonWeight(double n) { photonWeight_=std::clamp(n,0.000001,1e9); }
+    int meteorCount() const { return meteorCount_; }
+    void setMeteorCount(int n) { meteorCount_=std::clamp(n,1,30); }
+    int configurationHit(Vector2 mouse,int w,int h) const {
+        if(mouse.x>=w-PhaseWidth || mouse.y<h-Strip || mouse.x<Sidebar) return 0;
+        if(category==Tools && CheckCollisionPointRec(mouse,tile(8,h))) return 1;
+        if(category==Tools && CheckCollisionPointRec(mouse,tile(9,h))) return 4;
+        if(category==Radiation && CheckCollisionPointRec(mouse,tile(0,h))) return 2;
+        if(category==Radiation && CheckCollisionPointRec(mouse,tile(1,h))) return 3;
+        return 0;
+    }
+    bool pushing() const { return category == Tools && selected[Tools] == 5; }
+    bool planetTool() const { return category == Tools && selected[Tools] == 7; }
+    bool meteorTool() const { return category == Tools && selected[Tools] == 9; }
+    bool stopping() const { return category == Tools && selected[Tools] == 6; }
+    int gravitySign() const {
+        if (category != Tools) return 0;
+        return selected[Tools] == 3 ? 1 : selected[Tools] == 4 ? -1 : 0;
+    }
+    bool mixing() const { return category == Tools && selected[Tools] == 2; }
+    void load() {
+        Image image = GenImageColor(Tile / 2, TileHeight / 2, WHITE);
+        for (int i = int(tiles.size()) - 1; i >= 0; --i) {
+            selected[Elements[i].category] = i;
+            tiles[i] = LoadTextureFromImage(image);
+            refresh(i, 0);
+        }
+        selected[Powders] = 0;
+        selected[Liquids] = 4;
+        selected[Special] = 6;
+        UnloadImage(image);
+    }
+    void unload() { for (auto texture : tiles) UnloadTexture(texture); }
+    sim::Material paintBase() const { return Elements[selected[(category == Tools || photonTool()) ? Powders : category]].material; }
+    sim::Material paintMaterial() const { return variant(paintBase()); }
+    sim::Material paintOrigin() const { return paintMaterial()==sim::Material::Lava && paintBase()!=sim::Material::Lava ? paintBase() : sim::Material{}; }
+    void input(Vector2 mouse, int w, int h, bool click) {
+        for (int i = 0; i < int(selected.size()); ++i) {
+            if (click && CheckCollisionPointRec(mouse, tab(i))) {
+                category = i;
+                scroll = 0;
+            }
+        }
+        if(mouse.x>=w-PhaseWidth && mouse.y>=h-Strip) {
+            for(int i=1;i<=2;++i) if(click && CheckCollisionPointRec(mouse,phaseBox(i-1,w,h))) {
+                phase=phase==i ? 0 : i;
+                for(int n=0;n<int(tiles.size());++n) refresh(n,lastFrame);
+            }
+            return;
+        }
+        int count = category == Tools ? int(std::size(ToolNames)) : category == Radiation ? 1 : 0;
+        for (auto e : Elements) if (e.category == category) ++count;
+        const int overflow = std::max(0, count * Pitch - 12 + 32 - (w - Sidebar - PhaseWidth));
+        scroll = std::min(scroll, overflow);
+        if (mouse.y < h - Strip || mouse.x < Sidebar) return;
+        if (overflow) {
+            const auto wheel = GetMouseWheelMoveV();
+            scroll = std::clamp(scroll - int(std::round((wheel.x + wheel.y) * 52)), 0, overflow);
+        }
+        if(category==Radiation && click && CheckCollisionPointRec(mouse,tile(0,h))) radiationSlot=0;
+        if (category == Tools) {
+            for (int i = 0; i < count; ++i)
+                if (click && CheckCollisionPointRec(mouse, tile(i, h))) selected[Tools] = i;
+            return;
+        }
+        int slot = category==Radiation ? 1 : 0;
+        for (int i = 0; i < int(tiles.size()); ++i) {
+            if (Elements[i].category != category) continue;
+            if (click && CheckCollisionPointRec(mouse, tile(slot, h))) { selected[category] = i; if(category==Radiation) radiationSlot=1; }
+            ++slot;
+        }
+    }
+    void draw(int w, int h, unsigned frame) {
+        const Vector2 mouse = GetMousePosition();
+        DrawRectangle(0, 0, Sidebar, h, Panel);
+        DrawRectangle(Sidebar, h - Strip, w - Sidebar, Strip, Panel);
+        DrawLine(Sidebar - 1, 0, Sidebar - 1, h, PanelEdge);
+        DrawLine(Sidebar, h - Strip, w, h - Strip, PanelEdge);
+        label("PLANETOIDS", 16, 14, TextMain, 26);
+        label("0.15.3", 148, 19, Accent, 18);
+        label("PALETTE", 16, 51, TextMuted);
+        for (int i = 0; i < int(selected.size()); ++i) {
+            auto rect = tab(i);
+            const bool active = i == category;
+            DrawRectangleRec(rect, active ? Color{37, 67, 94, 255} : PanelEdge);
+            if (active) DrawRectangle(14, int(rect.y), 3, 32, Accent);
+            if (CheckCollisionPointRec(mouse, rect)) DrawRectangleLinesEx(rect, 1, Accent);
+            label(Categories[i], 29, int(rect.y) + 7, active ? Accent : TextMain);
+            label(">", Sidebar - 37, int(rect.y) + 7, active ? Accent : TextMuted);
+        }
+        BeginScissorMode(Sidebar, h - Strip, std::max(0,w - Sidebar - PhaseWidth), Strip);
+        if (category == Tools) {
+            for (int i = 0; i < int(std::size(ToolNames)); ++i) {
+                const auto r = tile(i, h);
+                const bool active = selected[Tools] == i;
+                DrawRectangleRec(r, active ? Color{37, 67, 94, 255} : PanelEdge);
+                const Color tint = i == 3 ? Color{113,255,170,255} : i == 4 ? Color{255,129,171,255} : TextMain;
+                label(ToolNames[i], int(r.x) + (Tile - width(ToolNames[i], TileFont)) / 2,
+                      int(r.y), tint, TileFont);
+                if (active) DrawRectangleLinesEx({r.x - 4, r.y - 4, Tile + 8, TileHeight + 8}, 2, Accent);
+                else if (CheckCollisionPointRec(mouse, r)) DrawRectangleLinesEx(r, 1, Accent);
+            }
+        }
+        if(category==Radiation) {
+            const auto r=tile(0,h);
+            DrawRectangleRec(r,Color{86,50,135,255});
+            const char* caption=TextFormat("PHOTON %d",sim::PhotonElementId);
+            label(caption,int(r.x)+(Tile-width(caption,TileFont))/2,int(r.y),WHITE,TileFont);
+            if(radiationSlot==0) DrawRectangleLinesEx({r.x-4,r.y-4,Tile+8,TileHeight+8},2,Accent);
+            else if(CheckCollisionPointRec(mouse,r)) DrawRectangleLinesEx(r,1,Accent);
+        }
+        int slot = category==Radiation ? 1 : 0;
+        for (int i = 0; i < int(tiles.size()); ++i) {
+            const auto& e = Elements[i];
+            if (e.category != category) continue;
+            if ((e.material == sim::Material::Adamantite || e.material == sim::Material::Quartz || e.material == sim::Material::Glass || e.material == sim::Material::Obsidian || e.material == sim::Material::Iridium || e.material == sim::Material::Osmium) && frame != lastFrame) refresh(i, frame);
+            const Rectangle r = tile(slot++, h);
+            const int x = int(r.x), y = int(r.y);
+            DrawTextureEx(tiles[i], {r.x, r.y}, 0, 2, WHITE);
+            const auto shown=variant(e.material);
+            const Color c = grain(shown, 1, 0);
+            const bool dark = (c.r * 3 + c.g * 6 + c.b) < 1300;
+            const char* text = shown==e.material ? TextFormat("%s %d",e.name,int(e.material)) : materialName(shown);
+            const int left = x + (Tile - width(text, TileFont)) / 2;
+            const int top = y + (TileHeight - TileFont) / 2;
+            if (dark) label(text, left + 1, top + 1, BLACK, TileFont);
+            label(text, left, top, dark ? WHITE : Color{14, 17, 24, 255}, TileFont);
+            if (i == selected[category] && (category!=Radiation || radiationSlot==1)) DrawRectangleLinesEx({r.x - 4, r.y - 4, Tile + 8, TileHeight + 8}, 2, Accent);
+            else if (CheckCollisionPointRec(mouse, r)) DrawRectangleLinesEx(r, 2, WHITE);
+        }
+        lastFrame = frame;
+        EndScissorMode();
+        DrawRectangle(w-PhaseWidth,h-Strip,PhaseWidth,Strip,Panel);
+        DrawLine(w-PhaseWidth,h-Strip,w-PhaseWidth,h,PanelEdge);
+        for(int i=1;i<=2;++i) {
+            const auto r=phaseBox(i-1,w,h);
+            DrawRectangleLines(int(r.x),int(r.y),12,12,phase==i?Accent:TextMuted);
+            if(phase==i) DrawRectangle(int(r.x)+3,int(r.y)+3,6,6,Accent);
+            label(i==1?"FROZEN":"MOLTEN",int(r.x)+18,int(r.y)-2,TextMain,17);
+        }
+    }
+};
+}
