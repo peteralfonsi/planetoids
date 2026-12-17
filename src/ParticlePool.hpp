@@ -33,6 +33,7 @@ struct Particle {
     std::uint8_t blockedTicks = 0;
     bool vacancyOnly = false;
     bool displacedPowder = false;
+    bool compressed = false;
     std::uint64_t lastPowderSwap = 0;
     std::uint64_t nextWaterSink = 0;
 
@@ -66,6 +67,14 @@ struct Particle {
 
 inline double heatCapacity(const Particle& p) {
     return double(p.mass)*thermalProperties(p.material).specificHeat;
+}
+
+inline bool isFreeGas(const Particle& p) {
+    return isGas(p.material) && !p.compressed;
+}
+
+inline bool isLiquidLike(const Particle& p) {
+    return isLiquid(p.material) || (isGas(p.material) && p.compressed);
 }
 
 class ParticlePool {

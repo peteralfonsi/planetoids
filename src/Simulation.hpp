@@ -70,6 +70,7 @@ public:
     void setHeatConductivityScale(double value) { settings_.heatConductivityScale=std::clamp(value,0.0,.5); }
     void conductHeat();
     void setHeatInterval(int ticks) { settings_.heatInterval=std::clamp(ticks,1,60); }
+    void setHeatDeadbandMilli(int value) { settings_.heatDeadbandMilli=std::clamp(value,0,1000); }
     void setImpactHeating(int value) { settings_.impactHeating=std::clamp(value,0,50000); }
     void setPressureCoupling(int value) { settings_.pressureCoupling=std::clamp(value,0,500); }
     void updatePhases();
@@ -143,6 +144,7 @@ public:
     bool placePlanetoid(int x, int y);
     int spawnMeteorShower(Vec2 start, Vec2 direction, int count);
     void seedPlanetoids(std::uint32_t seed=0);
+    void seedGasGiant(std::uint32_t seed=0);
 
 private:
     Planetoid planetoid_;
@@ -163,6 +165,9 @@ private:
     std::uint64_t visualRevision_ = 0;
     bool thermalActive_ = false;
     bool hasLava_ = false;
+    int gasCountCache_ = 0;
+    bool inPureGasChunk_ = false;
+    int activeGasStride_ = 1;
     void conductHeatScheduled();
     void prepareThermalCoefficients(int interval);
     static constexpr int ThermalOffset=-MinMaterialId;
@@ -205,7 +210,14 @@ private:
     SimulationSettings settings_;
     std::mt19937 rng_;
     std::vector<ParticleHandle> scheduled_;
-    std::vector<std::pair<std::size_t, std::size_t>> scheduledChunks_;
+    struct ScheduledChunk {
+        std::size_t begin = 0, end = 0;
+        int owner = -1, lx = 0, ly = 0, wx = 0, wy = 0;
+        bool pureGas = false;
+        bool hasGas = false;
+        bool settledPowder = false;
+    };
+    std::vector<ScheduledChunk> scheduledChunks_;
     bool scheduleDirty_ = false;
     Vec2 previousCenter_{};
     SimulationSettings previousSettings_{};
@@ -215,13 +227,16 @@ private:
     bool swapParticles(ParticleHandle first, ParticleHandle second);
     bool clayBraced(int x, int y, Vec2 gravity) const;
     bool powderCooling(const Particle& grain) const;
-    bool tryDensitySort(ParticleHandle handle, Particle& particle, float ownRadius);
-    bool tryPowderFallback(ParticleHandle handle, Particle& particle);
+    bool tryDensitySort(ParticleHandle handle, Particle& particle, const FieldSample& gravity, const ChunkGrid* fastLayer, bool& hasOpenNeighbor, bool& canSleepBuried);
+    bool tryPowderFallback(ParticleHandle handle, Particle& particle, const FieldSample& gravity, const ChunkGrid* fastLayer);
     enum class SearchMode { Surface, Sort, Displace };
     bool tryTangentialSearch(ParticleHandle handle, Particle& particle, SearchMode mode = SearchMode::Surface);
     void updateMaterial(ParticleHandle handle, Particle& particle);
     void updateGas(ParticleHandle handle, Particle& particle);
     void initGasState(Particle& particle);
+    float gasCompressionRadius(const GravityGrid& g) const;
+    bool canCompressGas(const Particle& p) const;
+    bool shouldDecompressGas(const Particle& p) const;
 };
 
 } // namespace sim

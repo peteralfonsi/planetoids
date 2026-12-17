@@ -1,191 +1,1303 @@
 #include "Simulation.hpp"
+#include <algorithm>
+#include <array>
 #include <cmath>
+#include <functional>
 #include <iostream>
+#include <numbers>
+#include <vector>
 
 namespace sim {
-bool Simulation::placePlanetoid(int x,int y) {
-    // Generate through the same recipes as the scenario, then copy one body.
-    Simulation sample(10240,10240);
-    sample.seedPlanetoids(rng_());
-    if(sample.field().grids.empty()) return false;
-    auto& available=sample.planetoid().field.grids;
-    std::vector<std::size_t> primaries;
-    for(std::size_t i=0;i<available.size();++i) if(!available[i].orbitPrimary) primaries.push_back(i);
-    if(primaries.empty()) return false;
-    const auto& source=available[primaries[rng_()%primaries.size()]];
-    const Cell center=source.center;
-    std::vector<ParticleHandle> grains;
-    for(auto h:sample.particles().activeHandles()) {
-        const auto* p=sample.particles().get(h);
-        if(p && p->body==source.body) grains.push_back(h);
-    }
-    for(auto h:grains) {
-        const auto* p=sample.particles().get(h);
-        const int px=x+p->x()-center.x,py=y+p->y()-center.y;
-        if(!planetoid_.grid.inBounds(px,py) || planetoid_.grid.at(px,py)) return false;
-    }
-    std::vector<ParticleHandle> moon;
-    if(rng_()%5==0) {
-        for(const auto& g:available) if(g.orbitPrimary==source.body) {
-            for(auto h:sample.particles().activeHandles()) {
-                const auto* p=sample.particles().get(h);
-                if(p && p->body==g.body) moon.push_back(h);
-            }
+namespace {
+
+enum class MassTier { Tiny1to4k, Small4to10k, Medium10to25k, Large25to40k, Giant40to100k };
+enum class TerrainType { Barren, TerrestrialDry, TerrestrialWet, Ocean };
+enum class TempRegime { Standard, Iceball, Hot, Molten };
+
+struct CoreSpec {
+    enum class Style { None, Metallic, Single, HollowAnar };
+    Style style = Style::None;
+    Material outer = Material::Iron;
+    Material inner = Material::Gold;
+    float outerRadiusFrac = 0.16f;
+    float innerRadiusFrac = 0.065f;
+    // HollowAnar shellworld parameters (cavity + Anar shell + optional nested core).
+    float cavityRadiusFrac = 0.45f;
+    Material nestedMaterial = Material{};
+    float nestedRadiusFrac = 0.12f;
+};
+
+struct ReliefSpec {
+    int lobes[4] = {3, 5, 9, 17};
+    float amps[4] = {0.105f, 0.078f, 0.046f, 0.023f};
+    float phases[4] = {0.f, 0.f, 0.f, 0.f};
+};
+
+struct StripeSpec {
+    enum class Style { Symmetric, Asymmetric, Patchy, Layered };
+    Style style = Style::Symmetric;
+    int symmetry = 3;
+    int count = 4;
+    std::array<Material, 5> palette{
+        Material::Basalt, Material::Granite, Material::Olivine,
+        Material::Sandstone, Material::Quartz
+    };
+    int paletteSize = 5;
+};
+
+struct FleckRule {
+    Material material = Material::Quartz;
+    int chancePerThousand = 10; // probability per eligible rock pixel
+    int minSize = 1;            // 1..3 pixels per fleck
+    int maxSize = 3;
+    float minDepth = 0.15f;     // normalized radius (0 = center, 1 = surface)
+    float maxDepth = 0.92f;
+};
+
+struct CrustSpec {
+    bool enabled = true;
+    Material land = Material::Soil;
+    Material shore = Material::Sandstone;
+    float thickness = 0.064f;
+    int lobes = 4;
+    float phase = 0.f;
+};
+
+struct OceanSpec {
+    bool enabled = true;
+    bool deep = false;
+    Material material = Material::Water;
+    float seaFraction = 0.93f;
+    float rockRadiusFraction = 1.0f;
+};
+
+struct AtmoSpec {
+    bool enabled = false;
+    std::vector<Material> primaries;
+    std::vector<float> weights;
+    Material trace = Material{};
+};
+
+struct FeatureSpec {
+    bool tufaTowers = false;
+    bool pumiceIslands = false;
+    bool cryoliteDeposits = false;
+    bool caloriteDeposits = false;
+    bool dramaticMountains = false;
+    bool dustRing = false;
+    Material ringMaterial = Material::Sand;
+};
+
+struct PlanetRecipe {
+    bool isGasGiant = false;
+    MassTier tier = MassTier::Medium10to25k;
+    float targetMass = 12000.f;
+    int radius = 36;
+    int moonCount = 0;
+
+    TerrainType terrain = TerrainType::TerrestrialDry;
+    TempRegime tempRegime = TempRegime::Standard;
+    float temperature = AmbientTemperature;
+
+    Material baseRock = Material::Basalt;
+    ReliefSpec relief;
+    StripeSpec stripes;
+    CoreSpec core;
+    CrustSpec crust;
+    OceanSpec ocean;
+    AtmoSpec atmo;
+    FeatureSpec features;
+    std::vector<FleckRule> flecks;
+    int mixPasses = 2;
+    std::function<void(Simulation&, Cell, int, float, std::mt19937&)> postFeature;
+};
+
+float randUnit(std::mt19937& rng) {
+    return float(rng() & 0xFFFFFFU) / float(0x1000000U);
+}
+
+float randRange(std::mt19937& rng, float lo, float hi) {
+    return lo + (hi - lo) * randUnit(rng);
+}
+
+int rollMixPasses(std::mt19937& rng) {
+    const unsigned r = rng() % 100U;
+    if (r < 7U)  return 0; // rare zero-mix (~7%)
+    if (r < 22U) return 1;
+    if (r < 40U) return 2;
+    if (r < 56U) return 3;
+    if (r < 70U) return 4;
+    if (r < 80U) return 5;
+    if (r < 88U) return 6;
+    if (r < 94U) return 7;
+    if (r < 98U) return 8;
+    return 9;
+}
+
+// Resolve the stable equilibrium material for a generated pixel at `temp`,
+// following the material's coolInto/heatInto chain (preserving Lava's origin).
+Material resolvePhaseAtTemp(Material m, float temp, Material& phaseOrigin) {
+    if (m == Material::Cryolite || m == Material::Calorite || m == Material::Bremsstrahlite ||
+        isSolid(m)) return m;
+    for (int step = 0; step < 3; ++step) {
+        const auto tp = thermalProperties(m);
+        if (tp.heatInto != Material{} && temp > tp.heatPoint) {
+            if (tp.heatInto == Material::Lava && m != Material::GaseousRock) phaseOrigin = m;
+            m = tp.heatInto;
+        } else if (tp.coolInto != Material{} && temp < tp.coolPoint) {
+            if (m == Material::Lava && phaseOrigin != Material{}) m = phaseOrigin;
+            else m = tp.coolInto;
+        } else {
             break;
         }
-        for(auto h:moon) {
-            const auto* p=sample.particles().get(h);
-            const int px=x+p->x()-center.x,py=y+p->y()-center.y;
-            if(!planetoid_.grid.inBounds(px,py) || planetoid_.grid.at(px,py)) { moon.clear(); break; }
+    }
+    return m;
+}
+
+// Formalized 0.19.10 planetary distribution table.
+// Both primaries and moons iterate through this same chart with different mass
+// distributions (moons are capped below their primary's mass).
+PlanetRecipe makePlanetRecipe(std::mt19937& rng, bool isMoon, float maxMass = 100000.f, bool allowRings = true) {
+    PlanetRecipe rec;
+
+    // 1. Top-level breakdown: gas giant or not (0% for now, ready for future).
+    constexpr int gasGiantPercent = 0;
+    rec.isGasGiant = !isMoon && (int(rng() % 100U) < gasGiantPercent);
+
+    // 2. Mass tier & moon count breakdown.
+    int atmoChance = 40;
+    int moonChance = 0;
+    int maxMoons = 0;
+    if (isMoon) {
+        const unsigned r = rng() % 100U;
+        if (r < 40U || maxMass <= 4000.f) {
+            rec.tier = MassTier::Tiny1to4k;
+            const float hi = std::min(4000.f, maxMass);
+            rec.targetMass = randRange(rng, 1150.f, std::max(1250.f, hi));
+            atmoChance = 20;
+        } else {
+            rec.tier = MassTier::Small4to10k;
+            const float hi = std::min(10000.f, maxMass);
+            rec.targetMass = randRange(rng, std::min(4000.f, hi * 0.65f), std::max(4000.f, hi));
+            atmoChance = 40;
         }
-    }
-    for(auto h:grains) {
-        const auto* p=sample.particles().get(h);
-        spawn(p->material,x+p->x()-center.x,y+p->y()-center.y,p->visualSeed);
-    }
-    for(auto h:moon) {
-        const auto* p=sample.particles().get(h);
-        spawn(p->material,x+p->x()-center.x,y+p->y()-center.y,p->visualSeed);
-    }
-    if(natural_) {
-        updateSources();
-        if(!moon.empty()) {
-            GravityGrid *host=nullptr,*sat=nullptr;
-            const auto* m=sample.particles().get(moon.front());
-            const int mx=x+m->x()-center.x,my=y+m->y()-center.y;
-            for(auto& g:planetoid_.field.grids) {
-                if(std::hypot(g.center.x-x,g.center.y-y)<30) host=&g;
-                if(std::hypot(g.center.x-mx,g.center.y-my)<40) sat=&g;
+    } else {
+        const unsigned r = rng() % 100U;
+        if (r < 10U) {
+            rec.tier = MassTier::Tiny1to4k;
+            rec.targetMass = randRange(rng, 1200.f, 4000.f);
+            atmoChance = 20; moonChance = 0; maxMoons = 0;
+        } else if (r < 35U) {
+            rec.tier = MassTier::Small4to10k;
+            rec.targetMass = randRange(rng, 4000.f, 10000.f);
+            atmoChance = 40; moonChance = 10; maxMoons = 1;
+        } else if (r < 65U) {
+            rec.tier = MassTier::Medium10to25k;
+            rec.targetMass = randRange(rng, 10000.f, 25000.f);
+            atmoChance = 80; moonChance = 20; maxMoons = 1;
+        } else if (r < 80U) {
+            rec.tier = MassTier::Large25to40k;
+            rec.targetMass = randRange(rng, 25000.f, 40000.f);
+            atmoChance = 90; moonChance = 40; maxMoons = 2;
+        } else {
+            rec.tier = MassTier::Giant40to100k;
+            // Quadratic skew so the heavier end (70k-100k) is proportionally rarer.
+            const float u = randUnit(rng);
+            rec.targetMass = 40000.f + 60000.f * u * u;
+            atmoChance = 95; moonChance = 50; maxMoons = 3;
+        }
+        if (int(rng() % 100U) < moonChance && maxMoons > 0) {
+            if (maxMoons == 1) {
+                rec.moonCount = 1;
+            } else if (maxMoons == 2) {
+                rec.moonCount = (rng() % 100U) < 65U ? 1 : 2;
+            } else {
+                const unsigned mr = rng() % 100U;
+                rec.moonCount = mr < 50U ? 1 : (mr < 85U ? 2 : 3);
             }
-            if(host && sat && host!=sat) orbit(*sat,*host);
         }
     }
-    return !grains.empty();
+
+    // 3. Atmosphere breakdown (two passes: primary components, then trace gas).
+    rec.atmo.enabled = int(rng() % 100U) < atmoChance;
+    if (rec.atmo.enabled) {
+        struct WeightedGas { Material mat; int weight; };
+        std::vector<WeightedGas> pool = {
+            {Material::Oxygen,   60},
+            {Material::CO2,      30},
+            {Material::Nitrogen, 30},
+            {Material::Hydrogen, 20},
+            {Material::Helium,   10},
+        };
+        const int numPrimaries = (rng() % 2U == 0U) ? 1 : (2 + int(rng() % 3U)); // 50% single, 50% 2-4
+        for (int k = 0; k < numPrimaries && !pool.empty(); ++k) {
+            int totalW = 0;
+            for (const auto& wg : pool) totalW += wg.weight;
+            int pick = int(rng() % unsigned(totalW));
+            std::size_t chosen = 0;
+            for (std::size_t idx = 0; idx < pool.size(); ++idx) {
+                pick -= pool[idx].weight;
+                if (pick < 0) { chosen = idx; break; }
+            }
+            rec.atmo.primaries.push_back(pool[chosen].mat);
+            rec.atmo.weights.push_back(randRange(rng, 0.35f, 1.0f));
+            pool.erase(pool.begin() + static_cast<std::ptrdiff_t>(chosen));
+        }
+        // Pass 2: 50% chance of a trace gas (any non-plasma, non-normally-solid gas).
+        if (rng() % 2U == 0U) {
+            constexpr Material tracePool[] = {
+                Material::Oxygen, Material::CO2, Material::Nitrogen,
+                Material::Hydrogen, Material::Helium, Material::Ammonia,
+                Material::Methane, Material::Chlorine, Material::Steam,
+                Material::GaseousOil, Material::Smoke
+            };
+            const Material cand = tracePool[rng() % std::size(tracePool)];
+            if (std::find(rec.atmo.primaries.begin(), rec.atmo.primaries.end(), cand) == rec.atmo.primaries.end()) {
+                rec.atmo.trace = cand;
+            }
+        }
+    }
+
+    // 4. Temperature breakdown (independent of above).
+    {
+        const unsigned tr = rng() % 100U;
+        if (tr < 60U) {
+            rec.tempRegime = TempRegime::Standard;
+            rec.temperature = AmbientTemperature; // 20 C
+        } else if (tr < 80U) {
+            rec.tempRegime = TempRegime::Iceball;
+            // Water barely frozen (-5 C) down to cold enough for SolidNitrogen (-225 C).
+            rec.temperature = randRange(rng, -225.f, -5.f);
+        } else if (tr < 90U) {
+            rec.tempRegime = TempRegime::Hot;
+            rec.temperature = randRange(rng, 45.f, 92.f);
+        } else {
+            rec.tempRegime = TempRegime::Molten;
+            rec.temperature = randRange(rng, 1350.f, 2050.f);
+        }
+    }
+
+    // 5. Terrain choice (Ocean excluded for 1-4k mass tier).
+    {
+        const unsigned tr = rng() % 100U;
+        if (rec.tier == MassTier::Tiny1to4k) {
+            if (tr < 36U) rec.terrain = TerrainType::Barren;
+            else if (tr < 76U) rec.terrain = TerrainType::TerrestrialDry;
+            else rec.terrain = TerrainType::TerrestrialWet;
+        } else {
+            if (tr < 30U) rec.terrain = TerrainType::Barren;
+            else if (tr < 65U) rec.terrain = TerrainType::TerrestrialDry;
+            else if (tr < 85U) rec.terrain = TerrainType::TerrestrialWet;
+            else rec.terrain = TerrainType::Ocean;
+        }
+    }
+
+    // 6. Liquid choice (when terrain has liquid): 80% Water, 10% Oil, 10% Ammonia.
+    rec.ocean.enabled = (rec.terrain != TerrainType::Barren);
+    rec.ocean.deep = (rec.terrain == TerrainType::Ocean);
+    if (rec.ocean.enabled) {
+        const unsigned lr = rng() % 100U;
+        if (lr < 80U) {
+            rec.ocean.material = Material::Water;
+        } else if (lr < 90U) {
+            rec.ocean.material = Material::Oil;
+        } else {
+            rec.ocean.material = Material::LiquidAmmonia;
+            // Accommodate LiquidAmmonia (-77.7 C .. -33.3 C).
+            if (rec.temperature > -36.f || rec.temperature < -74.f) {
+                rec.temperature = randRange(rng, -66.f, -42.f);
+                rec.tempRegime = TempRegime::Iceball;
+            }
+        }
+        if (rec.terrain == TerrainType::Ocean) {
+            rec.ocean.seaFraction = 1.0f;
+            rec.ocean.rockRadiusFraction = randRange(rng, 0.29f, 0.36f);
+        } else if (rec.terrain == TerrainType::TerrestrialWet) {
+            rec.ocean.seaFraction = randRange(rng, 1.01f, 1.08f);
+            rec.ocean.rockRadiusFraction = 1.0f;
+        } else {
+            rec.ocean.seaFraction = randRange(rng, 0.87f, 0.94f);
+            rec.ocean.rockRadiusFraction = 1.0f;
+        }
+    } else {
+        rec.ocean.seaFraction = 0.0f;
+        rec.ocean.rockRadiusFraction = 1.0f;
+    }
+
+    // 7. Rock material choices (with 5% long tail of random crap for base & stripes).
+    constexpr Material baseRocks[] = {
+        Material::Basalt, Material::Granite, Material::Olivine, Material::Sandstone
+    };
+    constexpr Material stripeRocks[] = {
+        Material::Basalt, Material::Granite, Material::Olivine,
+        Material::Sandstone, Material::Quartz
+    };
+    constexpr Material randomCrap[] = {
+        Material::Clay, Material::Sand, Material::Soil, Material::Slurry,
+        Material::Obsidian, Material::Glass, Material::Carbon, Material::Sulfur,
+        Material::Pumice, Material::Ice, Material::Iron, Material::Lead,
+        Material::Gallium, Material::Soot, Material::FrozenOil
+    };
+    constexpr Material fleckRockMetal[] = {
+        Material::Quartz, Material::Olivine, Material::Basalt, Material::Granite,
+        Material::Sandstone, Material::Iron, Material::Gold, Material::Lead,
+        Material::Gallium, Material::Iridium, Material::Osmium
+    };
+    constexpr Material fleckCrap[] = {
+        Material::Carbon, Material::Sulfur, Material::Obsidian, Material::Glass,
+        Material::Clay, Material::Sand, Material::Soil, Material::Slurry,
+        Material::Pumice, Material::Ice, Material::Soot, Material::FrozenOil,
+        Material::Bremsstrahlite
+    };
+
+    const int dominant = int(rng() % std::size(baseRocks));
+    if (rng() % 100U < 5U) {
+        rec.baseRock = randomCrap[rng() % std::size(randomCrap)];
+    } else {
+        rec.baseRock = baseRocks[dominant];
+    }
+
+    // Relief & stripes.
+    auto phase = [&] { return (rng() % 6283) * 0.001f; };
+    constexpr int primaryChoices[] = {1, 2, 3, 4, 5, 6};
+    const int l1 = primaryChoices[rng() % std::size(primaryChoices)];
+    const int l2 = l1 + 2 + int(rng() % 4U);
+    const int l3 = 7 + int(rng() % 7U);
+    const int l4 = 13 + int(rng() % 9U);
+    rec.relief.lobes[0] = l1;
+    rec.relief.lobes[1] = l2;
+    rec.relief.lobes[2] = l3;
+    rec.relief.lobes[3] = l4;
+    rec.relief.amps[0] = (l1 == 1 ? 0.075f : 0.095f) + (int(rng() % 21) - 10) * 0.002f;
+    rec.relief.amps[1] = 0.075f + (int(rng() % 21) - 10) * 0.002f;
+    rec.relief.amps[2] = 0.046f;
+    rec.relief.amps[3] = 0.023f;
+    for (int i = 0; i < 4; ++i) rec.relief.phases[i] = phase();
+
+    const unsigned styleRoll = rng() % 100U;
+    if (styleRoll < 30U) rec.stripes.style = StripeSpec::Style::Symmetric;
+    else if (styleRoll < 60U) rec.stripes.style = StripeSpec::Style::Asymmetric;
+    else if (styleRoll < 82U) rec.stripes.style = StripeSpec::Style::Patchy;
+    else rec.stripes.style = StripeSpec::Style::Layered;
+    rec.stripes.symmetry = 2 + int(rng() % 5U);
+    rec.stripes.count = 2 + int(rng() % 4U);
+    rec.stripes.paletteSize = 5;
+    for (int k = 0; k < 5; ++k) {
+        if (rng() % 100U < 5U) {
+            rec.stripes.palette[k] = randomCrap[rng() % std::size(randomCrap)];
+        } else {
+            rec.stripes.palette[k] = stripeRocks[(dominant + k) % std::size(stripeRocks)];
+        }
+    }
+
+    // 8. Core choices: 70% none, 15% iron/gold, 5% heavy meteor, 5% anar shellworld, 5% random heavy crap.
+    {
+        const unsigned cr = rng() % 100U;
+        if (cr < 70U) {
+            rec.core.style = CoreSpec::Style::None;
+        } else if (cr < 85U) {
+            // 1-2 of Iron / Gold
+            const unsigned sub = rng() % 3U;
+            rec.core.outerRadiusFrac = 0.14f + (rng() % 7U) * 0.01f;
+            if (sub == 0U) {
+                rec.core.style = CoreSpec::Style::Single;
+                rec.core.outer = Material::Iron;
+            } else if (sub == 1U) {
+                rec.core.style = CoreSpec::Style::Single;
+                rec.core.outer = Material::Gold;
+            } else {
+                rec.core.style = CoreSpec::Style::Metallic;
+                rec.core.outer = Material::Iron;
+                rec.core.inner = Material::Gold;
+                rec.core.innerRadiusFrac = rec.core.outerRadiusFrac * 0.45f;
+            }
+        } else if (cr < 90U) {
+            // 1-2 of heavy meteor elements (Lead, Iridium, Osmium)
+            constexpr Material heavyMeteor[] = {Material::Lead, Material::Iridium, Material::Osmium};
+            rec.core.outerRadiusFrac = 0.13f + (rng() % 6U) * 0.01f;
+            if (rng() % 2U == 0U) {
+                rec.core.style = CoreSpec::Style::Single;
+                rec.core.outer = heavyMeteor[rng() % 3U];
+            } else {
+                rec.core.style = CoreSpec::Style::Metallic;
+                const int a = int(rng() % 3U);
+                int b = int(rng() % 3U);
+                if (b == a) b = (a + 1) % 3;
+                // Put the denser metal on the inside.
+                Material ma = heavyMeteor[a], mb = heavyMeteor[b];
+                if (properties(ma).density > properties(mb).density) std::swap(ma, mb);
+                rec.core.outer = ma;
+                rec.core.inner = mb;
+                rec.core.innerRadiusFrac = rec.core.outerRadiusFrac * 0.48f;
+            }
+        } else if (cr < 95U) {
+            // Anar shellworld (keep cavity sized safely so the rock+Anar shell stays solid).
+            if (rec.tier == MassTier::Tiny1to4k || rec.terrain == TerrainType::Ocean) {
+                // On tiny or deep-ocean worlds, fall back to a compact metallic core.
+                rec.core.style = CoreSpec::Style::Single;
+                rec.core.outer = Material::Iron;
+                rec.core.outerRadiusFrac = 0.16f;
+            } else {
+                rec.core.style = CoreSpec::Style::HollowAnar;
+                rec.core.cavityRadiusFrac = randRange(rng, 0.34f, 0.48f);
+                rec.core.outerRadiusFrac = rec.core.cavityRadiusFrac + randRange(rng, 0.13f, 0.19f);
+                if (rng() % 3U == 0U) {
+                    constexpr Material nestedPool[] = {
+                        Material::Gold, Material::Iron, Material::Calorite, Material::Cryolite, Material::Water
+                    };
+                    rec.core.nestedMaterial = nestedPool[rng() % std::size(nestedPool)];
+                    rec.core.nestedRadiusFrac = rec.core.cavityRadiusFrac * randRange(rng, 0.25f, 0.42f);
+                }
+            }
+        } else {
+            // 5% long tail of random heavy/exotic crap
+            constexpr Material heavyCrap[] = {
+                Material::Lead, Material::Iridium, Material::Osmium, Material::Gold,
+                Material::Iron, Material::Gallium, Material::Obsidian, Material::Quartz,
+                Material::Sulfur, Material::Carbon, Material::Calorite, Material::Cryolite,
+                Material::Bremsstrahlite
+            };
+            rec.core.style = CoreSpec::Style::Single;
+            rec.core.outer = heavyCrap[rng() % std::size(heavyCrap)];
+            rec.core.outerRadiusFrac = 0.14f + (rng() % 7U) * 0.01f;
+        }
+    }
+
+    // 9. Crust / topsoil configuration.
+    rec.crust.enabled = !isMoon && rec.terrain != TerrainType::Ocean;
+    rec.crust.land = Material::Soil;
+    rec.crust.shore = Material::Sandstone;
+    rec.crust.thickness = 0.064f;
+    rec.crust.lobes = 2 + int(rng() % 5U);
+    rec.crust.phase = phase();
+
+    // 10. Flecks: 1-3 rules (70% rock/metal, 30% random crap) + 30% chance of 20%-density clay flecks.
+    const int fleckCount = 1 + int(rng() % 3U);
+    for (int f = 0; f < fleckCount; ++f) {
+        Material fm = Material::Quartz;
+        int chance = 12;
+        if (rng() % 100U < 70U) {
+            fm = fleckRockMetal[rng() % std::size(fleckRockMetal)];
+            const bool rare = (fm == Material::Iridium || fm == Material::Osmium);
+            chance = rare ? (2 + int(rng() % 4U)) : (7 + int(rng() % 14U));
+        } else {
+            fm = fleckCrap[rng() % std::size(fleckCrap)];
+            const bool rare = (fm == Material::Bremsstrahlite);
+            chance = rare ? (2 + int(rng() % 3U)) : (7 + int(rng() % 14U));
+        }
+        if (fm == rec.baseRock) continue;
+        FleckRule rule;
+        rule.material = fm;
+        rule.chancePerThousand = chance;
+        rule.minSize = 1;
+        rule.maxSize = 3;
+        rule.minDepth = 0.12f;
+        rule.maxDepth = 0.92f;
+        rec.flecks.push_back(rule);
+    }
+    if (rng() % 100U < 30U) {
+        FleckRule clayRule;
+        clayRule.material = Material::Clay;
+        clayRule.chancePerThousand = 200; // 20% density
+        clayRule.minSize = 1;
+        clayRule.maxSize = 2;
+        clayRule.minDepth = 0.10f;
+        clayRule.maxDepth = 0.94f;
+        rec.flecks.push_back(clayRule);
+    }
+
+    // 11. Additional features.
+    const bool isOcean = (rec.terrain == TerrainType::Ocean);
+    rec.features.tufaTowers        = !isOcean && (rng() % 100U < 10U);
+    rec.features.pumiceIslands     =  isOcean && (rng() % 100U < 20U);
+    rec.features.cryoliteDeposits  = (rng() % 100U < 5U);
+    rec.features.caloriteDeposits  = (rng() % 100U < 5U);
+    rec.features.dramaticMountains = !isOcean && (rng() % 100U < 20U);
+    rec.features.dustRing          = allowRings && !isMoon && (rng() % 100U < 5U);
+    if (rec.features.dustRing) {
+        constexpr Material ringMats[] = {
+            Material::Sand, Material::Basalt, Material::Granite,
+            Material::Sandstone, Material::Olivine, Material::Ice, Material::Quartz
+        };
+        rec.features.ringMaterial = (rec.tempRegime == TempRegime::Iceball && rng() % 2U == 0U)
+            ? Material::Ice : ringMats[rng() % std::size(ringMats)];
+    }
+    if (rec.features.dramaticMountains) {
+        const float boost = randRange(rng, 1.55f, 1.95f);
+        rec.relief.amps[0] *= boost;
+        rec.relief.amps[1] *= randRange(rng, 1.35f, 1.65f);
+        // Clay structural support inside steep upper mountain flanks.
+        FleckRule mtnClay;
+        mtnClay.material = Material::Clay;
+        mtnClay.chancePerThousand = 240;
+        mtnClay.minSize = 1;
+        mtnClay.maxSize = 2;
+        mtnClay.minDepth = 0.72f;
+        mtnClay.maxDepth = 0.98f;
+        rec.flecks.push_back(mtnClay);
+    }
+
+    // 12. Compute physical radius from targetMass and expected average density.
+    float avgDensity = std::clamp(properties(rec.baseRock).density, 0.9f, 4.0f);
+    if (rec.terrain == TerrainType::Ocean) {
+        const float liqD = properties(rec.ocean.material).density;
+        const float f = rec.ocean.rockRadiusFraction;
+        avgDensity = f * f * avgDensity + (1.0f - f * f) * liqD;
+    } else if (rec.core.style == CoreSpec::Style::HollowAnar) {
+        const float c = rec.core.cavityRadiusFrac;
+        avgDensity *= std::max(0.45f, 1.0f - c * c);
+    }
+    const float rawR = std::sqrt(rec.targetMass / (std::numbers::pi_v<float> * std::max(0.65f, avgDensity)));
+    rec.radius = std::clamp(int(std::lround(rawR)), isMoon ? 11 : 13, isMoon ? 42 : 112);
+
+    rec.mixPasses = rollMixPasses(rng);
+    return rec;
+}
+
+// Helper: build a single planetoid from `rec` centered at `c` inside `world`,
+// recording all spawned handles into `spawnedOut` (optional).
+void buildPlanetInto(Simulation& world, const PlanetRecipe& rec, Cell c, std::mt19937& rng,
+                     std::vector<ParticleHandle>* spawnedOut = nullptr) {
+    const int radius = rec.radius;
+    const float sea = rec.ocean.enabled
+        ? (rec.ocean.deep ? float(std::max(radius, 18)) : float(radius) * rec.ocean.seaFraction)
+        : 0.0f;
+    const float rockRadius = float(radius) * rec.ocean.rockRadiusFraction;
+    const float maxRelief = rec.relief.amps[0] + rec.relief.amps[1] + rec.relief.amps[2] + rec.relief.amps[3];
+    const int extent = int(std::max(rockRadius * (1.0f + maxRelief), sea)) + 4;
+
+    auto& grid = world.planetoid().grid;
+    auto& pool = world.particles();
+
+    auto spawnTracked = [&](Material m, int wx, int wy) -> ParticleHandle {
+        if (!grid.inBounds(wx, wy) || grid.at(wx, wy)) return 0;
+        if (!world.spawn(m, wx, wy)) return 0;
+        const ParticleHandle h = grid.at(wx, wy);
+        if (spawnedOut && h) spawnedOut->push_back(h);
+        return h;
+    };
+
+    // Pre-roll per-stripe parameters.
+    struct StripeParams {
+        float depth, f1, f2, p1, p2, thickBase, thickAmp, thickFreq, thickPhase;
+        Material mat;
+    };
+    std::array<StripeParams, 6> stripeParams{};
+    const int stripeCount = std::clamp(rec.stripes.count, 0, 5);
+    for (int k = 1; k <= stripeCount; ++k) {
+        auto& sp = stripeParams[k];
+        sp.mat = rec.stripes.palette[k % std::max(1, rec.stripes.paletteSize)];
+        const float step = 0.80f / float(stripeCount + 1);
+        sp.depth = step * float(k) + (int(rng() % 11) - 5) * 0.008f;
+        sp.p1 = (rng() % 6283) * 0.001f;
+        sp.p2 = (rng() % 6283) * 0.001f;
+        sp.thickPhase = (rng() % 6283) * 0.001f;
+        if (rec.stripes.style == StripeSpec::Style::Symmetric) {
+            sp.f1 = float(rec.stripes.symmetry);
+            sp.f2 = float(rec.stripes.symmetry * 2 + 1);
+            sp.thickFreq = float(rec.stripes.symmetry);
+            sp.thickBase = 0.024f;
+            sp.thickAmp = 0.037f;
+        } else if (rec.stripes.style == StripeSpec::Style::Asymmetric) {
+            sp.f1 = float(1 + int(rng() % 5U));
+            sp.f2 = float(3 + int(rng() % 7U));
+            sp.thickFreq = float(1 + int(rng() % 5U));
+            sp.thickBase = 0.022f;
+            sp.thickAmp = 0.040f;
+        } else if (rec.stripes.style == StripeSpec::Style::Patchy) {
+            sp.f1 = float(2 + int(rng() % 5U));
+            sp.f2 = float(5 + int(rng() % 6U));
+            sp.thickFreq = float(2 + int(rng() % 6U));
+            sp.thickBase = 0.008f;
+            sp.thickAmp = 0.052f;
+        } else {
+            sp.f1 = float(1 + int(rng() % 3U));
+            sp.f2 = float(3 + int(rng() % 4U));
+            sp.thickFreq = float(1 + int(rng() % 3U));
+            sp.thickBase = 0.036f;
+            sp.thickAmp = 0.016f;
+        }
+    }
+
+    auto evalRelief = [&](float t) -> float {
+        return rec.relief.amps[0] * std::sin(float(rec.relief.lobes[0]) * t + rec.relief.phases[0]) +
+               rec.relief.amps[1] * std::sin(float(rec.relief.lobes[1]) * t + rec.relief.phases[1]) +
+               rec.relief.amps[2] * std::sin(float(rec.relief.lobes[2]) * t + rec.relief.phases[2]) +
+               rec.relief.amps[3] * std::sin(float(rec.relief.lobes[3]) * t + rec.relief.phases[3]);
+    };
+
+    const float coreOuter = float(radius) * rec.core.outerRadiusFrac;
+    const float coreInner = float(radius) * rec.core.innerRadiusFrac;
+    const float cavityR = float(radius) * rec.core.cavityRadiusFrac;
+    const float nestedR = float(radius) * rec.core.nestedRadiusFrac;
+
+    std::vector<ParticleHandle> bodyHandles;
+    bodyHandles.reserve(static_cast<std::size_t>(extent * extent * 3));
+
+    for (int y = -extent; y < extent; ++y) {
+        for (int x = -extent; x < extent; ++x) {
+            const float u = float(x) + 0.5f, v = float(y) + 0.5f;
+            const float r = std::hypot(u, v);
+            const float t = std::atan2(v, u);
+            const float grit = (int(rng() % 101) - 50) * 0.009f;
+            const float relief = evalRelief(t);
+            const float land = rockRadius * (1.0f + relief) + grit;
+            if (r > std::max(land, sea)) continue;
+
+            if (rec.core.style == CoreSpec::Style::HollowAnar) {
+                if (r < cavityR + grit) {
+                    if (rec.core.nestedMaterial != Material{} && r < nestedR + grit) {
+                        if (auto h = spawnTracked(rec.core.nestedMaterial, c.x + x, c.y + y))
+                            bodyHandles.push_back(h);
+                    }
+                    continue;
+                }
+                if (r < coreOuter + grit) {
+                    if (auto h = spawnTracked(Material::Anar, c.x + x, c.y + y))
+                        bodyHandles.push_back(h);
+                    continue;
+                }
+            }
+
+            Material m = rec.baseRock;
+            for (int k = 1; k <= stripeCount; ++k) {
+                const auto& sp = stripeParams[k];
+                const float wave = (rec.stripes.style == StripeSpec::Style::Layered)
+                    ? (0.025f * std::sin(sp.f1 * t + sp.p1) + 0.012f * std::sin(sp.f2 * t + sp.p2))
+                    : (0.055f * std::sin(sp.f1 * t + sp.p1) + 0.025f * std::sin(sp.f2 * t + sp.p2));
+                const float seam = rockRadius * (sp.depth * (1.0f + 0.48f * relief) + wave) + grit;
+                const float thickness = float(radius) *
+                    (sp.thickBase + sp.thickAmp * std::sin(sp.thickFreq * t + sp.thickPhase) +
+                     0.014f * std::cos(t + sp.p1));
+                if (thickness > 0.0f && std::abs(r - seam) < thickness) m = sp.mat;
+            }
+
+            if (rec.core.style == CoreSpec::Style::Metallic && r < coreOuter + grit) {
+                m = (r < coreInner + grit) ? rec.core.inner : rec.core.outer;
+            } else if (rec.core.style == CoreSpec::Style::Single && r < coreOuter + grit) {
+                m = rec.core.outer;
+            }
+
+            if (rec.crust.enabled &&
+                land - r < float(radius) * (rec.crust.thickness + 0.045f * std::sin(float(rec.crust.lobes) * t + rec.crust.phase)) + grit) {
+                m = (rec.ocean.enabled && land < sea + 1.0f) ? rec.crust.shore : rec.crust.land;
+            }
+            if (rec.ocean.enabled && r > land) m = rec.ocean.material;
+            if (auto h = spawnTracked(m, c.x + x, c.y + y))
+                bodyHandles.push_back(h);
+        }
+    }
+
+    // Fleck pass: stamp 1-3 pixel mineral/metal/exotic inclusions inside rock.
+    if (!rec.flecks.empty() && rockRadius >= 6.0f) {
+        constexpr int dx4[4] = {1, -1, 0, 0};
+        constexpr int dy4[4] = {0, 0, 1, -1};
+        for (int y = -extent; y < extent; ++y) {
+            for (int x = -extent; x < extent; ++x) {
+                const float r = std::hypot(float(x) + 0.5f, float(y) + 0.5f);
+                const float normR = r / rockRadius;
+                if (normR > 0.98f) continue;
+                if (rec.core.style != CoreSpec::Style::None && r < coreOuter + 1.5f) continue;
+                const int wx = c.x + x, wy = c.y + y;
+                const ParticleHandle h = grid.at(wx, wy);
+                if (!h) continue;
+                const auto* existing = pool.get(h);
+                if (!existing || isLiquid(existing->material) || isGas(existing->material) || isSolid(existing->material))
+                    continue;
+                if (existing->material == rec.crust.land || existing->material == rec.ocean.material)
+                    continue;
+
+                for (const auto& rule : rec.flecks) {
+                    if (normR < rule.minDepth || normR > rule.maxDepth) continue;
+                    if (int(rng() % 1000U) >= rule.chancePerThousand) continue;
+                    const int span = std::max(1, rule.maxSize - rule.minSize + 1);
+                    const int fSize = rule.minSize + int(rng() % unsigned(span));
+                    int fx = wx, fy = wy;
+                    for (int s = 0; s < fSize; ++s) {
+                        if (grid.inBounds(fx, fy)) {
+                            if (const ParticleHandle fh = grid.at(fx, fy)) {
+                                if (auto* fp = pool.get(fh);
+                                    fp && !isLiquid(fp->material) && !isGas(fp->material) && !isSolid(fp->material)) {
+                                    fp->material = rule.material;
+                                    fp->mass = defaultParticleMass(rule.material);
+                                    fp->temperature = thermalProperties(rule.material).dispenseTemperature;
+                                    grid.layer(fp->owner).replace(fp->local.x, fp->local.y, fh, rule.material);
+                                }
+                            }
+                        }
+                        const int dir = int(rng() % 4U);
+                        fx += dx4[dir];
+                        fy += dy4[dir];
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    // Additional feature: Cryolite / Calorite crystalline deposits (5% each, independent).
+    auto stampDeposits = [&](Material mat) {
+        const int count = 2 + int(rng() % 4U);
+        for (int i = 0; i < count; ++i) {
+            const float angle = randRange(rng, 0.f, 2.f * std::numbers::pi_v<float>);
+            const float dist = rockRadius * randRange(rng, 0.35f, 0.85f);
+            const int cx = c.x + int(std::lround(std::cos(angle) * dist));
+            const int cy = c.y + int(std::lround(std::sin(angle) * dist));
+            const int depR = 1 + int(rng() % 3U); // 1..3 px radius pocket
+            for (int dy = -depR; dy <= depR; ++dy) {
+                for (int dx = -depR; dx <= depR; ++dx) {
+                    if (dx * dx + dy * dy > depR * depR + 1) continue;
+                    const int wx = cx + dx, wy = cy + dy;
+                    if (!grid.inBounds(wx, wy)) continue;
+                    const ParticleHandle fh = grid.at(wx, wy);
+                    if (!fh) continue;
+                    if (auto* fp = pool.get(fh); fp && !isSolid(fp->material) && !isGas(fp->material)) {
+                        fp->material = mat;
+                        fp->mass = defaultParticleMass(mat);
+                        fp->temperature = thermalProperties(mat).dispenseTemperature;
+                        grid.layer(fp->owner).replace(fp->local.x, fp->local.y, fh, mat);
+                    }
+                }
+            }
+        }
+    };
+    if (rec.features.cryoliteDeposits && rockRadius >= 8.f) stampDeposits(Material::Cryolite);
+    if (rec.features.caloriteDeposits && rockRadius >= 8.f) stampDeposits(Material::Calorite);
+
+    // Additional feature: small clay tufa towers (up to 10 px tall, non-ocean).
+    if (rec.features.tufaTowers && radius >= 16) {
+        const int towerCount = 3 + int(rng() % 5U);
+        for (int i = 0; i < towerCount; ++i) {
+            const float angle = randRange(rng, 0.f, 2.f * std::numbers::pi_v<float>);
+            const float land = rockRadius * (1.0f + evalRelief(angle));
+            if (rec.ocean.enabled && land < sea - 2.0f) continue; // only on dry land / shallow shore
+            const int height = 4 + int(rng() % 7U); // 4..10 px tall
+            const float ux = std::cos(angle), uy = std::sin(angle);
+            const float tx = -uy, ty = ux;
+            for (int step = -1; step < height; ++step) {
+                const float r = land + float(step);
+                const int halfW = (step < height / 2) ? 1 : 0; // tapers from 3 px base to 1 px tip
+                for (int side = -halfW; side <= halfW; ++side) {
+                    const int wx = c.x + int(std::lround(ux * r + tx * float(side)));
+                    const int wy = c.y + int(std::lround(uy * r + ty * float(side)));
+                    if (auto h = spawnTracked(Material::Clay, wx, wy))
+                        bodyHandles.push_back(h);
+                }
+            }
+        }
+    }
+
+    // Additional feature: small pumice islands floating on Ocean worlds (20%).
+    if (rec.features.pumiceIslands && rec.ocean.enabled && rec.ocean.deep && sea >= 18.f) {
+        const int islandCount = 2 + int(rng() % 4U);
+        for (int i = 0; i < islandCount; ++i) {
+            const float centerAngle = (2.f * std::numbers::pi_v<float> * float(i)) / float(islandCount)
+                + randRange(rng, -0.35f, 0.35f);
+            const float arcHalf = randRange(rng, 4.f, 9.f) / sea; // ~8-18 px wide
+            const float thickness = randRange(rng, 3.f, 5.5f);
+            const int stepsA = std::max(6, int(std::ceil(2.f * arcHalf * sea * 1.5f)));
+            for (int a = 0; a <= stepsA; ++a) {
+                const float frac = -1.f + 2.f * float(a) / float(stepsA);
+                const float ang = centerAngle + frac * arcHalf;
+                const float profile = std::max(0.f, 1.f - frac * frac);
+                const float hOut = 1.f + thickness * 0.55f * profile;
+                const float hIn = thickness * 0.65f * profile;
+                for (float dr = -hIn; dr <= hOut; dr += 0.8f) {
+                    const float rr = sea + dr;
+                    const int wx = c.x + int(std::lround(std::cos(ang) * rr));
+                    const int wy = c.y + int(std::lround(std::sin(ang) * rr));
+                    if (!grid.inBounds(wx, wy)) continue;
+                    const ParticleHandle existing = grid.at(wx, wy);
+                    if (existing) {
+                        if (auto* ep = pool.get(existing); ep && ep->material == rec.ocean.material) {
+                            ep->material = Material::Pumice;
+                            ep->mass = defaultParticleMass(Material::Pumice);
+                            grid.layer(ep->owner).replace(ep->local.x, ep->local.y, existing, Material::Pumice);
+                        }
+                    } else {
+                        if (auto h = spawnTracked(Material::Pumice, wx, wy))
+                            bodyHandles.push_back(h);
+                    }
+                }
+            }
+        }
+    }
+
+    // Post-generation brush mixing passes.
+    for (int pass = 0; pass < rec.mixPasses; ++pass) {
+        for (int y = c.y - extent; y < c.y + extent; ++y) {
+            for (int x = c.x - extent; x < c.x + extent; ++x) {
+                if (!grid.at(x, y)) continue;
+                int n = int(rng() % 8U);
+                if (n >= 4) ++n;
+                const int nx = x + n % 3 - 1, ny = y + n / 3 - 1;
+                if (rec.ocean.enabled && rec.ocean.deep) {
+                    const float limit = sea * 0.5f;
+                    if (std::hypot(float(x - c.x) + 0.5f, float(y - c.y) + 0.5f) > limit ||
+                        std::hypot(float(nx - c.x) + 0.5f, float(ny - c.y) + 0.5f) > limit) continue;
+                }
+                world.mixPair(x, y, nx, ny);
+            }
+        }
+    }
+
+    // Atmosphere pass: spawn a fluffy, tapered gas envelope outside the surface.
+    if (rec.atmo.enabled && !rec.atmo.primaries.empty()) {
+        const float surfaceR = std::max(sea, rockRadius * (1.0f + maxRelief * 0.65f));
+        const int atmoThick = std::clamp(int(float(radius) * 0.28f), 10, 22);
+        const int outerAtmo = int(std::ceil(surfaceR)) + atmoThick;
+        float totalPrimaryW = 0.f;
+        for (float w : rec.atmo.weights) totalPrimaryW += w;
+        const bool hasTrace = (rec.atmo.trace != Material{});
+
+        for (int y = -outerAtmo; y <= outerAtmo; ++y) {
+            for (int x = -outerAtmo; x <= outerAtmo; ++x) {
+                const float r = std::hypot(float(x) + 0.5f, float(y) + 0.5f);
+                if (r > surfaceR + float(atmoThick)) continue;
+                const int wx = c.x + x, wy = c.y + y;
+                if (!grid.inBounds(wx, wy) || grid.at(wx, wy)) continue;
+                const float alt = std::max(0.f, r - surfaceR);
+                const float frac = alt / float(atmoThick);
+                // Tapered density (~38% near surface -> ~8% at top of atmosphere).
+                const int fillPct = int(38.f - frac * 30.f);
+                if (int(rng() % 100U) >= std::max(6, fillPct)) continue;
+
+                Material gasMat = rec.atmo.primaries[0];
+                if (hasTrace && (rng() % 100U < 8U)) {
+                    gasMat = rec.atmo.trace;
+                } else if (rec.atmo.primaries.size() > 1) {
+                    float pick = randRange(rng, 0.f, totalPrimaryW);
+                    for (std::size_t idx = 0; idx < rec.atmo.primaries.size(); ++idx) {
+                        pick -= rec.atmo.weights[idx];
+                        if (pick <= 0.f) { gasMat = rec.atmo.primaries[idx]; break; }
+                    }
+                }
+                if (auto h = spawnTracked(gasMat, wx, wy))
+                    bodyHandles.push_back(h);
+            }
+        }
+    }
+
+    // Apply rolled planet temperature and settle equilibrium phases cleanly on tick 0.
+    if (std::abs(rec.temperature - AmbientTemperature) > 0.5f) {
+        for (ParticleHandle h : bodyHandles) {
+            auto* p = pool.get(h);
+            if (!p) continue;
+            if (p->material == Material::Cryolite || p->material == Material::Calorite) continue;
+            Material origin = p->phaseOrigin;
+            const Material resolved = resolvePhaseAtTemp(p->material, rec.temperature, origin);
+            if (resolved != p->material) {
+                p->material = resolved;
+                p->phaseOrigin = origin;
+                p->compressed = false;
+                grid.layer(p->owner).replace(p->local.x, p->local.y, h, resolved);
+            }
+            world.setTemperature(p->x(), p->y(), rec.temperature);
+        }
+    }
+
+    if (rec.postFeature) rec.postFeature(world, c, radius, sea, rng);
+}
+
+// Spawn a sparse orbiting dust ring in the host's outer gravity radius.
+void spawnDustRing(Simulation& world, const GravityGrid& host, Material mat, float temp, std::mt19937& rng,
+                   std::vector<ParticleHandle>* spawnedOut = nullptr) {
+    const float inner = host.inner();
+    const float outer = host.outer();
+    if (outer < inner + 80.f) return;
+    const float rMin = inner + 32.f;
+    const float rMax = std::min(inner + 120.f, outer * 0.82f);
+    if (rMax <= rMin + 8.f) return;
+
+    const int count = std::clamp(int(rMin * 0.9f), 90, 260);
+    const float k = 0.00288f * (world.settings().driftPercent / 20.f);
+    const float hostMass = host.mass();
+    const Cell hc = host.center;
+    auto& grid = world.planetoid().grid;
+    auto& pool = world.particles();
+
+    for (int i = 0; i < count; ++i) {
+        const float angle = randRange(rng, 0.f, 2.f * std::numbers::pi_v<float>);
+        const float r = randRange(rng, rMin, rMax);
+        const int wx = hc.x + int(std::lround(std::cos(angle) * r));
+        const int wy = hc.y + int(std::lround(std::sin(angle) * r));
+        if (!grid.inBounds(wx, wy) || grid.at(wx, wy)) continue;
+        Material origin{};
+        const Material resolved = resolvePhaseAtTemp(mat, temp, origin);
+        if (!world.spawn(resolved, wx, wy)) continue;
+        const ParticleHandle h = grid.at(wx, wy);
+        if (auto* p = pool.get(h)) {
+            if (std::abs(temp - AmbientTemperature) > 0.5f)
+                world.setTemperature(wx, wy, temp);
+            // Circular CCW orbital velocity matching Orbits.cpp's debrisAcceleration().
+            const float speed = std::min(0.95f, std::sqrt(std::max(0.f, k * hostMass / r)));
+            p->vx = -std::sin(angle) * speed;
+            p->vy =  std::cos(angle) * speed;
+            if (spawnedOut) spawnedOut->push_back(h);
+        }
+    }
+}
+
+} // namespace
+
+bool Simulation::placePlanetoid(int x, int y) {
+    // Generate a single primary planetoid (and any rolled moons / dust ring)
+    // through the exact 0.19.10 distribution table, then copy into the live world.
+    Simulation sample(2048, 2048);
+    sample.clearSpace();
+    const Cell sc{1024, 1024};
+    std::mt19937 gen(rng_());
+    const PlanetRecipe primaryRec = makePlanetRecipe(gen, false, 100000.f, true);
+    std::vector<ParticleHandle> primaryHandles;
+    buildPlanetInto(sample, primaryRec, sc, gen, &primaryHandles);
+    if (primaryHandles.empty()) return false;
+
+    // Verify primary fits in bounds and unoccupied cells at (x, y).
+    for (ParticleHandle h : primaryHandles) {
+        const auto* p = sample.particles().get(h);
+        if (!p) continue;
+        const int wx = x + p->x() - sc.x, wy = y + p->y() - sc.y;
+        if (!planetoid_.grid.inBounds(wx, wy) || planetoid_.grid.at(wx, wy)) return false;
+    }
+
+    // Build any rolled moons (capped below primary mass) around the primary.
+    struct MoonBatch {
+        Cell offset;
+        std::vector<ParticleHandle> handles;
+    };
+    std::vector<MoonBatch> moons;
+    sample.updateSources();
+    const GravityGrid* sampleHost = sample.field().grids.empty() ? nullptr : &sample.field().grids.front();
+    const float hostMass = sampleHost ? sampleHost->mass() : primaryRec.targetMass;
+    const float hostInner = sampleHost ? sampleHost->inner() : float(primaryRec.radius * 2 + 120);
+    float orbitR = std::max(hostInner + 75.f, float(primaryRec.radius) + 190.f);
+
+    for (int m = 0; m < primaryRec.moonCount; ++m) {
+        const float maxMoonMass = std::min(10000.f, hostMass * 0.65f);
+        if (maxMoonMass < 1200.f) break;
+        const PlanetRecipe moonRec = makePlanetRecipe(gen, true, maxMoonMass, false);
+        const float angle = randRange(gen, 0.f, 2.f * std::numbers::pi_v<float>);
+        const Cell mc{sc.x + int(std::lround(std::cos(angle) * orbitR)),
+                      sc.y + int(std::lround(std::sin(angle) * orbitR))};
+        MoonBatch batch;
+        batch.offset = {mc.x - sc.x, mc.y - sc.y};
+        buildPlanetInto(sample, moonRec, mc, gen, &batch.handles);
+        bool fits = !batch.handles.empty();
+        for (ParticleHandle h : batch.handles) {
+            const auto* p = sample.particles().get(h);
+            if (!p) continue;
+            const int wx = x + p->x() - sc.x, wy = y + p->y() - sc.y;
+            if (!planetoid_.grid.inBounds(wx, wy) || planetoid_.grid.at(wx, wy)) { fits = false; break; }
+        }
+        if (fits) moons.push_back(std::move(batch));
+        orbitR += 135.f + randRange(gen, 0.f, 45.f);
+    }
+
+    // Copy primary particles with temperature, phaseOrigin, and visualSeed preserved.
+    auto copyParticle = [&](const Particle& src) {
+        const int wx = x + src.x() - sc.x, wy = y + src.y() - sc.y;
+        if (!spawn(src.material, wx, wy, src.visualSeed)) return;
+        if (auto* dst = particles_.get(planetoid_.grid.at(wx, wy))) {
+            dst->phaseOrigin = src.phaseOrigin;
+            dst->compressed = src.compressed;
+            if (std::abs(src.temperature - AmbientTemperature) > 0.5f)
+                setTemperature(wx, wy, src.temperature);
+        }
+    };
+    for (ParticleHandle h : primaryHandles)
+        if (const auto* p = sample.particles().get(h)) copyParticle(*p);
+    for (const auto& mb : moons)
+        for (ParticleHandle h : mb.handles)
+            if (const auto* p = sample.particles().get(h)) copyParticle(*p);
+
+    if (natural_) {
+        updateSources();
+        GravityGrid* host = nullptr;
+        for (auto& g : planetoid_.field.grids) {
+            if (std::hypot(float(g.center.x - x), float(g.center.y - y)) < 45.f) { host = &g; break; }
+        }
+        if (host) {
+            for (const auto& mb : moons) {
+                const int mx = x + mb.offset.x, my = y + mb.offset.y;
+                for (auto& g : planetoid_.field.grids) {
+                    if (&g == host) continue;
+                    if (std::hypot(float(g.center.x - mx), float(g.center.y - my)) < 45.f) {
+                        orbit(g, *host);
+                        break;
+                    }
+                }
+            }
+            if (primaryRec.features.dustRing) {
+                spawnDustRing(*this, *host, primaryRec.features.ringMaterial, primaryRec.temperature, gen);
+            }
+        }
+    }
+    return true;
 }
 
 void Simulation::seedPlanetoids(std::uint32_t seed) {
     clearSpace();
-    if (!seed) seed=rng_();
+    if (!seed) seed = rng_();
     std::cout << "Planetoids scenario seed: " << seed << '\n';
     rng_.seed(seed);
-    std::mt19937 layout(seed), oceans(seed ^ 0x735abU);
+    std::mt19937 gen(seed ^ 0x735abU);
     nameRng_.seed(seed ^ 0xa1672U);
-    const int w=planetoid_.grid.width(), h=planetoid_.grid.height();
-    const bool wide=std::min(w,h)>=6000;
-    std::mt19937 extras(seed ^ 0x7bd271U);
-    bool moons[10]{};
-    for(auto& flag:moons) flag=wide && extras()%5==0;
-    constexpr Material rocks[]={Material::Basalt,Material::Granite,Material::Olivine,
-                                Material::Sandstone,Material::Quartz};
-    auto build=[&](Cell c,int radius,bool satellite) {
-        const int dominant=layout()%4;
-        const bool metal=!satellite && layout()%3==0;
-        const auto roll=satellite ? 99U : oceans()%100;
-        const bool deep=roll<10;
-        const bool islands=!deep && roll<25;
-        // Even the smallest ocean needs enough water to form a natural source.
-        const float sea=deep ? float(std::max(radius,18)) : radius*(islands?1.08f:.93f);
-        const float rockRadius=radius*(deep?.32f:1.f);
-        auto phase=[&]{return (layout()%6283)*.001f;};
-        const float a=phase(), b=phase(), d=phase(), e=phase();
-        const int extent=radius*1.4f+2;
-        for(int y=-extent;y<extent;++y) for(int x=-extent;x<extent;++x) {
-            const float u=x+.5f,v=y+.5f,r=std::hypot(u,v);
-            const float t=std::atan2(v,u);
-            const float grit=(int(layout()%101)-50)*.009f;
-            const float relief=.105f*std::sin(3*t+a)+.078f*std::sin(5*t+b)
-                              +.046f*std::sin(9*t+d)+.023f*std::sin(17*t+e);
-            const float land=rockRadius*(1+relief)+grit;
-            if(r>std::max(land,sea)) continue;
-            Material m=rocks[dominant];
-            // Lenticular seams fade out around the circumference. Their folds
-            // follow the surface more closely near the crust.
-            for(int k=1;k<=4;++k) {
-                const float depth=.18f*k;
-                const float seam=rockRadius*(depth*(1+.48f*relief)+.055f*std::sin(2*t+b*k)
-                                          +.025f*std::sin(7*t+d*k))+grit;
-                const float thickness=radius*(.024f+.037f*std::sin(3*t+e*k)+.015f*std::cos(t+a*k));
-                if(std::abs(r-seam)<thickness) m=rocks[(dominant+k)%5];
-            }
-            if(metal && r<radius*.16f+grit) m=r<radius*.065f?Material::Gold:Material::Iron;
-            if(!satellite && land-r<radius*(.064f+.045f*std::sin(4*t+b))+grit)
-                m=land<sea+1?Material::Sandstone:Material::Soil;
-            if(r>land) m=Material::Water;
-            spawn(m,c.x+x,c.y+y);
+    const int w = planetoid_.grid.width(), h = planetoid_.grid.height();
+    const bool wide = std::min(w, h) >= 6000;
+    const int count = std::min(w, h) >= 1000 ? 10 : 3;
+
+    // Roll all primary recipes upfront so we know their sizes and moon counts
+    // when reserving space on the map.
+    std::vector<PlanetRecipe> recipes;
+    recipes.reserve(static_cast<std::size_t>(count));
+    for (int i = 0; i < count; ++i) {
+        PlanetRecipe rec = makePlanetRecipe(gen, false, wide ? 100000.f : 6000.f, wide);
+        if (!wide) {
+            rec.moonCount = 0;
+            rec.radius = std::min(rec.radius, 22);
+            rec.atmo.enabled = false;
         }
-        // One brush pass gives every occupied cell one random neighbor.
-        const int passes=extras()%5;
-        for(int pass=0;pass<passes;++pass)
-            for(int y=c.y-extent;y<c.y+extent;++y)
-                for(int x=c.x-extent;x<c.x+extent;++x) {
-                    if(!planetoid_.grid.at(x,y)) continue;
-                    int n=extras()%8;
-                    if(n>=4) ++n;
-                    const int nx=x+n%3-1, ny=y+n/3-1;
-                    if(deep) {
-                        // Confine mixing to the core and its immediate shoreline.
-                        const float limit=sea*.5f;
-                        if(std::hypot(x-c.x+.5f,y-c.y+.5f)>limit ||
-                           std::hypot(nx-c.x+.5f,ny-c.y+.5f)>limit) continue;
-                    }
-                    mixPair(x,y,nx,ny);
-                }
-    };
-    // Sample the camera footprint independently of terrain generation.
-    // Reserve the moon's full orbit around each host.
+        recipes.push_back(std::move(rec));
+    }
+
+    // Sample primary positions with generous clearance for large worlds & moon systems.
     std::mt19937 positions(seed ^ 0x9275acU);
     std::vector<Cell> sites;
-    const int count=std::min(w,h)>=1000?10:3;
-    // Crowded moon systems may need more space than the initial camera fit.
-    // Expand the sampling area on retries and retain the best random layout.
     std::vector<Cell> candidate;
-    for(int attempt=0;attempt<64 && int(sites.size())<count;++attempt) {
+    for (int attempt = 0; attempt < 64 && int(sites.size()) < count; ++attempt) {
         candidate.clear();
-        const int extra=std::min(1800,attempt*100);
-        for(int trial=0;trial<1000 && int(candidate.size())<count;++trial) {
-            const bool host=moons[candidate.size()];
-            const int margin=wide?(host?500:150):32;
-            const int dx=std::min(w/2-margin,(host?2350:2760)+extra);
-            const int dy=std::min(h/2-margin,(host?1300:1710)+extra);
-            if(dx<0 || dy<0) break;
-            Cell c{w/2+std::uniform_int_distribution<int>(-dx,dx)(positions),
-                   h/2+std::uniform_int_distribution<int>(-dy,dy)(positions)};
-            bool clear=true;
-            for(std::size_t j=0;j<candidate.size();++j) {
-                const int gap=wide ? (host && moons[j] ? 1600 : host || moons[j] ? 1480 : 1110)
-                                   : std::clamp(std::min(w,h)/4,64,240);
-                if(std::hypot(c.x-candidate[j].x,c.y-candidate[j].y)<gap) {
-                    clear=false;
+        const int extra = std::min(2200, attempt * 110);
+        for (int trial = 0; trial < 1200 && int(candidate.size()) < count; ++trial) {
+            const std::size_t idx = candidate.size();
+            const bool host = recipes[idx].moonCount > 0;
+            const int margin = wide ? (host ? 680 : 240) : 32;
+            const int dx = std::min(w / 2 - margin, (host ? 2450 : 2900) + extra);
+            const int dy = std::min(h / 2 - margin, (host ? 1450 : 1850) + extra);
+            if (dx < 0 || dy < 0) break;
+            Cell c{w / 2 + std::uniform_int_distribution<int>(-dx, dx)(positions),
+                   h / 2 + std::uniform_int_distribution<int>(-dy, dy)(positions)};
+            bool clear = true;
+            for (std::size_t j = 0; j < candidate.size(); ++j) {
+                const bool otherHost = recipes[j].moonCount > 0;
+                const int gap = wide
+                    ? (host && otherHost ? 1900 : (host || otherHost ? 1650 : 1220))
+                    : std::clamp(std::min(w, h) / 4, 64, 240);
+                if (std::hypot(float(c.x - candidate[j].x), float(c.y - candidate[j].y)) < float(gap)) {
+                    clear = false;
                     break;
                 }
             }
-            if(clear) candidate.push_back(c);
+            if (clear) candidate.push_back(c);
         }
-        if(candidate.size()>sites.size()) sites=candidate;
+        if (candidate.size() > sites.size()) sites = candidate;
     }
-    std::vector<std::pair<Cell,Cell>> pairs;
-    for(std::size_t i=0;i<sites.size();++i) {
-        const Cell c=sites[i];
-        // Keep most worlds modest and allow occasional giants near 50k mass.
-        const float size=std::uniform_real_distribution<float>(0,1)(layout);
-        const int radius=wide?std::max(moons[i]?26:17,17+int(75*size*size*size)):18;
-        build(c,radius,false);
-        if(moons[i]) {
-            Cell companion{c.x-380,c.y};
-            build(companion,15,true);
-            pairs.emplace_back(c,companion);
-        }
-    }
-    updateSources();
-    for(auto [primary,companion]:pairs) {
-        GravityGrid *host=nullptr,*sat=nullptr;
-        for(auto& g:planetoid_.field.grids) {
-            auto near=[&](Cell c){return std::hypot(g.center.x-c.x,g.center.y-c.y)<30;};
-            if(near(primary)) host=&g;
-            if(near(companion)) sat=&g;
-        }
-        if(!host || !sat || !orbit(*sat,*host)) continue;
 
+    struct MoonPlacement { Cell primary; Cell moon; };
+    struct RingPlacement { Cell primary; Material mat; float temp; };
+    std::vector<MoonPlacement> moonPairs;
+    std::vector<RingPlacement> ringSpecs;
+
+    // Stage 1: Build all primary planetoids.
+    for (std::size_t i = 0; i < sites.size(); ++i) {
+        const Cell c = sites[i];
+        const auto& rec = recipes[i];
+        buildPlanetInto(*this, rec, c, gen);
+        if (rec.features.dustRing) {
+            ringSpecs.push_back({c, rec.features.ringMaterial, rec.temperature});
+        }
+    }
+
+    // Resolve exact primary masses and inner radii before placing moons so
+    // moons never overlap their host's inner radius or outweigh their host.
+    updateSources();
+    std::vector<Cell> placedMoons;
+    if (wide) {
+        for (std::size_t i = 0; i < sites.size(); ++i) {
+            const auto& rec = recipes[i];
+            if (rec.moonCount <= 0) continue;
+            const Cell c = sites[i];
+            float hostMass = rec.targetMass;
+            float hostInner = float(rec.radius) * 2.2f + 100.f;
+            for (const auto& g : planetoid_.field.grids) {
+                if (std::hypot(float(g.center.x - c.x), float(g.center.y - c.y)) < 60.f) {
+                    hostMass = g.mass();
+                    hostInner = g.inner();
+                    break;
+                }
+            }
+            const float baseAngle = randRange(gen, 0.f, 2.f * std::numbers::pi_v<float>);
+            float orbitR = hostInner + 210.f;
+            for (int m = 0; m < rec.moonCount; ++m) {
+                const float maxMoonMass = std::min(10000.f, hostMass * 0.65f);
+                if (maxMoonMass < 1200.f) break;
+                const PlanetRecipe moonRec = makePlanetRecipe(gen, true, maxMoonMass, false);
+                const float estMoonInner = std::max(120.f, 2.1f * std::sqrt(moonRec.targetMass) + 40.f);
+                orbitR = std::max(orbitR, hostInner + estMoonInner + 45.f);
+                if (orbitR > GravityGrid::outerRadius(hostInner) * 0.78f) break;
+                const float angle = baseAngle + (2.f * std::numbers::pi_v<float> * float(m)) / float(std::max(1, rec.moonCount))
+                    + randRange(gen, -0.22f, 0.22f);
+                const Cell mc{
+                    std::clamp(c.x + int(std::lround(std::cos(angle) * orbitR)), 160, w - 160),
+                    std::clamp(c.y + int(std::lround(std::sin(angle) * orbitR)), 160, h - 160)
+                };
+                // Check clearance against all other primaries and already-placed moons.
+                bool moonClear = true;
+                for (std::size_t j = 0; j < sites.size(); ++j) {
+                    if (j == i) continue;
+                    if (std::hypot(float(mc.x - sites[j].x), float(mc.y - sites[j].y)) < 750.f) {
+                        moonClear = false;
+                        break;
+                    }
+                }
+                for (const Cell& pm : placedMoons) {
+                    if (std::hypot(float(mc.x - pm.x), float(mc.y - pm.y)) < 420.f) {
+                        moonClear = false;
+                        break;
+                    }
+                }
+                if (!moonClear) continue;
+                buildPlanetInto(*this, moonRec, mc, gen);
+                placedMoons.push_back(mc);
+                moonPairs.push_back({c, mc});
+                orbitR += 175.f + randRange(gen, 0.f, 45.f);
+            }
+        }
+    }
+
+    if (!moonPairs.empty()) updateSources();
+    for (const auto& mp : moonPairs) {
+        GravityGrid *host = nullptr, *sat = nullptr;
+        for (auto& g : planetoid_.field.grids) {
+            if (std::hypot(float(g.center.x - mp.primary.x), float(g.center.y - mp.primary.y)) < 50.f) host = &g;
+            if (std::hypot(float(g.center.x - mp.moon.x), float(g.center.y - mp.moon.y)) < 50.f) sat = &g;
+        }
+        if (host && sat && host != sat && sat->mass() < host->mass()) {
+            orbit(*sat, *host);
+        }
+    }
+    for (const auto& rs : ringSpecs) {
+        for (const auto& g : planetoid_.field.grids) {
+            if (std::hypot(float(g.center.x - rs.primary.x), float(g.center.y - rs.primary.y)) < 50.f) {
+                spawnDustRing(*this, g, rs.mat, rs.temp, gen);
+                break;
+            }
+        }
+    }
+}
+
+void Simulation::seedGasGiant(std::uint32_t seed) {
+    clearSpace();
+    if (!seed) seed = rng_();
+    std::cout << "Gas Giant scenario seed: " << seed << '\n';
+    rng_.seed(seed);
+    std::mt19937 gen(seed ^ 0x51a97eU);
+    nameRng_.seed(seed ^ 0xb41d3cU);
+
+    const int w = planetoid_.grid.width(), h = planetoid_.grid.height();
+    const Cell center{w / 2, h / 2};
+    const bool wide = std::min(w, h) >= 3000;
+
+    // Target 30k-80k total mass: small rocky/metallic core, dense compressed
+    // gas mantle (~60% of atmosphere radius), and a fluffy outer Hydrogen/Helium
+    // atmosphere (~40% outer shell).
+    const int gasRadius = wide ? (158 + int(gen() % 56)) : std::min(std::min(w, h) / 4, 165);
+    const int coreRadius = std::clamp(gasRadius / 8, 14, 20);
+    const int compressRadius = std::max(coreRadius + 12, int(float(gasRadius) * 0.56f));
+    const bool banded = (gen() % 2) == 0;
+    const Material primaryTrace = (gen() % 2) == 0 ? Material::Methane : Material::Ammonia;
+    const Material secondaryTrace = primaryTrace == Material::Methane ? Material::Ammonia : Material::Methane;
+
+    for (int y = -gasRadius; y <= gasRadius; ++y) {
+        for (int x = -gasRadius; x <= gasRadius; ++x) {
+            const float r = std::hypot(float(x) + 0.5f, float(y) + 0.5f);
+            if (r > float(gasRadius)) continue;
+            if (r <= float(coreRadius)) {
+                Material m = Material::Basalt;
+                if (r < float(coreRadius) * 0.45f) m = (gen() % 6 == 0) ? Material::Gold : Material::Iron;
+                else if (gen() % 3 == 0) m = Material::Olivine;
+                spawn(m, center.x + x, center.y + y);
+                continue;
+            }
+            if (r <= float(compressRadius)) {
+                // Loosely pre-stratify the compressed mantle by density so it
+                // settles and sleeps rapidly while retaining subtle atmospheric bands.
+                const float mFrac = (r - float(coreRadius)) / std::max(1.0f, float(compressRadius - coreRadius));
+                const float jitter = (float(int(gen() % 101) - 50) * 0.0005f);
+                const float f = mFrac + jitter;
+                Material g = Material::Hydrogen;
+                if (f < 0.07f) g = secondaryTrace;
+                else if (f < 0.16f) g = primaryTrace;
+                else if (f < 0.34f) g = Material::Helium;
+                else g = Material::Hydrogen;
+                if (spawn(g, center.x + x, center.y + y)) {
+                    if (auto* p = particles_.get(planetoid_.grid.at(center.x + x, center.y + y)))
+                        p->compressed = true;
+                }
+                continue;
+            }
+            // Fluffy outer gas atmosphere tapering smoothly toward space.
+            const float frac = (r - float(compressRadius)) / std::max(1.0f, float(gasRadius - compressRadius));
+            const int fillChance = int(70.0f - frac * 54.0f);
+            if (int(gen() % 100U) >= std::max(14, fillChance)) continue;
+
+            const unsigned roll = gen() % 100U;
+            const bool band = banded && (std::abs(y) / 14) % 2 == 1;
+            Material g = Material::Hydrogen;
+            if (roll < 78U) g = Material::Hydrogen;
+            else if (roll < 92U) g = Material::Helium;
+            else if (roll < (band ? 98U : 96U)) g = primaryTrace;
+            else g = secondaryTrace;
+            spawn(g, center.x + x, center.y + y);
+        }
+    }
+
+    // 2 to 4 small moons (1k-5k mass each) in well-spaced orbits around the gas giant.
+    const int moonCount = 2 + int(gen() % 3);
+    constexpr Material moonRocks[] = {Material::Basalt, Material::Granite, Material::Olivine, Material::Sandstone};
+    std::vector<Cell> moonSites;
+    float orbitRadius = std::max(float(gasRadius) + 210.0f, 390.0f);
+    for (int m = 0; m < moonCount; ++m) {
+        const float angle = std::uniform_real_distribution<float>(0.0f, 6.283185f)(gen);
+        const Cell mc{
+            std::clamp(center.x + int(std::lround(std::cos(angle) * orbitRadius)), 80, w - 80),
+            std::clamp(center.y + int(std::lround(std::sin(angle) * orbitRadius)), 80, h - 80)
+        };
+        const int mr = 13 + int(gen() % 11); // ~1.2k - 4.8k mass
+        const Material baseRock = moonRocks[gen() % std::size(moonRocks)];
+        const bool icy = (gen() % 3) == 0;
+        const bool metalCore = (gen() % 2) == 0;
+        for (int y = -mr; y <= mr; ++y) {
+            for (int x = -mr; x <= mr; ++x) {
+                const float r = std::hypot(float(x) + 0.5f, float(y) + 0.5f);
+                if (r > float(mr)) continue;
+                Material mat = baseRock;
+                if (metalCore && r < float(mr) * 0.35f) mat = Material::Iron;
+                else if (icy && r > float(mr) * 0.70f) mat = Material::Water;
+                spawn(mat, mc.x + x, mc.y + y);
+            }
+        }
+        moonSites.push_back(mc);
+        orbitRadius += 145.0f + float(gen() % 55);
+    }
+
+    updateSources();
+    GravityGrid* giant = nullptr;
+    for (auto& g : planetoid_.field.grids) {
+        if (std::hypot(float(g.center.x - center.x), float(g.center.y - center.y)) < 40.0f) {
+            giant = &g;
+            break;
+        }
+    }
+    if (giant) {
+        for (const auto& mc : moonSites) {
+            for (auto& g : planetoid_.field.grids) {
+                if (&g == giant) continue;
+                if (std::hypot(float(g.center.x - mc.x), float(g.center.y - mc.y)) < 35.0f) {
+                    orbit(g, *giant);
+                    break;
+                }
+            }
+        }
     }
 }
 }

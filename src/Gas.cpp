@@ -42,10 +42,70 @@ void Simulation::initGasState(Particle& particle) {
     }
 }
 
+float Simulation::gasCompressionRadius(const GravityGrid& g) const {
+    if (!g.natural() || !g.gasDominated || g.mass() < 15000.0f) return 0.0f;
+    return std::min(0.52f * std::sqrt(g.mass()), 0.65f * g.inner());
+}
+
+bool Simulation::canCompressGas(const Particle& p) const {
+    if (!isGas(p.material) || p.compressed || p.countdown >= 0) return false;
+    const auto& grids = planetoid_.field.grids;
+    if (p.owner < 0 || p.owner >= int(grids.size())) return false;
+    const auto& g = grids[p.owner];
+    const float rc = gasCompressionRadius(g);
+    if (rc <= 0.0f) return false;
+    const float dx = float(p.x()) - g.origin().x, dy = float(p.y()) - g.origin().y;
+    const float r2 = dx * dx + dy * dy;
+    if (r2 >= rc * rc) return false;
+    const float r = std::sqrt(r2);
+    const float depthFrac = 1.0f - r / rc;
+    if (p.temperature >= 600.0f + depthFrac * 400.0f) return false;
+    const auto& layer = *g.local;
+    const int lx = p.local.x, ly = p.local.y;
+    int neighbors = 0;
+    if (layer.at(lx + 1, ly)) ++neighbors;
+    if (layer.at(lx - 1, ly)) ++neighbors;
+    if (layer.at(lx, ly + 1)) ++neighbors;
+    if (layer.at(lx, ly - 1)) ++neighbors;
+    return neighbors >= 2;
+}
+
+bool Simulation::shouldDecompressGas(const Particle& p) const {
+    if (!p.compressed || !isGas(p.material)) return false;
+    const auto& grids = planetoid_.field.grids;
+    if (p.owner < 0 || p.owner >= int(grids.size())) return true;
+    const auto& g = grids[p.owner];
+    if (!g.natural() || !g.gasDominated || g.mass() < 14000.0f) return true;
+    const float rc = std::min(0.52f * std::sqrt(g.mass()), 0.65f * g.inner());
+    const float dx = float(p.x()) - g.origin().x, dy = float(p.y()) - g.origin().y;
+    const float r2 = dx * dx + dy * dy;
+    const float limit = rc + 4.0f;
+    if (r2 > limit * limit) return true;
+    if (p.temperature <= 650.0f) return false;
+    const float depthFrac = std::max(0.0f, 1.0f - std::sqrt(r2) / std::max(1.0f, rc));
+    return p.temperature > 650.0f + depthFrac * 400.0f;
+}
+
 void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
-    // Keep chunks containing active gas awake so gas never freezes in mid-air
-    // or stalls Fire/Smoke/Plasma countdowns.
-    planetoid_.grid.layer(particle.owner).disturb(particle.local.x, particle.local.y);
+    // Fast early-out for massive gas clouds (>12k gas: 1-in-2 ticks; >28k gas:
+    // 1-in-3 ticks). Pure-gas chunks are already strided at the chunk level in
+    // Simulation::step() when no blasts are active; mixed chunks stride per-particle.
+    const int gasStride = (gasCountCache_ > 28000) ? 4 : ((gasCountCache_ > 12000) ? 2 : 1);
+    const bool skipStride = !inPureGasChunk_ && (gasStride > 1) &&
+        (((particle.visualSeed + static_cast<std::uint32_t>(tickCount_)) & static_cast<std::uint32_t>(gasStride - 1)) != 0);
+    if (skipStride && particle.countdown < 0 &&
+        !pressure_.chunkHasBlast(particle.x() >> 6, particle.y() >> 6)) {
+        return;
+    }
+    if (canCompressGas(particle)) {
+        particle.compressed = true;
+        particle.motionX = particle.motionY = 0.0f;
+        particle.blockedTicks = 0;
+        ++visualRevision_;
+        return;
+    }
+    // Chunks with active gas stay awake in ChunkGrid::updateSleep (gasCount > 0),
+    // so no per-pixel disturb() call is needed here.
     // Handle timed gas transformations (Fire -> Smoke, Smoke -> 95% CO2 / 5% Soot, Plasma -> vanish).
     if (particle.material == Material::Fire || particle.material == Material::Smoke || particle.material == Material::Plasma) {
         if (particle.countdown <= 0) initGasState(particle);
@@ -74,7 +134,62 @@ void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
     }
 
     const int px = particle.x(), py = particle.y();
-    const auto gravity = materialGravity(px, py, planetoid_, particle.material);
+    auto& ownLayer = planetoid_.grid.layer(particle.owner);
+    const auto press = pressure_.sample(px, py);
+    const bool lowBlast = std::abs(press.vx) + std::abs(press.vy) < 0.25f;
+    if (skipStride && particle.countdown < 0 && lowBlast) {
+        return;
+    }
+    const bool cardOcc = ownLayer.cardinallyOccupied(particle.local.x, particle.local.y);
+    if (cardOcc && particle.countdown < 0 && lowBlast &&
+        ((particle.visualSeed ^ static_cast<std::uint32_t>(tickCount_)) & 1U) != 0) {
+        return;
+    }
+
+    const auto& grids = planetoid_.field.grids;
+    const bool oneGrid = grids.size() == 1;
+    const bool noGrids = grids.empty();
+    const bool soloOwn = (particle.owner >= 0 && particle.owner < int(grids.size()) &&
+                          (oneGrid || grids[particle.owner].nearby.size() == 1));
+    const int soloIdx = soloOwn ? particle.owner : (oneGrid ? 0 : -1);
+    FieldSample gravity{};
+    bool inInner = false;
+    if (soloIdx >= 0 && !grids[soloIdx].blendLeft && !planetoid_.field.tool.sign && particle.material != Material::Anar) {
+        const auto& g = grids[soloIdx];
+        const auto o = g.origin();
+        const float dx = o.x - float(px), dy = o.y - float(py);
+        const float d2 = dx * dx + dy * dy;
+        const float r = g.inner();
+        inInner = d2 <= r * r;
+        const float range = g.rail.range;
+        if (d2 > 0.0f && (range == 0.0f || d2 < range * range)) {
+            const float d = std::sqrt(d2);
+            const float force = range ? g.rail.strength * (1.0f - d / range) : g.rail.strength;
+            if (force > 0.0f) {
+                gravity.x = dx / d;
+                gravity.y = dy / d;
+                gravity.strength = force;
+                gravity.distance = d;
+            }
+        }
+    } else {
+        gravity = materialGravity(px, py, planetoid_, particle.material);
+        if (particle.owner >= 0 && particle.owner < int(grids.size())) {
+            const auto& g = grids[particle.owner];
+            const auto o = g.origin();
+            const float ox = float(px) - o.x, oy = float(py) - o.y;
+            const float r = g.inner();
+            inInner = ox * ox + oy * oy <= r * r;
+        }
+        if (!inInner) {
+            for (const auto& g : grids) {
+                const auto o = g.origin();
+                const float ox = float(px) - o.x, oy = float(py) - o.y;
+                const float r = g.inner();
+                if (ox * ox + oy * oy <= r * r) { inInner = true; break; }
+            }
+        }
+    }
     const std::uint32_t noise = tieBreakKey(particle.visualSeed, static_cast<std::uint32_t>(tickCount_));
 
     // Overdamped isotropic Brownian gas motion:
@@ -97,45 +212,40 @@ void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
             radial = pull;
     }
 
-    bool inInner = false;
-    const auto& grids = planetoid_.field.grids;
-    if (particle.owner >= 0 && particle.owner < int(grids.size())) {
-        const auto& g = grids[particle.owner];
-        const auto o = g.origin();
-        const float ox = float(px) - o.x, oy = float(py) - o.y;
-        const float r = g.inner();
-        inInner = ox * ox + oy * oy <= r * r;
-    }
-    if (!inInner) {
-        for (const auto& g : grids) {
-            const auto o = g.origin();
-            const float ox = float(px) - o.x, oy = float(py) - o.y;
-            const float r = g.inner();
-            if (ox * ox + oy * oy <= r * r) { inInner = true; break; }
-        }
-    }
-
     const Vec2 iso = kUnitCircle[noise & (CircleDirs - 1)];
     float wiggle = 1.05f + std::clamp(heat / 320.0f, 0.0f, 0.55f);
+    if (gasStride > 1 && particle.countdown < 0 && lowBlast) {
+        wiggle *= (gasStride == 4 ? 1.45f : 1.15f);
+        radial *= (gasStride == 4 ? 1.75f : 1.35f);
+    }
     int maxStep = 2;
     float maxMotion = 2.5f;
     if (!inInner) {
-        if (gMag > 0.0f) {
-            wiggle *= 3.0f;
-            maxStep = 3;
-            maxMotion = 4.5f;
-        } else {
-            wiggle *= 5.0f;
-            maxStep = 4;
-            maxMotion = 6.5f;
-        }
+        wiggle *= 3.0f;
+        maxStep = 3;
+        maxMotion = 4.5f;
     }
 
-    auto& ownLayer = planetoid_.grid.layer(particle.owner);
+    const bool hasFree = planetoid_.grid.free.occupiedCount() != 0;
     auto gridAt = [&](int x, int y) -> ParticleHandle {
         ParticleHandle h = ownLayer.at(x - ownLayer.offset.x, y - ownLayer.offset.y);
-        if (!h) h = planetoid_.grid.at(x, y);
-        return h;
+        if (h) return h;
+        if (particle.owner >= 0) {
+            if (soloOwn) return hasFree ? planetoid_.grid.free.at(x, y) : 0;
+            return planetoid_.grid.at(x, y);
+        }
+        if (noGrids) return 0;
+        if (oneGrid) {
+            const auto& g0 = grids[0];
+            return g0.at(x - g0.center.x, y - g0.center.y);
+        }
+        return planetoid_.grid.at(x, y);
+    };
+    auto moveGasCell = [&](int mdx, int mdy) -> bool {
+        if (!planetoid_.grid.moveGas(particle, handle, px + mdx, py + mdy)) return false;
+        particle.blockedTicks = 0;
+        ++visualRevision_;
+        return true;
     };
 
     // O(1) lateral pressure-gradient push: sample gas crowding on either side
@@ -143,11 +253,12 @@ void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
     // the planet and circularize within a couple hundred ticks.
     float tanPush = 0.0f;
     const Vec2 tangent{-gravity.y, gravity.x};
-    if (gMag > 0.0f && gravity.distance >= 1.0f) {
+    if (!cardOcc && gMag > 0.0f && gravity.distance >= 1.0f) {
         int posCrowd = 0, negCrowd = 0;
         for (int dist : {2, 5}) {
-            const int sx = static_cast<int>(std::lround(tangent.x * dist));
-            const int sy = static_cast<int>(std::lround(tangent.y * dist));
+            const float tx = tangent.x * float(dist), ty = tangent.y * float(dist);
+            const int sx = static_cast<int>(tx + (tx >= 0.0f ? 0.5f : -0.5f));
+            const int sy = static_cast<int>(ty + (ty >= 0.0f ? 0.5f : -0.5f));
             if (planetoid_.grid.inBounds(px + sx, py + sy) && gridAt(px + sx, py + sy)) ++posCrowd;
             if (planetoid_.grid.inBounds(px - sx, py - sy) && gridAt(px - sx, py - sy)) ++negCrowd;
         }
@@ -157,7 +268,6 @@ void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
 
     // Keep radial motion overdamped (so dropped gas drifts down gently) while
     // preserving tangential streaming momentum so atmospheres wrap smoothly.
-    const auto press = pressure_.sample(px, py);
     float vx = particle.motionX, vy = particle.motionY;
     if (gMag > 0.0f && gravity.distance >= 1.0f) {
         const float vRad = vx * gravity.x + vy * gravity.y;
@@ -204,13 +314,13 @@ void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
                 bestX = cx;
                 bestY = cy;
             }
-            if ((bestX != dx || bestY != dy) && tryMove(handle, particle, bestX, bestY)) {
+            if ((bestX != dx || bestY != dy) && moveGasCell(bestX, bestY)) {
                 particle.motionX -= static_cast<float>(bestX) * 0.65f;
                 particle.motionY -= static_cast<float>(bestY) * 0.65f;
                 return;
             }
         }
-        if (tryMove(handle, particle, dx, dy)) {
+        if (moveGasCell(dx, dy)) {
             particle.motionX -= static_cast<float>(dx) * 0.70f;
             particle.motionY -= static_cast<float>(dy) * 0.70f;
         }
@@ -219,7 +329,19 @@ void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
 
     auto tryGasSwap = [&](ParticleHandle otherHandle, int ox, int oy, int roll) -> bool {
         Particle* other = particles_.get(otherHandle);
-        if (!other || !isGas(other->material) || other == &particle) return false;
+        if (!other || !isFreeGas(*other) || other == &particle) return false;
+        // Swapping two identical-material gases at nearly the same temperature
+        // is visually and physically a no-op; avoid expensive grid mutations.
+        if (particle.material == other->material &&
+            std::abs(particle.temperature - other->temperature) <= 0.05f &&
+            particle.countdown < 0 && other->countdown < 0) {
+            if (roll < 30) {
+                std::swap(particle.motionX, other->motionX);
+                std::swap(particle.motionY, other->motionY);
+                return true;
+            }
+            return false;
+        }
         auto effectiveDensity = [](const Particle& p) {
             const float d = properties(p.material).density;
             const float thermalFactor = 1.0f + std::max(0.0f, (p.temperature - 20.0f) / 320.0f);
@@ -227,21 +349,27 @@ void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
         };
         const float ownEff = effectiveDensity(particle);
         const float otherEff = effectiveDensity(*other);
+        auto doSwap = [&]() -> bool {
+            planetoid_.grid.exchangeGas(particle, handle, *other, otherHandle);
+            ++visualRevision_;
+            return true;
+        };
         if (std::abs(ownEff - otherEff) > 0.002f && gMag > 0.0f) {
-            const float otherPot = materialPotential(ox, oy, planetoid_, other->material);
-            const float drive = (ownEff - otherEff) * (gravity.potential - otherPot);
+            // Linearized potential difference along gravity: phi(p) - phi(o) ~ g . (o - p).
+            const float dPot = gravity.x * float(ox - px) + gravity.y * float(oy - py);
+            const float drive = (ownEff - otherEff) * dPot;
             if (drive > 0.0f) {
                 // Probabilistic buoyancy swap (~10-24%) keeps stratification soft and blurry.
                 const int prob = std::clamp(static_cast<int>(std::abs(ownEff - otherEff) * 140.0f) + 8, 10, 24);
-                if (roll < prob) return swapParticles(handle, otherHandle);
+                if (roll < prob) return doSwap();
             } else {
                 // Diffusive mixing against gravity (~10%) lets different gases intermix freely.
-                if (roll < 10) return swapParticles(handle, otherHandle);
+                if (roll < 10) return doSwap();
             }
             return false;
         }
-        // Equal-density gas (e.g. same material): diffuse freely (~30% swap).
-        if (roll < 30) return swapParticles(handle, otherHandle);
+        // Equal-density gas: diffuse freely (~30% swap).
+        if (roll < 30) return doSwap();
         return false;
     };
 
@@ -251,13 +379,13 @@ void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
     // When obstructed by another gas, allow short-range multi-cell diffusion
     // (2-3 cells along the chosen direction, never tunneling through solids/liquids).
     Particle* blocker = particles_.get(target);
-    if (blocker && isGas(blocker->material)) {
+    if (blocker && isFreeGas(*blocker)) {
         for (int step = 2; step <= 3; ++step) {
             const int fx = px + dx * step, fy = py + dy * step;
             if (!planetoid_.grid.inBounds(fx, fy)) break;
             const ParticleHandle farH = gridAt(fx, fy);
             if (!farH) {
-                if (tryMove(handle, particle, dx * step, dy * step)) {
+                if (moveGasCell(dx * step, dy * step)) {
                     particle.motionX *= 0.3f;
                     particle.motionY *= 0.3f;
                     return;
@@ -265,7 +393,7 @@ void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
                 break;
             }
             const Particle* farP = particles_.get(farH);
-            if (!farP || !isGas(farP->material)) break; // never pass through solid/liquid
+            if (!farP || !isFreeGas(*farP)) break; // never pass through solid/liquid/compressed gas
             if (tryGasSwap(farH, fx, fy, static_cast<int>((noise >> 22) % 100U))) return;
         }
     }
@@ -282,7 +410,9 @@ void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
         const int candidates[3][2] = {{tx, ty}, {-tx, -ty}, {ax2, ay2}};
         for (const auto& c : candidates) {
             if ((c[0] == 0 && c[1] == 0) || (c[0] == dx && c[1] == dy)) continue;
-            if (tryMove(handle, particle, c[0], c[1])) {
+            const int cx = px + c[0], cy = py + c[1];
+            if (!planetoid_.grid.inBounds(cx, cy) || gridAt(cx, cy)) continue;
+            if (moveGasCell(c[0], c[1])) {
                 particle.motionX *= 0.35f;
                 particle.motionY *= 0.35f;
                 return;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(planetoid_prototype VERSION 0.19.2 LANGUAGES C CXX)
+project(planetoid_prototype VERSION 0.19.11 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -110,6 +110,10 @@ if(PLANETOID_BUILD_TESTS)
     add_executable(meteors tests/meteors.cpp)
     target_link_libraries(meteors PRIVATE planetoid-sim)
     add_test(NAME meteors COMMAND meteors)
+
+    add_executable(collision-bonanza tests/collision_bonanza.cpp)
+    target_link_libraries(collision-bonanza PRIVATE planetoid-sim)
+    add_test(NAME collision-bonanza COMMAND collision-bonanza)
 
     add_executable(gases tests/gases.cpp)
     target_link_libraries(gases PRIVATE planetoid-sim)

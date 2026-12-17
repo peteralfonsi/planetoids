@@ -7,6 +7,26 @@
 #include <stdexcept>
 
 namespace sim {
+namespace {
+struct FieldTileCache {
+    const GravityField* field = nullptr;
+    int tick = -1;
+    std::size_t gridCount = 0;
+    int frame = -1;
+    int tx = 0, ty = 0;
+    int cx = 0, cy = 0;
+    float baseX = 0, baseY = 0;
+    FieldSample sample;
+};
+constexpr std::size_t FieldCacheSize = 16384;
+inline std::size_t fieldCacheSlot(int tx, int ty, int frame) {
+    return (static_cast<std::size_t>(tx) * 73856093U ^
+            static_cast<std::size_t>(ty) * 19349663U ^
+            static_cast<std::size_t>(frame) * 83492791U) & (FieldCacheSize - 1);
+}
+thread_local std::array<FieldTileCache, FieldCacheSize> gFieldCache{};
+} // namespace
+
 Cell Rail::position(int tick) const {
     if (!duration) return start;
     const auto t = std::clamp(tick, 0, duration);
@@ -34,85 +54,156 @@ FieldSample GravityField::sample(float x, float y, Vec2 fallback, int frame, boo
 #ifdef SIM_PROFILE
     profile::Scope scope(profile::Field);
 #endif
-    FieldSample s;
-    float strongest = 0;
-    auto add = [&](float dx, float dy, float range, float amplitude) {
+    // Solo-body fast-path: a single unblended radial source without tool or
+    // frame acceleration needs only one sqrt instead of two.
+    if (grids.size() == 1 && !grids[0].blendLeft && (!includeTool || !tool.sign) &&
+        !excludeGroup && !approach &&
+        (frame < 0 || !grids[0].natural() || (!grids[0].framePull.x && !grids[0].framePull.y))) {
+        const auto& g = grids[0];
+        const auto o = g.origin();
+        const float dx = o.x - x, dy = o.y - y;
         const float d2 = dx * dx + dy * dy;
-        if (range && d2 >= range * range) return;
+        const float range = float(g.rail.range);
+        if (range && d2 >= range * range) return {};
         const float d = std::sqrt(d2);
-        // The inner particle field uses F(r)=A(1-r/R), a game rule.
-        // Its potential is U(r)=-A(R-r)²/(2R), so -dU/dr=F.
-        const float force = range ? amplitude * (1 - d / range) : amplitude;
-        s.potential += range ? -0.5f * force * (range - d) : d;
-        if (std::abs(force) > strongest) {
-            strongest = std::abs(force);
-            s.distance = d;
+        const float force = range ? g.rail.strength * (1.0f - d / range) : g.rail.strength;
+        FieldSample s;
+        s.potential = range ? -0.5f * force * (range - d) : d;
+        s.distance = d;
+        const float af = std::abs(force);
+        if (af > 0.0001f && d > 0.0f) {
+            const float sign = force >= 0.0f ? 1.0f : -1.0f;
+            s.x = (dx / d) * sign;
+            s.y = (dy / d) * sign;
+            s.strength = af;
         }
-        if (d > 0) {
-            s.x += force * dx / d;
-            s.y += force * dy / d;
-        }
-    };
-    if (grids.empty() && fallbackEnabled) add(fallback.x - x, fallback.y - y, 0, 1);
+        return s;
+    }
     const auto* local = frame>=0 ? &grids[frame] : nullptr;
-    if (local && local->exclusive(x,y) && !excludeGroup && !approach) {
-        add(local->origin().x-x,local->origin().y-y,local->rail.range,local->rail.strength);
-    } else if (local && !local->nearby.empty() && !excludeGroup && !approach) {
-        for (int id : local->nearby) {
-            const auto& grid = grids[id];
-            const float scale = local!=&grid ? local->tidalScale : 1.f;
-            const float prior = float(grid.blendLeft)/GravityGrid::BlendTicks;
+    // Multi-body 4x4 coarse field cache: during chaotic multi-planet collisions
+    // (2+ overlapping grids), reuse the smooth combined field across each 4x4
+    // tile away from cores, linearly interpolating potential within the tile.
+    const bool useCache = local && local->nearby.size() >= 2 && !local->exclusive(x, y) &&
+                          (!includeTool || !tool.sign) && !excludeGroup && !approach;
+    int cacheTx = 0, cacheTy = 0;
+    std::size_t cacheIdx = 0;
+    if (useCache) {
+        cacheTx = int(std::floor(x)) >> 2;
+        cacheTy = int(std::floor(y)) >> 2;
+        cacheIdx = fieldCacheSlot(cacheTx, cacheTy, frame);
+        const auto& e = gFieldCache[cacheIdx];
+        if (e.field == this && e.tick == tick && e.gridCount == grids.size() &&
+            e.frame == frame && e.tx == cacheTx && e.ty == cacheTy &&
+            e.cx == local->center.x && e.cy == local->center.y) {
+            FieldSample out = e.sample;
+            out.potential -= (out.x * (x - e.baseX) + out.y * (y - e.baseY)) * out.strength;
+            return out;
+        }
+    }
+    auto evalAt = [&](float ex, float ey) -> FieldSample {
+        FieldSample s;
+        float strongest = 0;
+        auto add = [&](float dx, float dy, float range, float amplitude) {
+            const float d2 = dx * dx + dy * dy;
+            if (range && d2 >= range * range) return;
+            const float d = std::sqrt(d2);
+            // The inner particle field uses F(r)=A(1-r/R), a game rule.
+            // Its potential is U(r)=-A(R-r)²/(2R), so -dU/dr=F.
+            const float force = range ? amplitude * (1 - d / range) : amplitude;
+            s.potential += range ? -0.5f * force * (range - d) : d;
+            if (std::abs(force) > strongest) {
+                strongest = std::abs(force);
+                s.distance = d;
+            }
+            if (d > 0) {
+                s.x += force * dx / d;
+                s.y += force * dy / d;
+            }
+        };
+        if (grids.empty() && fallbackEnabled) add(fallback.x - ex, fallback.y - ey, 0, 1);
+        if (local && local->exclusive(ex,ey) && !excludeGroup && !approach) {
+            add(local->origin().x-ex,local->origin().y-ey,local->rail.range,local->rail.strength);
+        } else if (local && !local->nearby.empty() && !excludeGroup && !approach) {
+            for (int id : local->nearby) {
+                const auto& grid = grids[id];
+                const float scale = local!=&grid ? local->tidalScale : 1.f;
+                const float prior = float(grid.blendLeft)/GravityGrid::BlendTicks;
+                if (prior) for (const auto& f : grid.priorFields)
+                    add(grid.center.x+f.offset.x-ex, grid.center.y+f.offset.y-ey,
+                        f.range, f.strength*scale*prior);
+                add(grid.origin().x - ex, grid.origin().y - ey, grid.rail.range, grid.rail.strength*scale*(1-prior));
+            }
+        } else for (const auto& grid : grids) {
+            if (excludeGroup && grid.contactGroup==excludeGroup) continue;
+            if (approach) {
+                auto a=approach->position(), b=grid.position();
+                if (std::hypot(a.x-b.x,a.y-b.y)>=std::max(grid.inner(),approach->inner())) continue;
+            }
+            const float scale = local && local!=&grid ? local->tidalScale : 1.f;
+            // Blend particle forces and potentials together. Bulk drift samples
+            // the merged source directly so it can't pull on its own old fields.
+            const float prior = local ? float(grid.blendLeft)/GravityGrid::BlendTicks : 0.f;
             if (prior) for (const auto& f : grid.priorFields)
-                add(grid.center.x+f.offset.x-x, grid.center.y+f.offset.y-y,
+                add(grid.center.x+f.offset.x-ex, grid.center.y+f.offset.y-ey,
                     f.range, f.strength*scale*prior);
-            add(grid.origin().x - x, grid.origin().y - y, grid.rail.range, grid.rail.strength*scale*(1-prior));
+            add(grid.origin().x - ex, grid.origin().y - ey, grid.rail.range, grid.rail.strength*scale*(1-prior));
         }
-    } else for (const auto& grid : grids) {
-        if (excludeGroup && grid.contactGroup==excludeGroup) continue;
-        if (approach) {
-            auto a=approach->position(), b=grid.position();
-            if (std::hypot(a.x-b.x,a.y-b.y)>=std::max(grid.inner(),approach->inner())) continue;
+        if (includeTool && tool.sign) {
+            const float dx = tool.cell.x + 0.5f - ex, dy = tool.cell.y + 0.5f - ey;
+            // The center of a repeller needs a direction to eject a grain.
+            add(dx == 0 && dy == 0 && tool.sign < 0 ? -1.0f : dx, dy,
+                tool.range(), tool.sign * (1.5f + 0.32f * tool.radius));
         }
-        const float scale = local && local!=&grid ? local->tidalScale : 1.f;
-        // Blend particle forces and potentials together. Bulk drift samples
-        // the merged source directly so it can't pull on its own old fields.
-        const float prior = local ? float(grid.blendLeft)/GravityGrid::BlendTicks : 0.f;
-        if (prior) for (const auto& f : grid.priorFields)
-            add(grid.center.x+f.offset.x-x, grid.center.y+f.offset.y-y,
-                f.range, f.strength*scale*prior);
-        add(grid.origin().x - x, grid.origin().y - y, grid.rail.range, grid.rail.strength*scale*(1-prior));
-    }
-    if (includeTool && tool.sign) {
-        const float dx = tool.cell.x + 0.5f - x, dy = tool.cell.y + 0.5f - y;
-        // The center of a repeller needs a direction to eject a grain.
-        add(dx == 0 && dy == 0 && tool.sign < 0 ? -1.0f : dx, dy,
-            tool.range(), tool.sign * (1.5f + 0.32f * tool.radius));
-    }
-    if (frame >= 0 && grids[frame].natural()) {
-        const auto& g = grids[frame];
-        const auto f = g.framePull;
-        if (f.x || f.y) {
-            // Remove uniform acceleration in the falling frame. Apply its
-            // matching linear potential to every density and surface probe.
-            const float dx = x-g.center.x, dy = y-g.center.y;
-            s.x -= f.x;
-            s.y -= f.y;
-            s.potential += f.x*dx + f.y*dy;
-            s.distance = std::sqrt(dx*dx+dy*dy);
+        if (frame >= 0 && grids[frame].natural()) {
+            const auto& g = grids[frame];
+            const auto f = g.framePull;
+            if (f.x || f.y) {
+                // Remove uniform acceleration in the falling frame. Apply its
+                // matching linear potential to every density and surface probe.
+                const float dx = ex-g.center.x, dy = ey-g.center.y;
+                s.x -= f.x;
+                s.y -= f.y;
+                s.potential += f.x*dx + f.y*dy;
+                s.distance = std::sqrt(dx*dx+dy*dy);
+            }
+        }
+        s.strength = std::sqrt(s.x * s.x + s.y * s.y);
+        if (s.strength > 0.0001f) {
+            s.x /= s.strength;
+            s.y /= s.strength;
+        } else s.x = s.y = s.strength = 0;
+        return s;
+    };
+    if (useCache) {
+        const float bx = float(cacheTx * 4) + 2.0f;
+        const float by = float(cacheTy * 4) + 2.0f;
+        const FieldSample centerSample = evalAt(bx, by);
+        if (centerSample.distance >= 20.0f) {
+            gFieldCache[cacheIdx] = {this, tick, grids.size(), frame, cacheTx, cacheTy,
+                                     local->center.x, local->center.y, bx, by, centerSample};
+            FieldSample out = centerSample;
+            out.potential -= (out.x * (x - bx) + out.y * (y - by)) * out.strength;
+            return out;
         }
     }
-    s.strength = std::sqrt(s.x * s.x + s.y * s.y);
-    if (s.strength > 0.0001f) {
-        s.x /= s.strength;
-        s.y /= s.strength;
-    } else s.x = s.y = s.strength = 0;
-    return s;
+    return evalAt(x, y);
 }
 
 float GravityField::potential(float x, float y, Vec2 fallback, int frame, bool includeTool) const {
 #ifdef SIM_PROFILE
     profile::Scope scope(profile::Field);
 #endif
+    const auto* local = frame >= 0 ? &grids[frame] : nullptr;
+    if (local && local->nearby.size() >= 2 && !local->exclusive(x, y) && (!includeTool || !tool.sign)) {
+        const int tx = int(std::floor(x)) >> 2;
+        const int ty = int(std::floor(y)) >> 2;
+        const auto& e = gFieldCache[fieldCacheSlot(tx, ty, frame)];
+        if (e.field == this && e.tick == tick && e.gridCount == grids.size() &&
+            e.frame == frame && e.tx == tx && e.ty == ty &&
+            e.cx == local->center.x && e.cy == local->center.y) {
+            return e.sample.potential - (e.sample.x * (x - e.baseX) + e.sample.y * (y - e.baseY)) * e.sample.strength;
+        }
+    }
     float pot = 0;
     auto add = [&](float dx, float dy, float range, float amplitude) {
         const float d2 = dx * dx + dy * dy;
@@ -122,7 +213,6 @@ float GravityField::potential(float x, float y, Vec2 fallback, int frame, bool i
         pot += range ? -0.5f * force * (range - d) : d;
     };
     if (grids.empty() && fallbackEnabled) add(fallback.x - x, fallback.y - y, 0, 1);
-    const auto* local = frame >= 0 ? &grids[frame] : nullptr;
     if (local && local->exclusive(x, y)) {
         add(local->origin().x - x, local->origin().y - y, local->rail.range, local->rail.strength);
     } else if (local && !local->nearby.empty()) {
@@ -164,8 +254,10 @@ int GravityField::owner(int x, int y, int previous) const {
     for (int i = 0; i < int(grids.size()); ++i) {
         const auto& g = grids[i];
         const float dx = g.origin().x - (x + 0.5f), dy = g.origin().y - (y + 0.5f);
-        const float d = std::sqrt(dx * dx + dy * dy);
-        if (d >= g.inner()) continue;
+        const float inner = g.inner();
+        const float d2 = dx * dx + dy * dy;
+        if (d2 >= inner * inner) continue;
+        const float d = std::sqrt(d2);
         const float range=g.natural()?g.inner():float(g.rail.range);
         const float pull = g.rail.strength * (1 - d / range) * (i == previous ? 1.08f : 1);
         if (pull > score) { score = pull; best = i; }
@@ -316,31 +408,101 @@ void Simulation::refreshOwners(bool awakeOnly) {
     profile::Scope scope(profile::Owners);
 #endif
     if (field().grids.empty()) return;
-    for (auto h : awakeOnly ? scheduled_ : particles_.activeHandles()) {
-        auto* p = particles_.get(h);
-        if (!p || isSolid(p->material)) continue;
-        if(awakeOnly && p->owner>=0) {
-            const auto& g=field().grids[p->owner];
-            const float x=p->x()+.5f, y=p->y()+.5f;
-            if(g.exclusive(x,y) && g.rail.strength>0 &&
-               (x-g.origin().x)*(x-g.origin().x)+(y-g.origin().y)*(y-g.origin().y)<g.inner()*g.inner() &&
-               (!p->body || p->body==g.body)) continue;
+    if (field().grids.size() == 1) {
+        const auto& g = field().grids[0];
+        const auto o = g.origin();
+        const float rInner2 = g.inner() * g.inner();
+        const float rBound2 = (0.65f * g.rail.range) * (0.65f * g.rail.range);
+        const bool canBind = !g.contactGroup || (field().tick - g.contactStart < settings_.mergerDelay);
+        const bool positive = g.rail.strength > 0;
+        auto refreshOne = [&](ParticleHandle h) {
+            auto* p = particles_.get(h);
+            if (!p || isSolid(p->material)) return;
+            const float dx = p->x() + 0.5f - o.x, dy = p->y() + 0.5f - o.y;
+            const float d2 = dx * dx + dy * dy;
+            int owner = (positive && d2 < rInner2) ? 0 : -1;
+            if (owner < 0 && p->body && p->body == g.body && canBind) {
+                const float cdx = p->x() + 0.5f - g.center.x, cdy = p->y() + 0.5f - g.center.y;
+                if (cdx * cdx + cdy * cdy < rBound2) owner = 0;
+            }
+            if (p->owner != owner) planetoid_.grid.transfer(*p, h, owner);
+        };
+        if (awakeOnly && activeGasStride_ > 1) {
+            for (std::size_t ci = 0; ci < scheduledChunks_.size(); ++ci) {
+                const auto& chunk = scheduledChunks_[ci];
+                if (chunk.pureGas &&
+                    ((ci + tickCount_) % static_cast<std::size_t>(activeGasStride_)) != 0 &&
+                    !pressure_.chunkHasBlast(chunk.wx >> 6, chunk.wy >> 6))
+                    continue;
+                for (std::size_t i = chunk.begin; i < chunk.end; ++i)
+                    refreshOne(scheduled_[i]);
+            }
+        } else {
+            for (auto h : awakeOnly ? scheduled_ : particles_.activeHandles()) refreshOne(h);
         }
-        int owner = field().owner(p->x(),p->y(),p->owner);
+        return;
+    }
+    auto refreshMulti = [&](ParticleHandle h) {
+        auto* p = particles_.get(h);
+        if (!p || isSolid(p->material)) return;
+        if (awakeOnly && p->owner >= 0) {
+            const auto& g = field().grids[p->owner];
+            const float x = p->x() + .5f, y = p->y() + .5f;
+            if ((g.nearby.size() == 1 || g.exclusive(x, y)) && g.rail.strength > 0 &&
+                (x - g.origin().x) * (x - g.origin().x) + (y - g.origin().y) * (y - g.origin().y) < g.inner() * g.inner() &&
+                (!p->body || p->body == g.body)) return;
+        }
+        int owner = field().owner(p->x(), p->y(), p->owner);
         // Nearby material bound to a natural body rides with its core
         // through overlapping fields. Detached grains stay transferable.
-        if (p->body && (owner<0 || field().grids[owner].body!=p->body)) {
-            for (int i=0; i<int(field().grids.size()); ++i) {
+        if (p->body && (owner < 0 || field().grids[owner].body != p->body)) {
+            for (int i = 0; i < int(field().grids.size()); ++i) {
                 const auto& g = field().grids[i];
-                if (g.body!=p->body || (g.contactGroup &&
-                    field().tick-g.contactStart>=settings_.mergerDelay)) continue;
-                const float dx = p->x()+.5f-g.center.x, dy = p->y()+.5f-g.center.y;
-                const float r = .65f*g.rail.range;
-                if (dx*dx+dy*dy<r*r) owner = i;
+                if (g.body != p->body || (g.contactGroup &&
+                    field().tick - g.contactStart >= settings_.mergerDelay)) continue;
+                const float dx = p->x() + .5f - g.center.x, dy = p->y() + .5f - g.center.y;
+                const float r = .65f * g.rail.range;
+                if (dx * dx + dy * dy < r * r) owner = i;
                 break;
             }
         }
-        planetoid_.grid.transfer(*p,h,owner);
+        if (p->owner != owner) planetoid_.grid.transfer(*p, h, owner);
+    };
+    if (awakeOnly) {
+        for (std::size_t ci = 0; ci < scheduledChunks_.size(); ++ci) {
+            const auto& chunk = scheduledChunks_[ci];
+            if (chunk.settledPowder && scheduled_.size() > 40000 &&
+                (((ci + tickCount_) & 7U) != 0) &&
+                !pressure_.chunkHasBlast(chunk.wx >> 6, chunk.wy >> 6))
+                continue;
+            if (activeGasStride_ > 1 && chunk.pureGas &&
+                ((ci + tickCount_) % static_cast<std::size_t>(activeGasStride_)) != 0 &&
+                !pressure_.chunkHasBlast(chunk.wx >> 6, chunk.wy >> 6))
+                continue;
+            // Fast chunk-level skip: if a chunk belongs to an isolated body
+            // (nearby.size() == 1) and all 4 corners of the 64x64 chunk lie
+            // well inside g.inner(), no particle in this chunk can change owner.
+            if (chunk.owner >= 0 && chunk.owner < int(field().grids.size())) {
+                const auto& g = field().grids[chunk.owner];
+                if (g.nearby.size() == 1 && g.rail.strength > 0) {
+                    const float safeR = g.inner() - 16.0f;
+                    if (safeR > 0.0f) {
+                        const auto o = g.origin();
+                        const float dx0 = float(chunk.wx) - o.x;
+                        const float dx1 = float(chunk.wx + ChunkGrid::ChunkSize) - o.x;
+                        const float dy0 = float(chunk.wy) - o.y;
+                        const float dy1 = float(chunk.wy + ChunkGrid::ChunkSize) - o.y;
+                        const float maxX = std::max(std::abs(dx0), std::abs(dx1));
+                        const float maxY = std::max(std::abs(dy0), std::abs(dy1));
+                        if (maxX * maxX + maxY * maxY < safeR * safeR) continue;
+                    }
+                }
+            }
+            for (std::size_t i = chunk.begin; i < chunk.end; ++i)
+                refreshMulti(scheduled_[i]);
+        }
+    } else {
+        for (auto h : particles_.activeHandles()) refreshMulti(h);
     }
 }
 

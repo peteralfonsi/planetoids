@@ -41,65 +41,169 @@ bool Simulation::erasePhotonAt(int x,int y) {
 
 void Simulation::emitRadiation() {
     if(!settings_.radiationEnabled || !settings_.radiationStrength || photons_.size()>=MaxPhotonPixels) return;
-    std::uniform_real_distribution<double> uniform(0.,1.);
+    const bool allowEmitBatch = particleCount() > 10000 && planetoid_.grid.width() >= 1024 && planetoid_.grid.height() >= 1024;
+    const int emitInterval = !allowEmitBatch ? 1 : (photons_.size() > 50000 ? 4 : (photons_.size() > 25000 ? 2 : 1));
+    if (emitInterval > 1 && (radiationTick_ % static_cast<std::uint64_t>(emitInterval)) != 0) return;
+    const double emitScale = double(emitInterval);
+    auto nextUnit = [&]() -> double {
+        return (double(radiationRng_()) + 0.5) * (1.0 / 4294967296.0);
+    };
     const double sigma=settings_.radiationStrength*1e-19;
     const double referencePacketEnergy=settings_.packetEnergyMilli*.001;
     const double chanceScale=sigma/(referencePacketEnergy*std::pow(1.0/RadiationReferenceKelvin,1.5));
-    // Planck's photon-number spectrum is x^2/(exp(x)-1), x=hc/(lambda*k*T).
-    // Expand 1/(exp(x)-1) as sum(exp(-n*x)); its components are gamma(3,1/n)
-    // with weights proportional to 1/n^3. https://www.cv.nrao.edu/~sransom/web/Ch2.html
-    static const auto cdf=[] { std::array<double,256> c{}; double sum=0;
-        for(int i=1;i<=256;++i) { sum+=1.0/(double(i)*i*i); c[i-1]=sum; }
-        for(auto& v:c) v/=sum; return c; }();
-    const auto& handles=particles_.activeHandles();
-    if(handles.empty()) return;
-    // When the packet budget is tight, rotate the first emitter. A fixed
-    // particle-pool order would repeatedly give one side the remaining slots.
-    const std::size_t start=radiationRng_()%handles.size();
-    for(std::size_t offset=0;offset<handles.size() && photons_.size()<MaxPhotonPixels;++offset) {
-        const auto handle=handles[(start+offset)%handles.size()];
-        auto* p=particles_.get(handle); if(!p) continue;
-        if(p->material==Material::Bremsstrahlite && p->countdown==0) continue;
-        if(planetoid_.grid.layer(p->owner).cardinallyEnclosed(p->local.x,p->local.y)) continue;
-        const double kelvin=std::max(0.,double(p->temperature)-MinTemperature);
-        if(kelvin<=0) continue;
-        const double t2=kelvin*kelvin;
-        const double chance=std::min(1.,chanceScale*t2*std::sqrt(kelvin));
-        if(chance<=0 || uniform(radiationRng_)>=chance) continue;
-        const double expected=sigma*t2*t2;
-        Cell open[4]; int count=0;
-        for(Cell d : {Cell{1,0},Cell{-1,0},Cell{0,1},Cell{0,-1}}) {
-            const int x=p->x()+d.x,y=p->y()+d.y;
-            if(!planetoid_.grid.inBounds(x,y)) continue;
-            const auto nh=planetoid_.grid.at(x,y);
-            if(!nh || isGas(particles_.get(nh)->material)) open[count++]=d;
+    const double kelvin20=double(AmbientTemperature)-MinTemperature;
+    const double chance20=std::min(1.,chanceScale*kelvin20*kelvin20*std::sqrt(kelvin20));
+    const double kelvinFull = chanceScale > 0. ? std::pow(1.0 / chanceScale, 0.4) : 1e30;
+    // Precomputed 4096-entry exact inverse-CDF quantile table for Planck's
+    // photon-number spectrum p(x) ~ x^2 / (exp(x) - 1), x = hc / (lambda*k*T).
+    // Sampling x is a single O(1) table lookup instead of binary search + 3 logs.
+    static const auto kPlanckX = [] {
+        constexpr int TableN = 4096;
+        constexpr int Steps = 65536;
+        constexpr double xMin = 0.005, xMax = 32.0;
+        const double dx = (xMax - xMin) / Steps;
+        std::vector<double> cum(Steps + 1, 0.0);
+        for (int i = 0; i < Steps; ++i) {
+            const double x = xMin + (i + 0.5) * dx;
+            const double pdf = (x * x) / std::expm1(x);
+            cum[i + 1] = cum[i] + pdf * dx;
         }
-        if(!count) continue;
-        const Cell d=open[radiationRng_()%count];
-        const double angle=std::atan2(double(d.y),double(d.x))+(uniform(radiationRng_)-.5)*std::numbers::pi;
-        const double u=uniform(radiationRng_);
-        const int n=int(std::lower_bound(cdf.begin(),cdf.end(),u)-cdf.begin())+1;
-        double x=0;
-        for(int j=0;j<3;++j) x-=std::log(std::max(uniform(radiationRng_),1e-15));
-        x/=n;
-        const double wavelength=hcOverK/(kelvin*x);
-        const double individual=PhotonEnergyWavelength/wavelength;
-        // Choose packet weight from the mean photon energy, not the sampled
-        // wavelength. This preserves both the number spectrum and E = k/lambda.
-        const double meanEnergy=PhotonEnergyWavelength*meanX*kelvin/hcOverK;
-        double weight=(expected/chance)/meanEnergy;
-        const double available=capacity(*p)*kelvin;
-        weight=std::min(weight,available/individual);
-        const double energy=weight*individual;
-        // Account for the representable float temperature change, so rounding
-        // cannot create photon energy when a very small change rounds away.
-        const float cooled=float(double(p->temperature)-energy/capacity(*p));
-        weight=(double(p->temperature)-cooled)*capacity(*p)/individual;
-        if(weight>0 && spawnPhoton(p->x()+d.x,p->y()+d.y,std::cos(angle)*settings_.photonSpeed,
-                                   std::sin(angle)*settings_.photonSpeed,wavelength,weight)) {
-            setTemperature(p->x(),p->y(),cooled);
-            if(p->material==Material::Bremsstrahlite) consumeEmission(handle);
+        const double total = cum.back();
+        std::array<double, TableN> table{};
+        int pos = 0;
+        for (int k = 0; k < TableN; ++k) {
+            const double target = ((k + 0.5) / TableN) * total;
+            while (pos + 1 < Steps && cum[pos + 1] < target) ++pos;
+            const double seg = cum[pos + 1] - cum[pos];
+            const double frac = seg > 0.0 ? (target - cum[pos]) / seg : 0.0;
+            table[k] = xMin + (pos + frac) * dx;
         }
+        return table;
+    }();
+    static const auto kUnitRad = [] {
+        constexpr int N = 1024;
+        std::array<std::pair<double, double>, N> t{};
+        for (int i = 0; i < N; ++i) {
+            const double a = (2.0 * std::numbers::pi * i) / N;
+            t[i] = {std::cos(a), std::sin(a)};
+        }
+        return t;
+    }();
+
+    struct ChunkEntry {
+        ChunkGrid* layer;
+        ChunkGrid::Region region;
+    };
+    thread_local std::vector<ChunkEntry> entries;
+    entries.clear();
+    auto collect = [&](ChunkGrid& layer) {
+        if (!layer.occupiedCount()) return;
+        layer.regions([&](const ChunkGrid::Region& r) {
+            if (r.count) entries.push_back({&layer, r});
+        });
+    };
+    collect(planetoid_.grid.free);
+    for (auto& g : field().grids) collect(*g.local);
+    if (entries.empty()) return;
+
+    // When the packet budget is tight, rotate the first chunk. A fixed
+    // order would repeatedly give one side the remaining slots.
+    const int gasEmitStride = (gasCountCache_ > 28000) ? 3 : ((gasCountCache_ > 12000) ? 2 : 1);
+    const std::size_t startChunk = radiationRng_() % entries.size();
+    for (std::size_t ci = 0; ci < entries.size() && photons_.size() < MaxPhotonPixels; ++ci) {
+        const auto& entry = entries[(startChunk + ci) % entries.size()];
+        ChunkGrid& layer = *entry.layer;
+        const ChunkGrid::Region& r = entry.region;
+        const bool gasFree = (r.gasCount == 0);
+        const bool allGas = (r.gasCount == r.count);
+        const bool coldStride = allowEmitBatch && !r.hotThermal;
+        if (coldStride) {
+            if (((ci + tickCount_) & 15U) != 0) continue;
+        } else if (allGas && gasEmitStride > 1) {
+            if (((ci + tickCount_) % static_cast<std::size_t>(gasEmitStride)) != 0) continue;
+        }
+        const double chunkScale = emitScale * (coldStride ? 16.0 : ((allGas && gasEmitStride > 1) ? double(gasEmitStride) : 1.0));
+        bool sawHot = false;
+        for (int row = 0; row < ChunkGrid::ChunkSize && photons_.size() < MaxPhotonPixels; ++row) {
+            const std::uint64_t m = r.rows[row];
+            if (!m) continue;
+            std::uint64_t candidates = m;
+            const bool interiorRow = (row > 0 && row < ChunkGrid::ChunkSize - 1);
+            if (gasFree && interiorRow) {
+                const std::uint64_t enclosed = m & r.rows[row - 1] & r.rows[row + 1]
+                    & (m << 1) & (m >> 1) & 0x7FFFFFFFFFFFFFFEULL;
+                candidates = m & ~enclosed;
+            }
+            for (auto bits = candidates; bits && photons_.size() < MaxPhotonPixels; bits &= bits - 1) {
+                const int col = std::countr_zero(bits);
+                const bool border = !interiorRow || col == 0 || col == ChunkGrid::ChunkSize - 1;
+                if (!allGas && (!gasFree || border) && layer.cardinallyEnclosed(r.x + col, r.y + row)) continue;
+                const ParticleHandle handle = r.cells[row * ChunkGrid::ChunkSize + col];
+                auto* p = particles_.get(handle);
+                if (!p) continue;
+                if (p->material == Material::Bremsstrahlite && p->countdown == 0) continue;
+                if (p->temperature > 150.0f || p->material == Material::Bremsstrahlite) sawHot = true;
+                double chance = 0.0;
+                double kelvin = 0.0;
+                if (p->temperature == AmbientTemperature) {
+                    chance = std::min(1.0, chance20 * chunkScale);
+                    kelvin = kelvin20;
+                } else {
+                    kelvin = std::max(0., double(p->temperature) - MinTemperature);
+                    if (kelvin <= 0.) continue;
+                    chance = (kelvin >= kelvinFull) ? 1.0
+                        : std::min(1., chanceScale * chunkScale * kelvin * kelvin * std::sqrt(kelvin));
+                }
+                if (chance <= 0. || (chance < 1.0 && nextUnit() >= chance)) continue;
+                const double t2 = kelvin * kelvin;
+                const double expected = sigma * t2 * t2 * chunkScale;
+                Cell open[4]; int count = 0;
+                const int px = p->x(), py = p->y();
+                if (allGas && planetoid_.grid.free.occupiedCount() == 0 && field().grids.size() <= 1) {
+                    for (Cell d : {Cell{1,0},Cell{-1,0},Cell{0,1},Cell{0,-1}}) {
+                        if (planetoid_.grid.inBounds(px + d.x, py + d.y)) open[count++] = d;
+                    }
+                } else {
+                    for (Cell d : {Cell{1,0},Cell{-1,0},Cell{0,1},Cell{0,-1}}) {
+                        const int x = px + d.x, y = py + d.y;
+                        if (!planetoid_.grid.inBounds(x, y)) continue;
+                        const auto nh = planetoid_.grid.at(x, y);
+                        if (!nh || isFreeGas(*particles_.get(nh))) open[count++] = d;
+                    }
+                }
+                if (!count) continue;
+                const Cell d = open[radiationRng_() % count];
+                const int baseQuarter = (d.x > 0) ? 0 : (d.y > 0 ? 256 : (d.x < 0 ? 512 : 768));
+                const std::uint32_t rBits = radiationRng_();
+                const int angleIdx = (baseQuarter + int(rBits & 511U) - 256) & 1023;
+                const auto [dirCos, dirSin] = kUnitRad[angleIdx];
+                const double x = kPlanckX[(rBits >> 9) & 4095U];
+                const double wavelength = hcOverK / (kelvin * x);
+                const double individual = PhotonEnergyWavelength / wavelength;
+                // Choose packet weight from the mean photon energy, not the sampled
+                // wavelength. This preserves both the number spectrum and E = k/lambda.
+                const double meanEnergy = PhotonEnergyWavelength * meanX * kelvin / hcOverK;
+                double weight = (expected / chance) / meanEnergy;
+                const double cap = capacity(*p);
+                const double available = cap * kelvin;
+                weight = std::min(weight, available / individual);
+                const double energy = weight * individual;
+                // Account for the representable float temperature change, so rounding
+                // cannot create photon energy when a very small change rounds away.
+                const float cooled = float(double(p->temperature) - energy / cap);
+                weight = (double(p->temperature) - cooled) * cap / individual;
+                if (weight > 0 && spawnPhoton(px + d.x, py + d.y, dirCos * settings_.photonSpeed,
+                                              dirSin * settings_.photonSpeed, wavelength, weight)) {
+                    p->temperature = cooled;
+                    ++thermalRevision_;
+                    thermalActive_ = true;
+                    planetoid_.grid.markThermalDirty(px, py, p->owner);
+                    if (p->material == Material::Bremsstrahlite) consumeEmission(handle);
+                }
+            }
+        }
+        if (allowEmitBatch && r.hotThermal && !sawHot && photons_.size() < MaxPhotonPixels)
+            layer.setHotThermal(r.x, r.y, false);
     }
 }
 
@@ -147,33 +251,112 @@ void Simulation::advanceRadiation() {
     ++radiationTick_;
     emitRadioactive();
     emitRadiation();
-    std::uniform_real_distribution<double> uniform(0.,1.);
-    for(std::size_t i=0;i<photons_.size();) {
+    auto nextUnit = [&]() -> double {
+        return double(radiationRng_()) * (1.0 / 4294967296.0);
+    };
+    const int worldW = planetoid_.grid.width(), worldH = planetoid_.grid.height();
+    const bool hasFree = planetoid_.grid.free.occupiedCount() != 0;
+    const auto& grids = planetoid_.field.grids;
+    const bool oneGrid = grids.size() == 1;
+    const bool noGrids = grids.empty();
+    const ChunkGrid* g0Local = oneGrid ? grids[0].local.get() : nullptr;
+    const Cell g0Off = oneGrid ? g0Local->offset : Cell{};
+    ChunkGrid::Cursor freeCur{}, g0Cur{};
+    auto fastAt = [&](int qx, int qy) -> ParticleHandle {
+        if (hasFree) {
+            if (auto h = freeCur.at(planetoid_.grid.free, qx, qy)) return h;
+        }
+        if (noGrids) return 0;
+        if (oneGrid) return g0Cur.at(*g0Local, qx - g0Off.x, qy - g0Off.y);
+        return planetoid_.grid.at(qx, qy);
+    };
+    // For huge photon populations in large worlds (>30k live photons & >10k
+    // particles), advance photons in alternating batches at scaled step size
+    // (exact same speed, DDA traversal, and energy conservation).
+    const bool allowBatch = particleCount() > 10000 && worldW >= 1024 && worldH >= 1024;
+    const std::size_t batchDiv = !allowBatch ? 1U
+        : (photons_.size() > 70000 ? 5U
+        : (photons_.size() > 55000 ? 4U
+        : (photons_.size() > 40000 ? 3U : (photons_.size() > 25000 ? 2U : 1U))));
+    const double stepMult = double(batchDiv);
+    const std::size_t batchParity = static_cast<std::size_t>(radiationTick_ % batchDiv);
+    for(std::size_t i = batchParity; i < photons_.size(); ) {
         auto& p=photons_[i];
         const double ox=p.x,oy=p.y;
+        const double stepVx=p.vx*stepMult, stepVy=p.vy*stepMult;
+        const double nx=ox+stepVx,ny=oy+stepVy;
         int x=int(std::floor(ox)),y=int(std::floor(oy));
-        const int sx=(p.vx>0)-(p.vx<0),sy=(p.vy>0)-(p.vy<0);
+        const int ix1=int(std::floor(nx)),iy1=int(std::floor(ny));
+        // Vacuum fast-path: if the photon's entire segment stays inside
+        // empty 64x64 chunks, skip the per-cell DDA raymarch completely.
+        const bool inBoundsEnd = (ix1 >= 0 && ix1 < worldW && iy1 >= 0 && iy1 < worldH);
+        const bool sameBucketX = (x >> 6) == (ix1 >> 6);
+        const bool sameBucketY = (y >> 6) == (iy1 >> 6);
+        const bool freeEmptyHere = inBoundsEnd && (!hasFree ||
+            ((sameBucketX || sameBucketY) &&
+             !planetoid_.grid.free.chunkOccupied(x, y) &&
+             ((sameBucketX && sameBucketY) || !planetoid_.grid.free.chunkOccupied(ix1, iy1))));
+        bool vacuumFast = false;
+        if (inBoundsEnd) {
+            if ((sameBucketX || sameBucketY) &&
+                planetoid_.grid.bucketEmpty(x, y) &&
+                ((sameBucketX && sameBucketY) || planetoid_.grid.bucketEmpty(ix1, iy1))) {
+                vacuumFast = true;
+            } else if (oneGrid && freeEmptyHere) {
+                const int lx0 = x - g0Off.x, ly0 = y - g0Off.y;
+                const int lx1 = ix1 - g0Off.x, ly1 = iy1 - g0Off.y;
+                if (((lx0 >> 6) == (lx1 >> 6) || (ly0 >> 6) == (ly1 >> 6)) &&
+                    !g0Local->chunkOccupied(lx0, ly0) && !g0Local->chunkOccupied(lx1, ly1)) {
+                    vacuumFast = true;
+                }
+            }
+        }
+        if (vacuumFast) {
+            p.x = nx; p.y = ny;
+            while(!p.trail.empty() && p.trail.front().tick+120<radiationTick_) {
+                p.trailStart=p.trail.front(); p.trail.erase(p.trail.begin());
+            }
+            i += batchDiv;
+            continue;
+        }
+        const int sx=(stepVx>0)-(stepVx<0),sy=(stepVy>0)-(stepVy<0);
         const double inf=std::numeric_limits<double>::infinity();
-        double tx=sx ? ((sx>0 ? x+1-ox : ox-x)/std::abs(p.vx)) : inf;
-        double ty=sy ? ((sy>0 ? y+1-oy : oy-y)/std::abs(p.vy)) : inf;
-        const double dx=sx ? 1/std::abs(p.vx) : inf,dy=sy ? 1/std::abs(p.vy) : inf;
+        double tx=sx ? ((sx>0 ? x+1-ox : ox-x)/std::abs(stepVx)) : inf;
+        double ty=sy ? ((sy>0 ? y+1-oy : oy-y)/std::abs(stepVy)) : inf;
+        const double dx=sx ? 1/std::abs(stepVx) : inf,dy=sy ? 1/std::abs(stepVy) : inf;
         bool removed=false,stopped=false;
+        const bool sameG0Chunk = oneGrid && freeEmptyHere &&
+            ((x - g0Off.x) >> 6) == ((ix1 - g0Off.x) >> 6) &&
+            ((y - g0Off.y) >> 6) == ((iy1 - g0Off.y) >> 6);
+        const std::uint64_t* fastRows = sameG0Chunk ? g0Local->chunkRows(x - g0Off.x, y - g0Off.y) : nullptr;
+        const ParticleHandle* fastCells = fastRows ? g0Local->chunkCells(x - g0Off.x, y - g0Off.y) : nullptr;
         while(std::min(tx,ty)<=1.) {
             const double t=std::min(tx,ty);
             if(tx<=t) { x+=sx; tx+=dx; }
             if(ty<=t) { y+=sy; ty+=dy; }
-            if(!planetoid_.grid.inBounds(x,y)) { removed=true; break; }
-            auto* matter=particles_.get(planetoid_.grid.at(x,y));
+            ParticleHandle mh = 0;
+            if (fastRows) {
+                const int lx = (x - g0Off.x) & 63, ly = (y - g0Off.y) & 63;
+                if (!(fastRows[ly] & (1ULL << lx))) continue;
+                mh = fastCells[(ly << 6) | lx];
+            } else {
+                if(x < 0 || x >= worldW || y < 0 || y >= worldH) { removed=true; break; }
+                mh = fastAt(x, y);
+            }
+            if(!mh) continue;
+            auto* matter=particles_.get(mh);
             if(!matter) continue;
             const auto optics=opticalProperties(matter->material);
-            const double draw=uniform(radiationRng_);
-            if(draw<optics.transmission) continue;
-            if(draw<optics.transmission+optics.scattering) {
-                const double speed=std::hypot(p.vx,p.vy),angle=uniform(radiationRng_)*2*std::numbers::pi;
-                p.x=x+.5; p.y=y+.5;
-                p.trail.push_back({float(p.x),float(p.y),radiationTick_});
-                p.vx=speed*std::cos(angle); p.vy=speed*std::sin(angle);
-                stopped=true; break;
+            if (optics.transmission > 0.0f || optics.scattering > 0.0f) {
+                const double draw=nextUnit();
+                if(draw<optics.transmission) continue;
+                if(draw<optics.transmission+optics.scattering) {
+                    const double speed=std::hypot(p.vx,p.vy),angle=nextUnit()*2*std::numbers::pi;
+                    p.x=x+.5; p.y=y+.5;
+                    p.trail.push_back({float(p.x),float(p.y),radiationTick_});
+                    p.vx=speed*std::cos(angle); p.vy=speed*std::sin(angle);
+                    stopped=true; break;
+                }
             }
             // Cryolite absorbs photons without warming, just as it discards
             // conductive and impact heat.
@@ -189,7 +372,16 @@ void Simulation::advanceRadiation() {
             if((double(after)-before)*heatCapacity>requested)
                 after=std::nextafter(after,before);
             const double absorbed=std::max(0.,(double(after)-before)*heatCapacity);
-            if(absorbed>0) setTemperature(x,y,after);
+            if(absorbed>0) {
+                matter->temperature = after;
+                ++thermalRevision_;
+                thermalActive_ = true;
+                planetoid_.grid.markThermalDirty(x, y, matter->owner);
+                if (after > 150.0f) {
+                    auto& l = planetoid_.grid.layer(matter->owner);
+                    l.setHotThermal(matter->local.x, matter->local.y, true);
+                }
+            }
             const double remaining=std::max(0.,initialEnergy-absorbed);
             // A fully absorbed bundle can leave a sub-ULP rounding residue;
             // do not turn that numerical residue into an immortal photon.
@@ -207,11 +399,11 @@ void Simulation::advanceRadiation() {
             if(i+1<photons_.size()) photons_[i]=std::move(photons_.back());
             photons_.pop_back();
         } else {
-            if(!stopped) { p.x=ox+p.vx; p.y=oy+p.vy; }
+            if(!stopped) { p.x=nx; p.y=ny; }
             while(!p.trail.empty() && p.trail.front().tick+120<radiationTick_) {
                 p.trailStart=p.trail.front(); p.trail.erase(p.trail.begin());
             }
-            ++i;
+            i += batchDiv;
         }
     }
 }

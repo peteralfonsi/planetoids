@@ -19,23 +19,25 @@ bool Simulation::powderCooling(const Particle& grain) const {
     return grain.lastPowderSwap != 0 && tickCount_ - grain.lastPowderSwap < wait;
 }
 
-bool Simulation::tryDensitySort(ParticleHandle handle, Particle& particle, float ownRadius) {
+bool Simulation::tryDensitySort(ParticleHandle handle, Particle& particle, const FieldSample& gravity, const ChunkGrid* fastLayer, bool& hasOpenNeighbor, bool& canSleepBuried) {
 #ifdef SIM_PROFILE
     profile::Scope scope(profile::Density);
 #endif
+    hasOpenNeighbor = false;
+    canSleepBuried = false;
     // Debug solids are pinned obstacles, not mobile material, and must not be
     // exchanged with powder or liquid by the density sorter.
     if (isSolid(particle.material)) return false;
 
+    const float ownRadius = gravity.potential;
     const MaterialProperties ownProperties = properties(particle.material);
 
     // Porous pumice has an explicit outward buoyancy step in water. Ordinary
     // density sorting is intentionally gradual and may not find an upward
     // route when the grains are mixed in a compact pool near the center.
     if (particle.material==Material::Pumice) {
-        const auto g=materialGravity(particle.x(),particle.y(),planetoid_,particle.material);
-        const int ox=int(std::lround(-g.x)),oy=int(std::lround(-g.y));
-        if((ox||oy) && g.strength>0) {
+        const int ox=int(std::lround(-gravity.x)),oy=int(std::lround(-gravity.y));
+        if((ox||oy) && gravity.strength>0) {
             const auto water=planetoid_.grid.at(particle.x()+ox,particle.y()+oy);
             const auto* other=particles_.get(water);
             if(other && other->material==Material::Water && properties(other->material).density>ownProperties.density)
@@ -43,46 +45,78 @@ bool Simulation::tryDensitySort(ParticleHandle handle, Particle& particle, float
         }
     }
 
-
-    bool touchesLighterLiquid = false, touchesLighterPowder = false;
+    const bool selfLiquid = isLiquidLike(particle);
+    const bool isClay = !selfLiquid && particle.material == Material::Clay;
+    const bool selfPowderCool = !selfLiquid && powderCooling(particle);
+    const bool selfCooling = isClay || selfPowderCool;
+    bool touchesLighterLiquid = false, touchesLighterPowder = false, skippedCooling = false;
     bool allPowderNeighbors = true;
     float bestDrive = 0.0f;
     std::uint32_t bestTie = UINT32_MAX;
     ParticleHandle bestOtherHandle = 0;
 
     const int px = particle.x(), py = particle.y();
-    const ChunkGrid* fastLayer = planetoid_.grid.singleLayer(px, py, 1, particle.owner);
-    const int fastOx = fastLayer ? fastLayer->offset.x : 0;
-    const int fastOy = fastLayer ? fastLayer->offset.y : 0;
+    const auto& ownLayer = planetoid_.grid.layer(particle.owner);
+    const auto slice = ownLayer.interiorSlice(particle.local.x, particle.local.y, 1);
+    const int lx = particle.local.x, ly = particle.local.y;
+    bool checkedSingle = (fastLayer != nullptr);
 
     for (std::size_t i = 0; i < NeighborOffsets.size(); ++i) {
-        const int nx = px + NeighborOffsets[i][0];
-        const int ny = py + NeighborOffsets[i][1];
+        const int dx = NeighborOffsets[i][0];
+        const int dy = NeighborOffsets[i][1];
+        const int nx = px + dx;
+        const int ny = py + dy;
         ParticleHandle otherHandle = 0;
-        if (fastLayer) {
-            const Material m = fastLayer->materialAt(nx - fastOx, ny - fastOy);
-            if (m == Material{} || isLiquid(m) || isSolid(m) || isGas(m)) allPowderNeighbors = false;
-            if (m == Material{} || m == particle.material || isSolid(m) ||
+        Material m = Material{};
+        if (slice.materials) {
+            const int idx = slice.center + (dy << 6) + dx;
+            m = slice.materials[idx];
+            if (m != Material{}) otherHandle = slice.cells[idx];
+        } else {
+            m = ownLayer.materialAt(lx + dx, ly + dy);
+            if (m != Material{}) otherHandle = ownLayer.at(lx + dx, ly + dy);
+        }
+        if (m != Material{}) {
+            if (isLiquid(m) || isSolid(m) || isGas(m)) allPowderNeighbors = false;
+            if (isGas(m)) hasOpenNeighbor = true;
+            if (m == particle.material || isSolid(m) ||
                 properties(m).density == ownProperties.density) continue;
-            otherHandle = fastLayer->at(nx - fastOx, ny - fastOy);
+            if (selfCooling && !isLiquid(m) && !isGas(m)) {
+                if (selfPowderCool) skippedCooling = true;
+                continue;
+            }
             if (otherHandle == 0 || otherHandle == handle) continue;
         } else {
+            if (!checkedSingle) {
+                fastLayer = planetoid_.grid.singleLayer(px, py, 1, particle.owner);
+                checkedSingle = true;
+            }
+            if (fastLayer) {
+                allPowderNeighbors = false;
+                hasOpenNeighbor = true;
+                continue;
+            }
             otherHandle = planetoid_.grid.at(nx, ny);
-            if (otherHandle == 0 || otherHandle == handle) { allPowderNeighbors = false; continue; }
+            if (otherHandle == 0 || otherHandle == handle) {
+                allPowderNeighbors = false;
+                hasOpenNeighbor = true;
+                continue;
+            }
         }
 
         Particle* other = particles_.get(otherHandle);
-        if (!other) { allPowderNeighbors = false; continue; }
-        if (isLiquid(other->material) || isSolid(other->material) || isGas(other->material)) allPowderNeighbors = false;
+        if (!other) { allPowderNeighbors = false; hasOpenNeighbor = true; continue; }
+        if (isFreeGas(*other)) hasOpenNeighbor = true;
+        if (isLiquidLike(*other) || isSolid(other->material) || isFreeGas(*other)) allPowderNeighbors = false;
         if (other->material == particle.material || isSolid(other->material)) continue;
 
         const MaterialProperties otherProperties = properties(other->material);
         if (ownProperties.density==otherProperties.density) continue;
         const float densityDifference = ownProperties.density - otherProperties.density;
         const auto& light = densityDifference > 0 ? *other : particle;
-        if (isGas(light.material)) {
-            // Powders and liquids sink freely through gases without delay or powder cooldown.
-        } else if (isLiquid(light.material)) {
+        if (isFreeGas(light)) {
+            // Powders and liquids sink freely through uncompressed gases without delay or cooldown.
+        } else if (isLiquidLike(light)) {
             const auto& heavy = densityDifference > 0 ? particle : *other;
             // Either side may initiate entry, but each new water neighbor
             // must respect the same grain's settling interval.
@@ -98,23 +132,28 @@ bool Simulation::tryDensitySort(ParticleHandle handle, Particle& particle, float
             }
         } else if (particle.material == Material::Clay || other->material == Material::Clay ||
                    powderCooling(particle) || powderCooling(*other)) {
+            if (powderCooling(particle) || powderCooling(*other)) skippedCooling = true;
             // Cohesive clay rests on other powders regardless of grid angle.
             // It can still fall into empty cells and displace liquids.
             continue;
         }
-        if (!isLiquid(light.material) && !isGas(light.material) && densityDifference > 0) touchesLighterPowder = true;
-        const float otherRadius = materialPotential(nx,ny,planetoid_,isGas(light.material) ? particle.material : other->material);
-        const float radialDifference = ownRadius - otherRadius;
+        if (!isLiquidLike(light) && !isFreeGas(light)) {
+            const float resist = std::max(ownProperties.stratificationResistance, otherProperties.stratificationResistance);
+            if (densityDifference > 0 && densityDifference * 2.5f * std::max(1.0f, gravity.strength) > resist)
+                touchesLighterPowder = true;
+            if (std::abs(densityDifference) * 1.5f * gravity.strength <= resist) continue;
+        }
+        const float radialDifference = ownRadius - materialPotential(nx, ny, planetoid_, isFreeGas(light) ? particle.material : other->material);
         const float drive = densityDifference * radialDifference;
-        const bool liquids = isLiquid(particle.material) && isLiquid(other->material);
+        const bool liquids = isLiquidLike(particle) && isLiquidLike(*other);
         if (liquids && densityDifference > 0) touchesLighterLiquid = true;
-        if (isGas(light.material)) {
+        if (isFreeGas(light)) {
             if (drive <= 0.0f) continue;
-        } else if (!isLiquid(light.material)) {
+        } else if (!isLiquidLike(light)) {
             if (!powderExchangeAllowed(ownProperties, otherProperties, radialDifference,
                                        nx - particle.x(), ny - particle.y(), settings_.powderFriction)) continue;
-        } else if (drive <= (liquids ? 0.0f : std::max(ownProperties.stratificationResistance,
-                                                       otherProperties.stratificationResistance))) {
+        } else if (drive <= (liquids ? 0.0f : std::min(0.35f, std::max(ownProperties.stratificationResistance,
+                                                                       otherProperties.stratificationResistance)))) {
             continue;
         }
 
@@ -137,15 +176,15 @@ bool Simulation::tryDensitySort(ParticleHandle handle, Particle& particle, float
         const int dx = light.x() - heavy.x(), dy = light.y() - heavy.y();
         if (heavy.material==Material::Sand && light.material==Material::Water)
             heavy.nextWaterSink=tickCount_+3;
-        if (isGas(light.material)) return swapParticles(handle, bestOtherHandle);
-        if (!isLiquid(light.material)) {
+        if (isFreeGas(light)) return swapParticles(handle, bestOtherHandle);
+        if (!isLiquidLike(light)) {
             light.lastPowderSwap = heavy.lastPowderSwap = tickCount_;
             light.displacedPowder = true;
             heavy.displacedPowder = false;
         }
         // Let a supported bed absorb an impact sideways. Underwater the
         // chain may return a liquid particle to the sinking grain's path.
-        if ((isLiquid(light.material) || light.blockedTicks) &&
+        if ((isLiquidLike(light) || light.blockedTicks) &&
             tryTangentialSearch(lightHandle, light, SearchMode::Displace)) {
             const auto displaced = planetoid_.grid.at(heavy.x() + dx, heavy.y() + dy);
             if (displaced) return swapParticles(heavyHandle, displaced);
@@ -157,14 +196,18 @@ bool Simulation::tryDensitySort(ParticleHandle handle, Particle& particle, float
 
     // Under a powder cover, a stepped interface can be stable in all
     // eight directions. Probe every other tick once the swap cooldown expires.
-    if (!isLiquid(particle.material) && touchesLighterPowder && particle.blockedTicks &&
+    if (!isLiquidLike(particle) && touchesLighterPowder && particle.blockedTicks &&
         tickCount_ % 2 == 0 && allPowderNeighbors)
         return tryTangentialSearch(handle, particle, SearchMode::Sort);
 
     // A sloping interface can be locally stable even when oil farther along
     // it is deeper than this water. Only the denser side initiates a search.
-    return particle.blockedTicks >= settings_.liquidDelay && touchesLighterLiquid &&
-           tryTangentialSearch(handle, particle, SearchMode::Sort);
+    if (particle.blockedTicks >= settings_.liquidDelay && touchesLighterLiquid &&
+        tryTangentialSearch(handle, particle, SearchMode::Sort)) return true;
+
+    canSleepBuried = !hasOpenNeighbor && !touchesLighterLiquid && !skippedCooling &&
+                     (!touchesLighterPowder || (tickCount_ % 2 == 0));
+    return false;
 }
 
 bool Simulation::swapParticles(ParticleHandle first, ParticleHandle second) {

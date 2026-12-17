@@ -19,10 +19,12 @@ bool Simulation::tryTangentialSearch(ParticleHandle handle, Particle& particle, 
 #endif
     const bool sorting = mode == SearchMode::Sort;
     const bool displacing = mode == SearchMode::Displace;
-    const bool powder = !isLiquid(particle.material);
+    const bool powder = !isLiquidLike(particle);
     // Powder pressure has its own short reach, independent of liquid tuning.
     constexpr int powderReach = 12;
-    const int maxDistance = powder ? (sorting ? settings_.powderSearchDistance : powderReach) : settings_.liquidSearchDistance;
+    int maxDistance = powder ? (sorting ? settings_.powderSearchDistance : powderReach)
+        : (particle.compressed ? std::min(10, settings_.liquidSearchDistance) : settings_.liquidSearchDistance);
+    if (!powder && scheduled_.size() > 30000) maxDistance = std::min(maxDistance, 12);
     if (maxDistance <= 0) return false;
 
     // A buried liquid can transmit displacement to an exposed neighbor.
@@ -36,16 +38,28 @@ bool Simulation::tryTangentialSearch(ParticleHandle handle, Particle& particle, 
         if (fastLayer) return fastLayer->at(px - fastOx, py - fastOy);
         return grid.at(px, py);
     };
+    const float ownDensity = properties(particle.material).density;
     const auto canDisplaceInto = [&](int px, int py) {
         if (!grid.inBounds(px, py)) return false;
         if (fastLayer && !powder) {
             const Material m = fastLayer->materialAt(px - fastOx, py - fastOy);
-            return m == Material{} || isGas(m);
+            if (m == Material{}) return true;
+            if (isGas(m)) {
+                const auto* p = particles_.get(fastLayer->at(px - fastOx, py - fastOy));
+                return p && !p->compressed;
+            }
+            if (!isLiquid(m) && !isSolid(m) && m != Material::Clay &&
+                properties(m).density < ownDensity) return true;
+            return false;
         }
         const auto h = gridAt(px, py);
         if (!h) return true;
         const auto* p = particles_.get(h);
-        return p && (isGas(p->material) || (powder && isLiquid(p->material)));
+        if (!p) return false;
+        if (isFreeGas(*p)) return true;
+        if (powder) return isLiquidLike(*p);
+        return !isLiquidLike(*p) && !isSolid(p->material) && p->material != Material::Clay &&
+               properties(p->material).density < ownDensity;
     };
     if (mode == SearchMode::Surface && std::none_of(NeighborOffsets.begin(), NeighborOffsets.end(), [&](auto offset) {
         return canDisplaceInto(x + offset[0], y + offset[1]);
@@ -116,12 +130,18 @@ bool Simulation::tryTangentialSearch(ParticleHandle handle, Particle& particle, 
     const MaterialProperties ownProps = properties(particle.material);
     const auto lighterLiquidAt = [&](int px, int py) {
         const Material m = fastLayer->materialAt(px - fastOx, py - fastOy);
-        return m != Material{} && isLiquid(m) && properties(m).density < ownProps.density;
+        if (m == Material{} || (!isLiquid(m) && !isGas(m))) return false;
+        if (properties(m).density >= ownProps.density) return false;
+        if (isGas(m)) {
+            const auto* p = particles_.get(fastLayer->at(px - fastOx, py - fastOy));
+            return p && p->compressed;
+        }
+        return true;
     };
     const auto lighterNeighbor = [&](ParticleHandle h) {
         const auto* other = particles_.get(h);
         if (!other || other->material == Material::Clay || isSolid(other->material) ||
-            isLiquid(other->material) != isLiquid(particle.material)) return false;
+            isLiquidLike(*other) != isLiquidLike(particle)) return false;
         const auto target = properties(other->material);
         if (target.density >= ownProps.density) return false;
         if (!powder) return true;

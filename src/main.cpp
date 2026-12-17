@@ -162,7 +162,7 @@ void drawGasAuras(const sim::Simulation& world,PixelWindow window,float zoom,boo
     const auto& slots=world.particles().slots();
     const auto& grids=world.field().grids;
     for(const auto& p:slots) {
-        if(!p.alive || !sim::isGas(p.material)) continue;
+        if(!p.alive || !sim::isFreeGas(p)) continue;
         float x=p.x()+.5f,y=p.y()+.5f;
         if(x<left-margin || x>right+margin || y<top-margin || y>bottom+margin) continue;
         if(interpolate && p.owner>=0) {
@@ -185,20 +185,47 @@ void drawGasAuras(const sim::Simulation& world,PixelWindow window,float zoom,boo
         }
     }
     if(regions.empty()) return;
-    const std::size_t stride=std::max<std::size_t>(1,(regions.size()+1799)/1800);
-    const float maxCellGas=float(spacing*spacing);
-    std::size_t idx=0;
-    for(const auto& [key,region]:regions) {
+    // Never drop regions with a stride (which punches patchy dark holes at
+    // intermediate zoom). Instead, coarsen the region grid if needed so every
+    // gas region is drawn with smooth overlapping coverage.
+    int drawSpacing = spacing;
+    static std::unordered_map<std::uint64_t,GasRegion> coarse;
+    const auto* activeRegions = &regions;
+    while (activeRegions->size() > 2200) {
+        drawSpacing *= 2;
+        coarse.clear();
+        for (const auto& [k, reg] : *activeRegions) {
+            const float inv = 1.f / float(reg.count);
+            const int gx = int(reg.x * inv) / drawSpacing;
+            const int gy = int(reg.y * inv) / drawSpacing;
+            const auto ck = (std::uint64_t(unsigned(gx)) << 32) | unsigned(gy);
+            auto [it, ins] = coarse.try_emplace(ck, reg);
+            if (!ins) {
+                auto& dst = it->second;
+                dst.x += reg.x; dst.y += reg.y;
+                dst.r += reg.r; dst.g += reg.g; dst.b += reg.b;
+                dst.count += reg.count;
+                dst.fire |= reg.fire;
+            }
+        }
+        if (activeRegions == &regions) {
+            regions.swap(coarse);
+        } else {
+            regions.swap(coarse);
+            activeRegions = &regions;
+        }
+    }
+    const float maxCellGas=float(drawSpacing*drawSpacing);
+    for(const auto& [key,region]:*activeRegions) {
         (void)key;
-        if(idx++ % stride != 0) continue;
         const float inv=1.f/float(region.count);
         const float cx=region.x*inv, cy=region.y*inv;
         const Color avg{static_cast<unsigned char>(region.r*inv),
                         static_cast<unsigned char>(region.g*inv),
                         static_cast<unsigned char>(region.b*inv),255};
         const float density=std::clamp(float(region.count)/std::max(1.f,maxCellGas*0.45f),0.f,1.f);
-        const float radius=std::max(region.fire ? 6.4f : 7.2f, float(spacing)*1.5f);
-        const float opacity=region.fire ? (0.34f + 0.24f*density) : (0.15f + 0.26f*std::sqrt(density));
+        const float radius=std::max(region.fire ? 6.8f : 8.0f, float(drawSpacing)*1.65f);
+        const float opacity=region.fire ? (0.34f + 0.24f*density) : (0.16f + 0.26f*std::sqrt(density));
         DrawTexturePro(aura,{0,0,float(aura.width),float(aura.height)},
                        {cx-radius,cy-radius,2*radius,2*radius},{0,0},0,Fade(avg,opacity));
     }
@@ -246,6 +273,8 @@ constexpr DebugSetting Controls[] = {
     {"Paint wavelength", "nm", 100000000, nullptr, nullptr, 1, true},
     {"Heat interval", "tick", 60,
      &sim::SimulationSettings::heatInterval, &sim::Simulation::setHeatInterval, 1},
+    {"Heat min diff", "mC", 1000,
+     &sim::SimulationSettings::heatDeadbandMilli, &sim::Simulation::setHeatDeadbandMilli, 10},
     {"Impact heating", "scale", 50000,
      &sim::SimulationSettings::impactHeating, &sim::Simulation::setImpactHeating},
     {"Pressure coupling", "%", 500,
@@ -478,7 +507,7 @@ void sidebar(const sim::Simulation& world, int radius, int h, bool paused, int b
 struct ScenarioMenu {
     bool open = false;
     int scroll=0;
-    static constexpr const char* names[] = {"PLANETOIDS", "ACCRETION", "ORBIT", "FLYBY", "SAND + WATER", "FOUR MATERIALS"};
+    static constexpr const char* names[] = {"PLANETOIDS", "GAS GIANT", "ACCRETION", "ORBIT", "FLYBY", "SAND + WATER", "FOUR MATERIALS"};
     Rectangle button(int h) const { return {14,float(h-128),Sidebar-28,30}; }
     void load(int index, sim::Simulation& world, Camera2D& camera, int w, int h) {
         switch(index) {
@@ -488,19 +517,25 @@ struct ScenarioMenu {
                 world.seedPlanetoids(seed);
                 break;
             }
-            case 1: world.seedAccretion(); break;
-            case 2: world.seedOrbit(); break;
-            case 3: world.seedFlyby(); break;
-            case 4: world.seedDemo(false); break;
-            case 5: world.seedDemo(true); break;
+            case 1: {
+                std::random_device rd;
+                const auto seed=(std::uint32_t(rd())<<16U)^std::uint32_t(rd())^std::uint32_t(GetTime()*1000000);
+                world.seedGasGiant(seed);
+                break;
+            }
+            case 2: world.seedAccretion(); break;
+            case 3: world.seedOrbit(); break;
+            case 4: world.seedFlyby(); break;
+            case 5: world.seedDemo(false); break;
+            case 6: world.seedDemo(true); break;
         }
         camera.target={world.planetoid().grid.width()*.5f,world.planetoid().grid.height()*.5f};
         const float vw=float(w-Sidebar), vh=float(h-Strip);
-        float fitW=index==0?5960.f:index==3?900.f:520.f;
-        float fitH=index==0?3820.f:index==3?560.f:520.f;
-        if(index==0) for(const auto& g:world.field().grids) {
-            fitW=std::max(fitW,2*(std::abs(g.center.x-camera.target.x)+180));
-            fitH=std::max(fitH,2*(std::abs(g.center.y-camera.target.y)+180));
+        float fitW=index==0?5960.f:index==1?1600.f:index==4?900.f:520.f;
+        float fitH=index==0?3820.f:index==1?1200.f:index==4?560.f:520.f;
+        if(index==0 || index==1) for(const auto& g:world.field().grids) {
+            fitW=std::max(fitW,2*(std::abs(g.center.x-camera.target.x)+240));
+            fitH=std::max(fitH,2*(std::abs(g.center.y-camera.target.y)+240));
         }
         camera.zoom=std::min(vw/fitW,vh/fitH);
 
@@ -512,7 +547,7 @@ struct ScenarioMenu {
         if(open && click && Palette::categoryHit(mouse)) { open=false; return false; }
         if(!open || mouse.y<h-Strip || mouse.x<Sidebar) return false;
         const auto wheel=GetMouseWheelMoveV();
-        scroll=std::clamp(scroll-int((wheel.x+wheel.y)*52),0,std::max(0,Sidebar+912-w));
+        scroll=std::clamp(scroll-int((wheel.x+wheel.y)*52),0,std::max(0,Sidebar+1068-w));
         if(!click) return false;
         const float tileY=float(h-Strip+(Strip-24)/2);
         for(int i=0;i<int(std::size(names));++i) {
@@ -587,8 +622,9 @@ void drawStarfield(Texture2D clouds,const Camera2D& camera,int width,int height)
 } // namespace
 
 int main() {
+    SetTraceLogLevel(LOG_WARNING);
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
-    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.19.2");
+    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.19.11");
     SetExitKey(KEY_NULL);
     SetWindowMinSize(670, 604);
     SetTargetFPS(60);
@@ -1052,18 +1088,31 @@ int main() {
             BeginScissorMode(Sidebar,0,screenWidth-Sidebar,screenHeight-Strip);
             for(const auto& g:simulation.field().grids) {
                 if(!g.natural()) continue;
-                // Sample the non-gas silhouette along the label's midline so
-                // wiggling atmospheres don't jitter the label; fall back to
-                // gas only for pure-gas bodies.
+                // For rocky/ocean worlds (<=75% gas), sample the non-gas
+                // silhouette so wiggling atmospheres don't jitter the label.
+                // For gas-dominated worlds (>75% gas), place the label outside
+                // the bulk of the atmosphere (ignoring isolated outer wisps).
                 int edge=std::min(sim::GravityGrid::Mid-1,g.rail.range);
-                while(edge>0) {
-                    const auto* p=simulation.particles().get(g.at(edge,0));
-                    if(p && !sim::isGas(p->material)) break;
-                    --edge;
+                if (!g.gasDominated) {
+                    while(edge>0) {
+                        const auto* p=simulation.particles().get(g.at(edge,0));
+                        if(p && !sim::isGas(p->material)) break;
+                        --edge;
+                    }
                 }
-                if(edge==0) {
+                if (g.gasDominated || edge==0) {
                     edge=std::min(sim::GravityGrid::Mid-1,g.rail.range);
-                    while(edge>0 && !g.at(edge,0)) --edge;
+                    while(edge>0) {
+                        int hits=0;
+                        for (int dy=-2; dy<=2; ++dy)
+                            if (g.at(edge,dy)) ++hits;
+                        if (hits>=2) break;
+                        --edge;
+                    }
+                    if (edge==0) {
+                        edge=std::min(sim::GravityGrid::Mid-1,g.rail.range);
+                        while(edge>0 && !g.at(edge,0)) --edge;
+                    }
                 }
                 const auto off=interpolate?g.displayOffset():sim::Vec2{};
                 const auto pos=GetWorldToScreen2D({g.center.x+off.x+edge+1,g.center.y+off.y},camera);
@@ -1151,6 +1200,7 @@ int main() {
             const auto* light=simulation.photonAt(wx,wy);
             const char* name="Empty";
             if(hovered) name=materialName(hovered->material);
+            if(hovered && hovered->compressed) name=TextFormat("%s (compressed)",name);
             if(hovered && (hovered->material==sim::Material::Lava || hovered->material==sim::Material::GaseousRock) && hovered->phaseOrigin!=sim::Material{}) {
                 const char* prefixName = hovered->material==sim::Material::Lava ? "LAVA" : "GASEOUS ROCK";
                 for(const auto& e:Elements) if(e.material==hovered->phaseOrigin) { name=TextFormat("%s (%s)",prefixName,e.name); break; }

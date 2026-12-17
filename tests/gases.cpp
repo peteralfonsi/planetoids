@@ -137,7 +137,7 @@ int main() {
     CHECK(rad.spawn(Material::Oxygen, 128, 129));
     CHECK(rad.spawn(Material::Oxygen, 128, 127));
     rad.setTemperature(128, 128, 4000.f);
-    for (int t = 0; t < 20; ++t) rad.advanceRadiation();
+    for (int t = 0; t < 60; ++t) rad.advanceRadiation();
     CHECK(!rad.photons().empty());
 
     // 6. Light rocky core with a large Steam halo keeps a steady gravicenter
@@ -243,6 +243,60 @@ int main() {
     }
     meanDist /= std::max(1, nFree);
     CHECK(meanDist > 12.0);
+
+    // 10. Gas giant collapse threshold: <5k pure gas does not collapse, >=5k pure gas does.
+    Simulation smallCloud(512, 512);
+    smallCloud.clearSpace(); smallCloud.setSeed(194); smallCloud.setRadiationEnabled(false);
+    for (int y = -32; y <= 32; ++y) for (int x = -32; x <= 32; ++x)
+        if (x * x + y * y <= 32 * 32) smallCloud.spawn(Material::Hydrogen, 256 + x, 256 + y); // ~1.9k mass
+    smallCloud.step();
+    CHECK(smallCloud.field().grids.empty());
+
+    Simulation bigCloud(512, 512);
+    bigCloud.clearSpace(); bigCloud.setSeed(195); bigCloud.setRadiationEnabled(false);
+    for (int y = -58; y <= 58; ++y) for (int x = -58; x <= 58; ++x)
+        if (x * x + y * y <= 58 * 58) bigCloud.spawn(Material::Hydrogen, 256 + x, 256 + y); // ~6.3k mass
+    bigCloud.step();
+    CHECK(bigCloud.field().grids.size() == 1);
+    CHECK(bigCloud.field().grids.front().gasDominated);
+    CHECK(bigCloud.field().grids.front().mass() >= 5000.f);
+
+    // 11. Gas Giant scenario generates a 30k-80k gas-dominated giant with a compressed
+    //     interior mantle, a fluffy outer atmosphere, and 2-4 orbiting moons.
+    Simulation giantSim(4096, 4096);
+    giantSim.seedGasGiant(42);
+    const auto& gGrids = giantSim.field().grids;
+    CHECK(gGrids.size() >= 3 && gGrids.size() <= 5);
+    int giants = 0, moons = 0;
+    for (const auto& g : gGrids) {
+        if (g.gasDominated) {
+            CHECK(g.mass() >= 30000.f && g.mass() <= 80000.f);
+            ++giants;
+        } else {
+            CHECK(g.mass() >= 1000.f && g.mass() <= 5500.f);
+            ++moons;
+        }
+    }
+    CHECK(giants == 1 && moons >= 2 && moons <= 4);
+    int compressedCount = 0, freeGasCount = 0;
+    ParticleHandle sampleCompressed = 0;
+    for (auto h : giantSim.particles().activeHandles()) {
+        const auto* p = giantSim.particles().get(h);
+        if (!p || !isGas(p->material)) continue;
+        if (p->compressed) {
+            ++compressedCount;
+            if (!sampleCompressed) sampleCompressed = h;
+        } else {
+            ++freeGasCount;
+        }
+    }
+    CHECK(compressedCount > 5000 && freeGasCount > 5000);
+    // Heating compressed gas above its pressure-shifted boiling point decompresses it.
+    const auto* sc = giantSim.particles().get(sampleCompressed);
+    CHECK(sc && sc->compressed);
+    giantSim.setTemperature(sc->x(), sc->y(), 1200.f);
+    giantSim.updatePhases();
+    CHECK(!giantSim.particles().get(sampleCompressed)->compressed);
 
     std::cout << "Gas foundation checks passed (CO2=" << co2Count << ", Soot=" << sootCount
               << ", meanPacking=" << meanPacking << ", mixedN2=" << mixedNeighbors

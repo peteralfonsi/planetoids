@@ -56,6 +56,7 @@ bool Simulation::tryTranslation(int id, int dx, int dy) {
                     if (rx*rx + farY*farY <= radius*radius) continue;
                     const auto h = region.cells[64*row+col];
                     auto p = *particles_.get(h);
+                    if (isFreeGas(p)) continue;
                     const auto [mx,my] = inheritedStep(g,p,dx,dy);
                     const Cell dest{p.local.x+mx-dx,p.local.y+my-dy};
                     if (dest != p.local && (g.local->at(dest.x,dest.y) ||
@@ -66,7 +67,7 @@ bool Simulation::tryTranslation(int id, int dx, int dy) {
                     rim.push_back({h,dest,p.carryX,p.carryY});
                 }
             }
-            auto hits = world.free.rowBits(x+dx,y+row+dy);
+            std::uint64_t hits = world.free.occupiedCount() ? world.free.rowBits(x+dx,y+row+dy) : 0ULL;
             for (const auto& other : field().grids) {
                 if (&other == &g) continue;
                 const int ox = x - other.local->offset.x;

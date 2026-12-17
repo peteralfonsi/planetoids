@@ -58,11 +58,17 @@ struct ChunkImage {
                 : (p->material == sim::Material::Nova && p->aux0 == 1)
                 ? std::clamp(float(p->countdown) / 54.f, 0.f, 0.98f) : 1.f;
             auto color = temperature ? scale.color(p->temperature) : grain(p->material,p->visualSeed,frame,liquidFrame,p->material==sim::Material::Bremsstrahlite && p->countdown==0,fireLife);
+            if (!temperature && p->compressed) {
+                color.r = static_cast<unsigned char>(color.r * 0.85f);
+                color.g = static_cast<unsigned char>(color.g * 0.85f);
+                color.b = static_cast<unsigned char>(color.b * 0.92f);
+                color.a = 255;
+            }
             if(showIncandescent && !temperature && p->material!=sim::Material::Fire) color=blackbodyTint(color,p->temperature);
             const int at = (y-r.y+1)*Width + x-r.x+1;
             pixels[at+Side] = color;
             animated |= p->material == sim::Material::Adamantite || p->material == sim::Material::Quartz || p->material == sim::Material::Glass || p->material == sim::Material::Obsidian || p->material == sim::Material::Iridium || p->material == sim::Material::Osmium || p->material == sim::Material::Fire || p->material == sim::Material::Plasma || p->material == sim::Material::Nova || p->material == sim::Material::Gallium || p->material == sim::Material::Calorite;
-            if (!sim::isLiquid(p->material)) return;
+            if (!sim::isLiquidLike(*p)) return;
             liquid = true;
             liquidAnimated |= (p->visualSeed%5)==0;
             if (!blobs) return;

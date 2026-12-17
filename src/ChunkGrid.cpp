@@ -87,15 +87,23 @@ bool ChunkGrid::uniformNeighborhood(int x, int y, Material material) const {
 bool ChunkGrid::insert(int x, int y, ParticleHandle handle, Material material) {
     if (handle == 0 || !inBounds(x, y) || at(x, y) != 0) return false;
     Chunk* chunk = ensureChunk(x, y);
-    chunk->changed = true;
-    chunk->edgeActivity |= x%ChunkSize<wakeReach_ || y%ChunkSize<wakeReach_ ||
-                           x%ChunkSize>=ChunkSize-wakeReach_ || y%ChunkSize>=ChunkSize-wakeReach_;
+    if (!isGas(material)) {
+        chunk->changed = true;
+        chunk->edgeActivity |= x%ChunkSize<wakeReach_ || y%ChunkSize<wakeReach_ ||
+                               x%ChunkSize>=ChunkSize-wakeReach_ || y%ChunkSize>=ChunkSize-wakeReach_;
+    }
+    if (material == Material::Bremsstrahlite || material == Material::Calorite ||
+        material == Material::Lava || thermalProperties(material).dispenseTemperature > 150.0f) {
+        chunk->hotThermal = true;
+    }
+    markThermalDirty(x, y);
     ++revision_;
     chunk->version = revision_;
     chunk->rows[y % ChunkSize] |= 1ULL << (x % ChunkSize);
     chunk->materials[cellIndex(x,y)] = material;
     ++chunk->occupied;
     ++totalOccupied_;
+    if (isGas(material)) { ++chunk->gasCount; ++totalGas_; }
     chunk->emptyTicks = 0;
     chunk->cells[static_cast<std::size_t>(cellIndex(x, y))] = handle;
     return true;
@@ -108,15 +116,20 @@ bool ChunkGrid::erase(int x, int y, ParticleHandle expectedHandle) {
 
     ParticleHandle& cell = chunk->cells[static_cast<std::size_t>(cellIndex(x, y))];
     if (cell == 0 || (expectedHandle != 0 && cell != expectedHandle)) return false;
-    chunk->changed = true;
-    chunk->edgeActivity |= x%ChunkSize<wakeReach_ || y%ChunkSize<wakeReach_ ||
-                           x%ChunkSize>=ChunkSize-wakeReach_ || y%ChunkSize>=ChunkSize-wakeReach_;
+    const Material oldMat = chunk->materials[cellIndex(x,y)];
+    if (!isGas(oldMat)) {
+        chunk->changed = true;
+        chunk->edgeActivity |= x%ChunkSize<wakeReach_ || y%ChunkSize<wakeReach_ ||
+                               x%ChunkSize>=ChunkSize-wakeReach_ || y%ChunkSize>=ChunkSize-wakeReach_;
+    }
+    markThermalDirty(x, y);
     ++revision_;
     chunk->version = revision_;
     chunk->rows[y % ChunkSize] &= ~(1ULL << (x % ChunkSize));
     chunk->materials[cellIndex(x,y)] = {};
     --chunk->occupied;
     --totalOccupied_;
+    if (isGas(oldMat)) { --chunk->gasCount; --totalGas_; }
     cell = 0;
     return true;
 }
@@ -124,31 +137,68 @@ bool ChunkGrid::erase(int x, int y, ParticleHandle expectedHandle) {
 bool ChunkGrid::move(int fromX, int fromY, int toX, int toY, ParticleHandle handle) {
     if (!handle || (fromX == toX && fromY == toY)) return false;
     if (!inBounds(fromX, fromY) || !inBounds(toX, toY)) return false;
-    if (at(fromX, fromY) != handle || at(toX, toY) != 0) return false;
+
+    const int fcx = fromX >> 6, fcy = fromY >> 6;
+    const int tcx = toX >> 6, tcy = toY >> 6;
+    const int fi = fromX & 63, fj = fromY & 63;
+    const int ti = toX & 63, tj = toY & 63;
+    const std::size_t fIdx = static_cast<std::size_t>((fj << 6) | fi);
+    const std::size_t tIdx = static_cast<std::size_t>((tj << 6) | ti);
+
+    Chunk* sourceChunk = chunks_[static_cast<std::size_t>(fcy * chunksWide_ + fcx)].get();
+    if (!sourceChunk || sourceChunk->cells[fIdx] != handle) return false;
+
+    auto touchesEdge = [&](int lx, int ly, int reach) {
+        return lx < reach || ly < reach ||
+               lx >= ChunkSize - reach || ly >= ChunkSize - reach;
+    };
+
+    if (fcx == tcx && fcy == tcy) {
+        if (sourceChunk->cells[tIdx] != 0) return false;
+        const Material mat = sourceChunk->materials[fIdx];
+        sourceChunk->cells[tIdx] = handle;
+        sourceChunk->cells[fIdx] = 0;
+        sourceChunk->materials[tIdx] = mat;
+        sourceChunk->materials[fIdx] = {};
+        sourceChunk->rows[fj] &= ~(1ULL << fi);
+        sourceChunk->rows[tj] |= (1ULL << ti);
+        sourceChunk->thermalQuiet = false;
+        if (fi == 0 || fi == 63 || fj == 0 || fj == 63) markThermalDirty(fromX, fromY);
+        if (ti == 0 || ti == 63 || tj == 0 || tj == 63) markThermalDirty(toX, toY);
+        if (!isGas(mat)) {
+            const int reach = isLiquid(mat) ? wakeReach_ : std::min(wakeReach_, 12);
+            sourceChunk->changed = true;
+            sourceChunk->edgeActivity |= touchesEdge(fi, fj, reach) || touchesEdge(ti, tj, reach);
+        }
+        ++revision_;
+        sourceChunk->version = revision_;
+        return true;
+    }
 
     Chunk* destinationChunk = ensureChunk(toX, toY);
-    destinationChunk->cells[static_cast<std::size_t>(cellIndex(toX, toY))] = handle;
-
-    Chunk* sourceChunk = getChunk(fromX, fromY);
-    if (sourceChunk != destinationChunk) {
-        --sourceChunk->occupied;
-        ++destinationChunk->occupied;
-        destinationChunk->emptyTicks = 0;
+    if (!destinationChunk || destinationChunk->cells[tIdx] != 0) return false;
+    const Material mat = sourceChunk->materials[fIdx];
+    destinationChunk->cells[tIdx] = handle;
+    sourceChunk->cells[fIdx] = 0;
+    --sourceChunk->occupied;
+    ++destinationChunk->occupied;
+    const bool gasMove = isGas(mat);
+    if (gasMove) { --sourceChunk->gasCount; ++destinationChunk->gasCount; }
+    destinationChunk->emptyTicks = 0;
+    destinationChunk->materials[tIdx] = mat;
+    sourceChunk->materials[fIdx] = {};
+    if (!gasMove) {
+        const int reach = isLiquid(mat) ? wakeReach_ : std::min(wakeReach_, 12);
+        sourceChunk->changed = destinationChunk->changed = true;
+        sourceChunk->edgeActivity |= touchesEdge(fi, fj, reach);
+        destinationChunk->edgeActivity |= touchesEdge(ti, tj, reach);
     }
-    destinationChunk->materials[cellIndex(toX,toY)] = sourceChunk->materials[cellIndex(fromX,fromY)];
-    sourceChunk->materials[cellIndex(fromX,fromY)] = {};
-    sourceChunk->changed = destinationChunk->changed = true;
-    auto touchesEdge=[&](int x,int y) {
-        return x%ChunkSize<wakeReach_ || y%ChunkSize<wakeReach_ ||
-               x%ChunkSize>=ChunkSize-wakeReach_ || y%ChunkSize>=ChunkSize-wakeReach_;
-    };
-    sourceChunk->edgeActivity |= touchesEdge(fromX,fromY);
-    destinationChunk->edgeActivity |= touchesEdge(toX,toY);
+    markThermalDirty(fromX, fromY);
+    markThermalDirty(toX, toY);
     ++revision_;
     sourceChunk->version = destinationChunk->version = revision_;
-    sourceChunk->rows[fromY % ChunkSize] &= ~(1ULL << (fromX % ChunkSize));
-    destinationChunk->rows[toY % ChunkSize] |= 1ULL << (toX % ChunkSize);
-    sourceChunk->cells[static_cast<std::size_t>(cellIndex(fromX, fromY))] = 0;
+    sourceChunk->rows[fj] &= ~(1ULL << fi);
+    destinationChunk->rows[tj] |= (1ULL << ti);
     return true;
 }
 
@@ -165,6 +215,8 @@ bool ChunkGrid::swapCells(int ax, int ay, ParticleHandle a, int bx, int by, Part
     if (cellA != a || cellB != b) return false;
 
     chunkA->changed = chunkB->changed = true;
+    markThermalDirty(ax, ay);
+    markThermalDirty(bx, by);
     auto touchesEdge=[&](int x,int y) {
         return x%ChunkSize<wakeReach_ || y%ChunkSize<wakeReach_ ||
                x%ChunkSize>=ChunkSize-wakeReach_ || y%ChunkSize>=ChunkSize-wakeReach_;
@@ -173,7 +225,14 @@ bool ChunkGrid::swapCells(int ax, int ay, ParticleHandle a, int bx, int by, Part
     chunkB->edgeActivity |= touchesEdge(bx,by);
     ++revision_;
     chunkA->version = chunkB->version = revision_;
-    std::swap(chunkA->materials[cellIndex(ax,ay)],chunkB->materials[cellIndex(bx,by)]);
+    const Material matA = chunkA->materials[cellIndex(ax,ay)];
+    const Material matB = chunkB->materials[cellIndex(bx,by)];
+    if (chunkA != chunkB && isGas(matA) != isGas(matB)) {
+        chunkA->gasCount += isGas(matB) ? 1 : -1;
+        chunkB->gasCount += isGas(matA) ? 1 : -1;
+    }
+    chunkA->materials[cellIndex(ax,ay)] = matB;
+    chunkB->materials[cellIndex(bx,by)] = matA;
     std::swap(cellA, cellB);
     return true;
 }
@@ -181,16 +240,49 @@ bool ChunkGrid::swapCells(int ax, int ay, ParticleHandle a, int bx, int by, Part
 void ChunkGrid::replace(int x, int y, ParticleHandle h, Material material) {
     auto* c = getChunk(x,y);
     if (!c || !at(x,y) || !h) throw std::logic_error("Invalid occupied-cell replacement");
+    const Material oldMat = c->materials[cellIndex(x,y)];
+    const bool gasSwap = isGas(oldMat) && isGas(material);
+    if (isGas(oldMat) != isGas(material)) {
+        const int delta = isGas(material) ? 1 : -1;
+        c->gasCount += delta;
+        totalGas_ += delta;
+    }
     c->materials[cellIndex(x,y)] = material;
     c->cells[cellIndex(x,y)] = h;
     c->version = ++revision_;
-    c->changed = true;
-    c->edgeActivity |= x%ChunkSize<wakeReach_ || y%ChunkSize<wakeReach_ ||
-                       x%ChunkSize>=ChunkSize-wakeReach_ || y%ChunkSize>=ChunkSize-wakeReach_;
+    if (material == Material::Bremsstrahlite || material == Material::Calorite ||
+        material == Material::Lava || thermalProperties(material).dispenseTemperature > 150.0f) {
+        c->hotThermal = true;
+    }
+    if (!gasSwap) {
+        c->changed = true;
+        markThermalDirty(x, y);
+        c->edgeActivity |= x%ChunkSize<wakeReach_ || y%ChunkSize<wakeReach_ ||
+                           x%ChunkSize>=ChunkSize-wakeReach_ || y%ChunkSize>=ChunkSize-wakeReach_;
+    } else {
+        c->thermalQuiet = false;
+    }
 }
 
 void ChunkGrid::disturb(int x, int y) {
     if (auto* c = getChunk(x,y)) c->changed = true;
+}
+
+void ChunkGrid::markThermalDirty(int x, int y) {
+    if (auto* c = getChunk(x, y)) c->thermalQuiet = false;
+    const int lx = x & 63, ly = y & 63;
+    if (lx == 0) { if (auto* c = getChunk(x - 1, y)) c->thermalQuiet = false; }
+    else if (lx == ChunkSize - 1) { if (auto* c = getChunk(x + 1, y)) c->thermalQuiet = false; }
+    if (ly == 0) { if (auto* c = getChunk(x, y - 1)) c->thermalQuiet = false; }
+    else if (ly == ChunkSize - 1) { if (auto* c = getChunk(x, y + 1)) c->thermalQuiet = false; }
+}
+
+void ChunkGrid::setThermalQuiet(int x, int y, bool quiet) {
+    if (auto* c = getChunk(x, y)) c->thermalQuiet = quiet;
+}
+
+void ChunkGrid::setHotThermal(int x, int y, bool hot) {
+    if (auto* c = getChunk(x, y)) c->hotThermal = hot;
 }
 
 void ChunkGrid::noteActivity(int x, int y, ParticleHandle handle, int reach) {
@@ -252,7 +344,10 @@ bool ChunkGrid::updateSleep(int reach, bool wakeAll) {
         }
         const bool asleep = c->quiet >= SleepTicks;
         c->quiet = wake ? 0 : std::min(c->quiet + 1, SleepTicks);
-        rebuild |= asleep != (c->quiet >= SleepTicks);
+        const bool nowAsleep = c->quiet >= SleepTicks;
+        const bool hasGas = c->gasCount > 0;
+        rebuild |= (asleep != nowAsleep) || (nowAsleep && (c->hadGas != hasGas));
+        c->hadGas = hasGas;
     }
     // Retire only after neighbors have seen all changes. An empty chunk
     // can be near continuous motion, so age it independently of sleep.

@@ -15,6 +15,8 @@ void PressureGrid::clear() {
     for (std::size_t idx : active_) chunks_[idx].reset();
     active_.clear();
     blastCells_.clear();
+    anyWave_ = false;
+    calmRefreshTicks_ = 0;
 }
 
 PressureGrid::Chunk* PressureGrid::ensureChunk(int cx, int cy) {
@@ -43,7 +45,10 @@ void PressureGrid::addPressure(int wx, int wy, float delta) {
     const int lx = (wx >> 3) & 7, ly = (wy >> 3) & 7;
     auto& cell = chunk->cells[static_cast<std::size_t>((ly << 3) | lx)];
     cell.p = std::clamp(cell.p + delta, -MaxPressure, MaxPressure);
+    chunk->maxAbs = std::max(chunk->maxAbs, std::abs(cell.p));
     chunk->quietTicks = 0;
+    if (!anyWave_) calmRefreshTicks_ = 0;
+    anyWave_ = true;
 }
 
 void PressureGrid::addVelocity(int wx, int wy, float dvx, float dvy) {
@@ -54,39 +59,83 @@ void PressureGrid::addVelocity(int wx, int wy, float dvx, float dvy) {
     auto& cell = chunk->cells[static_cast<std::size_t>((ly << 3) | lx)];
     cell.vx = std::clamp(cell.vx + dvx, -MaxVelocity, MaxVelocity);
     cell.vy = std::clamp(cell.vy + dvy, -MaxVelocity, MaxVelocity);
+    chunk->maxAbs = std::max({chunk->maxAbs, std::abs(cell.vx), std::abs(cell.vy)});
     chunk->quietTicks = 0;
-}
-
-PressureSample PressureGrid::sample(int wx, int wy) const {
-    if (!inWorld(wx, wy)) return {};
-    const Chunk* chunk = getChunk(wx >> 6, wy >> 6);
-    if (!chunk) return {};
-    const int lx = (wx >> 3) & 7, ly = (wy >> 3) & 7;
-    const auto& cell = chunk->cells[static_cast<std::size_t>((ly << 3) | lx)];
-    return {cell.p, cell.vx, cell.vy};
+    if (!anyWave_) calmRefreshTicks_ = 0;
+    anyWave_ = true;
 }
 
 void PressureGrid::step(const ParticlePool& pool) {
     blastCells_.clear();
-    // 1. Reset occupancy counters on active chunks.
-    for (std::size_t idx : active_) {
-        auto& chunk = *chunks_[idx];
-        chunk.hasGas = false;
-        for (auto& c : chunk.cells) { c.gas = 0; c.wall = 0; c.matter = 0; }
+    // When no pressure or velocity wave exists anywhere in the world, skip the
+    // full particle scan and wave stencil on 11 of 12 ticks, refreshing gas
+    // presence periodically for the pressure-view atmosphere tint.
+    if (!anyWave_) {
+        if ((calmRefreshTicks_++ % 12) != 0) return;
+        for (std::size_t idx : active_) {
+            auto& chunk = *chunks_[idx];
+            chunk.hasGas = false;
+            chunk.hasBlast = false;
+            for (auto& c : chunk.cells) { c.gas = 0; }
+        }
+        const auto& slots = pool.slots();
+        for (const auto& p : slots) {
+            if (!p.alive || !isFreeGas(p)) continue;
+            const int wx = p.x(), wy = p.y();
+            if (!inWorld(wx, wy)) continue;
+            Chunk* chunk = ensureChunk(wx >> 6, wy >> 6);
+            if (!chunk) continue;
+            const int lx = (wx >> 3) & 7, ly = (wy >> 3) & 7;
+            ++chunk->cells[static_cast<std::size_t>((ly << 3) | lx)].gas;
+            chunk->hasGas = true;
+        }
+        std::size_t write = 0;
+        for (std::size_t i = 0; i < active_.size(); ++i) {
+            const std::size_t idx = active_[i];
+            auto& chunk = *chunks_[idx];
+            if (!chunk.hasGas) {
+                if ((chunk.quietTicks += 12) >= QuietReleaseTicks) {
+                    chunks_[idx].reset();
+                    continue;
+                }
+            } else {
+                chunk.quietTicks = 0;
+            }
+            active_[write++] = idx;
+        }
+        active_.resize(write);
+        return;
     }
-
-    // 2. Populate gas counts and allocate chunks wherever gas exists.
+    // 1-2. Refresh coarse 8x8 occupancy counters every 5th tick during active
+    //      waves (matching the 5-tick thermal cadence) so the wave stencil runs
+    //      at full 60 Hz without rescanning all 70k+ particles every single tick.
+    const bool refreshOcc = (calmRefreshTicks_++ % 5) == 0;
     const auto& slots = pool.slots();
-    for (const auto& p : slots) {
-        if (!p.alive || !isGas(p.material)) continue;
-        const int wx = p.x(), wy = p.y();
-        if (!inWorld(wx, wy)) continue;
-        const int cx = wx >> 6, cy = wy >> 6;
-        Chunk* chunk = ensureChunk(cx, cy);
-        if (!chunk) continue;
-        const int lx = (wx >> 3) & 7, ly = (wy >> 3) & 7;
-        ++chunk->cells[static_cast<std::size_t>((ly << 3) | lx)].gas;
-        chunk->hasGas = true;
+    if (refreshOcc) {
+        for (std::size_t idx : active_) {
+            auto& chunk = *chunks_[idx];
+            chunk.hasGas = false;
+            for (auto& c : chunk.cells) { c.gas = 0; c.wall = 0; c.matter = 0; }
+        }
+        for (const auto& p : slots) {
+            if (!p.alive) continue;
+            const int wx = p.x(), wy = p.y();
+            if (!inWorld(wx, wy)) continue;
+            if (isFreeGas(p)) {
+                Chunk* chunk = ensureChunk(wx >> 6, wy >> 6);
+                if (!chunk) continue;
+                const int lx = (wx >> 3) & 7, ly = (wy >> 3) & 7;
+                ++chunk->cells[static_cast<std::size_t>((ly << 3) | lx)].gas;
+                chunk->hasGas = true;
+            } else {
+                Chunk* chunk = getChunk(wx >> 6, wy >> 6);
+                if (!chunk) continue;
+                const int lx = (wx >> 3) & 7, ly = (wy >> 3) & 7;
+                auto& cell = chunk->cells[static_cast<std::size_t>((ly << 3) | lx)];
+                if (isSolid(p.material)) ++cell.wall;
+                else ++cell.matter;
+            }
+        }
     }
 
     if (active_.empty()) return;
@@ -94,53 +143,62 @@ void PressureGrid::step(const ParticlePool& pool) {
     // 3. Ensure a 1-chunk halo around any chunk with active pressure/velocity
     //    so waves can cross chunk boundaries and vent cleanly into vacuum.
     const std::size_t initialActive = active_.size();
-    for (std::size_t i = 0; i < initialActive; ++i) {
-        const std::size_t idx = active_[i];
-        const auto& chunk = *chunks_[idx];
-        bool needsHalo = chunk.hasGas;
-        if (!needsHalo) {
-            for (const auto& c : chunk.cells) {
-                if (std::abs(c.p) > 0.08f || std::abs(c.vx) > 0.08f || std::abs(c.vy) > 0.08f) {
-                    needsHalo = true;
-                    break;
-                }
-            }
+    if (refreshOcc || (calmRefreshTicks_ & 1) == 0) {
+        for (std::size_t i = 0; i < initialActive; ++i) {
+            const std::size_t idx = active_[i];
+            const auto& chunk = *chunks_[idx];
+            if (!chunk.hasGas && chunk.maxAbs <= 0.08f) continue;
+            const int cx = static_cast<int>(idx % static_cast<std::size_t>(chunksWide_));
+            const int cy = static_cast<int>(idx / static_cast<std::size_t>(chunksWide_));
+            ensureChunk(cx - 1, cy);
+            ensureChunk(cx + 1, cy);
+            ensureChunk(cx, cy - 1);
+            ensureChunk(cx, cy + 1);
         }
-        if (!needsHalo) continue;
-        const int cx = static_cast<int>(idx % static_cast<std::size_t>(chunksWide_));
-        const int cy = static_cast<int>(idx / static_cast<std::size_t>(chunksWide_));
-        ensureChunk(cx - 1, cy);
-        ensureChunk(cx + 1, cy);
-        ensureChunk(cx, cy - 1);
-        ensureChunk(cx, cy + 1);
     }
 
-    // 4. Populate indestructible wall and movable matter counts on allocated pressure chunks.
-    for (const auto& p : slots) {
-        if (!p.alive || isGas(p.material)) continue;
-        const int wx = p.x(), wy = p.y();
-        if (!inWorld(wx, wy)) continue;
-        Chunk* chunk = getChunk(wx >> 6, wy >> 6);
-        if (!chunk) continue;
-        const int lx = (wx >> 3) & 7, ly = (wy >> 3) & 7;
-        auto& cell = chunk->cells[static_cast<std::size_t>((ly << 3) | lx)];
-        if (isSolid(p.material)) ++cell.wall;
-        else ++cell.matter;
+    // 4. Only rescan non-gas particles if step 3 newly allocated halo chunks.
+    if (refreshOcc && active_.size() > initialActive) {
+        for (std::size_t idx : active_) {
+            for (auto& c : chunks_[idx]->cells) { c.wall = 0; c.matter = 0; }
+        }
+        for (const auto& p : slots) {
+            if (!p.alive || isFreeGas(p)) continue;
+            const int wx = p.x(), wy = p.y();
+            if (!inWorld(wx, wy)) continue;
+            Chunk* chunk = getChunk(wx >> 6, wy >> 6);
+            if (!chunk) continue;
+            const int lx = (wx >> 3) & 7, ly = (wy >> 3) & 7;
+            auto& cell = chunk->cells[static_cast<std::size_t>((ly << 3) | lx)];
+            if (isSolid(p.material)) ++cell.wall;
+            else ++cell.matter;
+        }
     }
 
     // 5. Wave & velocity stencil with solid-wall reflection and open-vacuum venting.
-    //    Indestructible solids (Adamantite/Grail) block and reflect waves; ordinary
-    //    powders/liquids attenuate waves without zeroing them so subsurface blasts
-    //    and +PRESS tools build real outward gradients.
+    //    Skip chunks where both this chunk and all 4 cardinal neighbor chunks are
+    //    calm (maxAbs < 0.02) and cache the 4 neighbor Chunk pointers once per chunk.
     constexpr int WallSolidThreshold = 40;
+    constexpr float CalmWaveThreshold = 0.02f;
     for (std::size_t idx : active_) {
         const int cx = static_cast<int>(idx % static_cast<std::size_t>(chunksWide_));
         const int cy = static_cast<int>(idx / static_cast<std::size_t>(chunksWide_));
         auto& chunk = *chunks_[idx];
+        const Chunk* cL = getChunk(cx - 1, cy);
+        const Chunk* cR = getChunk(cx + 1, cy);
+        const Chunk* cU = getChunk(cx, cy - 1);
+        const Chunk* cD = getChunk(cx, cy + 1);
+        if (chunk.maxAbs < CalmWaveThreshold &&
+            (!cL || cL->maxAbs < CalmWaveThreshold) &&
+            (!cR || cR->maxAbs < CalmWaveThreshold) &&
+            (!cU || cU->maxAbs < CalmWaveThreshold) &&
+            (!cD || cD->maxAbs < CalmWaveThreshold)) {
+            chunk.stepped = false;
+            continue;
+        }
+        chunk.stepped = true;
         for (int ly = 0; ly < ChunkCells; ++ly) {
-            const int gy = (cy << 3) + ly;
             for (int lx = 0; lx < ChunkCells; ++lx) {
-                const int gx = (cx << 3) + lx;
                 const std::size_t ci = static_cast<std::size_t>((ly << 3) | lx);
                 const auto& cell = chunk.cells[ci];
                 if (cell.wall >= WallSolidThreshold) {
@@ -150,23 +208,24 @@ void PressureGrid::step(const ParticlePool& pool) {
                     continue;
                 }
                 const float open = 1.0f - static_cast<float>(cell.wall) / static_cast<float>(WallSolidThreshold);
-                auto readNeighbor = [&](int nx, int ny, float& np, float& nvx, float& nvy) {
-                    const PressureCell* n = cellAtCoarse(nx, ny);
+                auto readCell = [&](const PressureCell* n, float& np, float& nvx, float& nvy) {
                     if (!n) {
-                        // Unallocated vacuum: open zero-pressure boundary.
                         np = 0.0f; nvx = 0.0f; nvy = 0.0f;
                     } else if (n->wall >= WallSolidThreshold) {
-                        // Indestructible solid wall: reflect pressure, zero normal velocity.
                         np = cell.p; nvx = 0.0f; nvy = 0.0f;
                     } else {
                         np = n->p; nvx = n->vx; nvy = n->vy;
                     }
                 };
+                const PressureCell* nL = (lx > 0) ? &chunk.cells[ci - 1] : (cL ? &cL->cells[(ly << 3) | 7] : nullptr);
+                const PressureCell* nR = (lx < 7) ? &chunk.cells[ci + 1] : (cR ? &cR->cells[(ly << 3) | 0] : nullptr);
+                const PressureCell* nU = (ly > 0) ? &chunk.cells[ci - 8] : (cU ? &cU->cells[(7 << 3) | lx] : nullptr);
+                const PressureCell* nD = (ly < 7) ? &chunk.cells[ci + 8] : (cD ? &cD->cells[(0 << 3) | lx] : nullptr);
                 float pL, vxL, vyL, pR, vxR, vyR, pU, vxU, vyU, pD, vxD, vyD;
-                readNeighbor(gx - 1, gy, pL, vxL, vyL);
-                readNeighbor(gx + 1, gy, pR, vxR, vyR);
-                readNeighbor(gx, gy - 1, pU, vxU, vyU);
-                readNeighbor(gx, gy + 1, pD, vxD, vyD);
+                readCell(nL, pL, vxL, vyL);
+                readCell(nR, pR, vxR, vyR);
+                readCell(nU, pU, vxU, vyU);
+                readCell(nD, pD, vxD, vyD);
 
                 const bool hasAir = cell.gas > 0;
                 const bool hasMatter = cell.matter > 0;
@@ -190,12 +249,28 @@ void PressureGrid::step(const ParticlePool& pool) {
     constexpr float BlastVelSq = 0.55f * 0.55f;
     constexpr float BlastPress = 16.0f;
     std::size_t write = 0;
+    float globalPeak = 0.0f;
     for (std::size_t i = 0; i < active_.size(); ++i) {
         const std::size_t idx = active_[i];
         const int cx = static_cast<int>(idx % static_cast<std::size_t>(chunksWide_));
         const int cy = static_cast<int>(idx / static_cast<std::size_t>(chunksWide_));
         auto& chunk = *chunks_[idx];
+        if (!chunk.stepped) {
+            chunk.maxAbs = 0.0f;
+            chunk.hasBlast = false;
+            if (!chunk.hasGas) {
+                if (++chunk.quietTicks >= QuietReleaseTicks) {
+                    chunks_[idx].reset();
+                    continue;
+                }
+            } else {
+                chunk.quietTicks = 0;
+            }
+            active_[write++] = idx;
+            continue;
+        }
         float peak = 0.0f;
+        bool chunkBlast = false;
         for (std::size_t ci = 0; ci < CellsPerChunk; ++ci) {
             auto& cell = chunk.cells[ci];
             cell.p = chunk.nextP[ci];
@@ -206,8 +281,12 @@ void PressureGrid::step(const ParticlePool& pool) {
                 const int lx = static_cast<int>(ci & 7U);
                 const int ly = static_cast<int>(ci >> 3U);
                 blastCells_.push_back({(cx << 3) + lx, (cy << 3) + ly, cell.p, cell.vx, cell.vy});
+                chunkBlast = true;
             }
         }
+        chunk.maxAbs = peak;
+        chunk.hasBlast = chunkBlast;
+        globalPeak = std::max(globalPeak, peak);
         if (!chunk.hasGas && peak < 0.005f) {
             if (++chunk.quietTicks >= QuietReleaseTicks) {
                 chunks_[idx].reset();
@@ -219,6 +298,7 @@ void PressureGrid::step(const ParticlePool& pool) {
         active_[write++] = idx;
     }
     active_.resize(write);
+    anyWave_ = globalPeak >= 1e-4f;
 }
 
 } // namespace sim

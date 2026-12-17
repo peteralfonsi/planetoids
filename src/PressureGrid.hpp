@@ -51,11 +51,23 @@ public:
     void clear();
     void addPressure(int wx, int wy, float delta);
     void addVelocity(int wx, int wy, float dvx, float dvy);
-    PressureSample sample(int wx, int wy) const;
+    PressureSample sample(int wx, int wy) const {
+        if (active_.empty() || !inWorld(wx, wy)) return {};
+        const Chunk* chunk = getChunk(wx >> 6, wy >> 6);
+        if (!chunk) return {};
+        const int lx = (wx >> 3) & 7, ly = (wy >> 3) & 7;
+        const auto& cell = chunk->cells[static_cast<std::size_t>((ly << 3) | lx)];
+        return {cell.p, cell.vx, cell.vy};
+    }
     void step(const ParticlePool& pool);
 
     std::size_t allocatedChunkCount() const { return active_.size(); }
     const std::vector<BlastCell>& blastCells() const { return blastCells_; }
+    bool chunkHasBlast(int cx, int cy) const {
+        if (blastCells_.empty()) return false;
+        const Chunk* c = getChunk(cx, cy);
+        return c && c->hasBlast;
+    }
 
     template <class F>
     void eachActiveChunk(F visit) const {
@@ -73,7 +85,10 @@ private:
         std::array<float, CellsPerChunk> nextVx{};
         std::array<float, CellsPerChunk> nextVy{};
         int quietTicks = 0;
+        float maxAbs = 0.0f;
         bool hasGas = false;
+        bool hasBlast = false;
+        bool stepped = false;
     };
 
     int width_;
@@ -83,6 +98,8 @@ private:
     std::vector<std::unique_ptr<Chunk>> chunks_;
     std::vector<std::size_t> active_;
     std::vector<BlastCell> blastCells_;
+    bool anyWave_ = false;
+    int calmRefreshTicks_ = 0;
 
     bool inWorld(int wx, int wy) const {
         return static_cast<unsigned>(wx) < static_cast<unsigned>(width_) &&

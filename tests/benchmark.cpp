@@ -101,8 +101,287 @@ int main(int argc,char** argv) {
                   << " ms generation, " << liquids.field().grids.size() << " initial centers, seed " << seed << '\n';
         measure("Planetoids start",liquids,0);
         measure("Planetoids settled",liquids,600);
+        liquids.setProfiling(true);
+        std::array<double, std::size_t(sim::TimingCategory::Count)> sum{};
+        double sumTotal = 0.0;
+        constexpr int samples = 120;
+        for (int i = 0; i < samples; ++i) {
+            liquids.step();
+            const auto& t = liquids.timings();
+            sumTotal += t.total;
+            for (std::size_t k = 0; k < sum.size(); ++k) sum[k] += t.ms[k];
+        }
+        std::cout << "Settled mean timings (ms): total=" << sumTotal / samples
+                  << " radiation=" << sum[int(sim::TimingCategory::Radiation)] / samples
+                  << " pressure=" << sum[int(sim::TimingCategory::Pressure)] / samples
+                  << " conduction=" << sum[int(sim::TimingCategory::Conduction)] / samples
+                  << " phases=" << sum[int(sim::TimingCategory::PhaseChanges)] / samples
+                  << " sources=" << sum[int(sim::TimingCategory::Sources)] / samples
+                  << " powder=" << sum[int(sim::TimingCategory::Powder)] / samples
+                  << " liquid=" << sum[int(sim::TimingCategory::Liquid)] / samples << '\n';
         std::cout << liquids.field().grids.size() << " remaining centers, "
                   << liquids.scheduledCount() << " scheduled\n";
+        return 0;
+    }
+    if (argc>1 && std::string_view(argv[1])=="--gas-giant") {
+        const std::uint32_t seed=argc>2 ? std::strtoul(argv[2],nullptr,0) : 42;
+        const auto start=std::chrono::steady_clock::now();
+        liquids.seedGasGiant(seed);
+        std::cout << std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()
+                  << " ms generation, " << liquids.field().grids.size() << " initial centers, seed " << seed << '\n';
+        for (const auto& g : liquids.field().grids)
+            std::cout << "  " << g.name << ": mass=" << g.mass() << " gasDominated=" << g.gasDominated << '\n';
+        measure("Gas giant start",liquids,0);
+        measure("Gas giant +240",liquids,120);
+        liquids.setProfiling(true);
+        std::array<double, std::size_t(sim::TimingCategory::Count)> sum{};
+        double sumTotal = 0.0;
+        constexpr int samples = 60;
+        for (int i = 0; i < samples; ++i) {
+            liquids.step();
+            const auto& t = liquids.timings();
+            sumTotal += t.total;
+            for (std::size_t k = 0; k < sum.size(); ++k) sum[k] += t.ms[k];
+        }
+        std::cout << "Gas giant mean timings (ms): total=" << sumTotal / samples
+                  << " gas=" << sum[int(sim::TimingCategory::Gas)] / samples
+                  << " pressure=" << sum[int(sim::TimingCategory::Pressure)] / samples
+                  << " radiation=" << sum[int(sim::TimingCategory::Radiation)] / samples
+                  << " conduction=" << sum[int(sim::TimingCategory::Conduction)] / samples
+                  << " phases=" << sum[int(sim::TimingCategory::PhaseChanges)] / samples
+                  << " sources=" << sum[int(sim::TimingCategory::Sources)] / samples
+                  << " powder=" << sum[int(sim::TimingCategory::Powder)] / samples
+                  << " liquid=" << sum[int(sim::TimingCategory::Liquid)] / samples
+                  << " other=" << sum[int(sim::TimingCategory::Other)] / samples << '\n';
+        return 0;
+    }
+    if (argc>1 && std::string_view(argv[1])=="--powder-collisions") {
+        auto spawnRocky = [&](sim::Simulation& s, int cx, int cy, int rad, int variant) {
+            constexpr Material rocks[] = {Material::Basalt, Material::Granite, Material::Olivine, Material::Sandstone, Material::Soil};
+            for (int y = -rad; y <= rad; ++y) for (int x = -rad; x <= rad; ++x) {
+                const int r2 = x * x + y * y;
+                if (r2 > rad * rad) continue;
+                Material m = rocks[(variant + (std::abs(x + y) / 9)) % 5];
+                if (r2 < (rad * rad) / 9) m = Material::Iron;
+                else if (r2 > (rad * rad) * 4 / 5) m = (variant & 1) ? Material::Sand : Material::Soil;
+                s.spawn(m, cx + x, cy + y);
+            }
+        };
+        auto reportPowder = [&](const char* label, sim::Simulation& s) {
+            s.setProfiling(true);
+            double sumTotal = 0.0, sumPowder = 0.0, sumSources = 0.0, sumOther = 0.0;
+            constexpr int n = 120;
+            for (int i = 0; i < n; ++i) {
+                s.step();
+                const auto& t = s.timings();
+                sumTotal += t.total;
+                sumPowder += t.ms[int(sim::TimingCategory::Powder)];
+                sumSources += t.ms[int(sim::TimingCategory::Sources)];
+                sumOther += t.ms[int(sim::TimingCategory::Other)];
+            }
+            s.setProfiling(false);
+            std::cout << label << " timings (ms): total=" << sumTotal / n
+                      << " powder=" << sumPowder / n
+                      << " sources=" << sumSources / n
+                      << " other=" << sumOther / n
+                      << " scheduled=" << s.scheduledCount() << '\n';
+        };
+
+        // Scene 1: 2-planetoid head-on mixed-powder collision
+        liquids.clearSpace(); liquids.setSeed(101); liquids.setRadiationEnabled(false); liquids.setHeatConductivityScale(0);
+        spawnRocky(liquids, 5120 - 80, 5120, 62, 0);
+        spawnRocky(liquids, 5120 + 80, 5120, 55, 2);
+        liquids.step();
+        for (auto& g : liquids.planetoid().field.grids)
+            g.impulse = {g.center.x < 5120 ? 0.9f : -0.9f, 0.0f};
+        for (int i = 0; i < 20; ++i) liquids.step(); // reach active contact
+        measure("2-body collision", liquids, 0);
+        reportPowder("2-body collision", liquids);
+
+        // Scene 2: 3-planetoid triple mixed-powder collision
+        liquids.clearSpace(); liquids.setSeed(202); liquids.setRadiationEnabled(false); liquids.setHeatConductivityScale(0);
+        spawnRocky(liquids, 5120 - 76, 5120 - 38, 56, 1);
+        spawnRocky(liquids, 5120 + 76, 5120 - 38, 48, 3);
+        spawnRocky(liquids, 5120,      5120 + 72, 44, 4);
+        liquids.step();
+        for (auto& g : liquids.planetoid().field.grids) {
+            const float dx = 5120.f - float(g.center.x), dy = 5120.f - float(g.center.y);
+            const float d = std::max(1.f, std::hypot(dx, dy));
+            g.impulse = {dx / d * 0.9f, dy / d * 0.9f};
+        }
+        for (int i = 0; i < 22; ++i) liquids.step(); // reach 3-way crunch
+        measure("3-body collision", liquids, 0);
+        reportPowder("3-body collision", liquids);
+        return 0;
+    }
+    if (argc>1 && std::string_view(argv[1])=="--collision-bonanza") {
+        const std::uint32_t seed = argc>2 ? std::strtoul(argv[2], nullptr, 0) : 777;
+        liquids.clearSpace();
+        liquids.setSeed(seed);
+        std::mt19937 posRng(seed ^ 0x55AA1234U);
+        int placed = 0;
+        for (int attempt = 0; attempt < 200 && placed < 12; ++attempt) {
+            const int px = 5120 + int(posRng() % 640U) - 320;
+            const int py = 5120 + int(posRng() % 640U) - 320;
+            if (liquids.placePlanetoid(px, py)) ++placed;
+        }
+        std::cout << "Collision bonanza seed=" << seed << " placed=" << placed
+                  << " particles=" << liquids.particleCount()
+                  << " bodies=" << liquids.field().grids.size() << '\n';
+        liquids.setProfiling(true);
+        std::array<double, std::size_t(sim::TimingCategory::Count)> sum{};
+        double sumTotal = 0.0, maxTick = 0.0;
+        constexpr int ticks = 240;
+        for (int t = 0; t < ticks; ++t) {
+            liquids.step();
+            const auto& tm = liquids.timings();
+            sumTotal += tm.total;
+            maxTick = std::max(maxTick, tm.total);
+            for (std::size_t k = 0; k < sum.size(); ++k) sum[k] += tm.ms[k];
+        }
+        std::cout << "Bonanza 240-tick mean=" << sumTotal / ticks << " ms ("
+                  << (1000.0 / (sumTotal / ticks)) << " fps) max=" << maxTick << " ms"
+                  << " remaining_bodies=" << liquids.field().grids.size() << '\n'
+                  << "  powder=" << sum[int(sim::TimingCategory::Powder)] / ticks
+                  << " liquid=" << sum[int(sim::TimingCategory::Liquid)] / ticks
+                  << " gas=" << sum[int(sim::TimingCategory::Gas)] / ticks
+                  << " sources=" << sum[int(sim::TimingCategory::Sources)] / ticks
+                  << " radiation=" << sum[int(sim::TimingCategory::Radiation)] / ticks
+                  << " conduction=" << sum[int(sim::TimingCategory::Conduction)] / ticks
+                  << " phases=" << sum[int(sim::TimingCategory::PhaseChanges)] / ticks
+                  << " pressure=" << sum[int(sim::TimingCategory::Pressure)] / ticks
+                  << " other=" << sum[int(sim::TimingCategory::Other)] / ticks << '\n';
+        return 0;
+    }
+    if (argc>1 && std::string_view(argv[1])=="--planetoids-20") {
+        const int numSeeds = argc > 2 ? std::max(1, std::atoi(argv[2])) : 20;
+        const int warmupTicks = argc > 3 ? std::max(0, std::atoi(argv[3])) : 240;
+        const int measureTicks = 60;
+        double grandTotal = 0.0;
+        double grandMax = 0.0;
+        std::array<double, static_cast<std::size_t>(sim::TimingCategory::Count)> grandCat{};
+        std::size_t totalParticles = 0, totalGas = 0, totalPhotons = 0;
+        for (int s = 1; s <= numSeeds; ++s) {
+            liquids.seedPlanetoids(static_cast<std::uint32_t>(100 + s));
+            liquids.setProfiling(false);
+            for (int t = 0; t < warmupTicks; ++t) liquids.step();
+            liquids.setProfiling(true);
+            double seedTotal = 0.0, seedMax = 0.0;
+            for (int t = 0; t < measureTicks; ++t) {
+                liquids.step();
+                const auto& tm = liquids.timings();
+                seedTotal += tm.total;
+                seedMax = std::max(seedMax, tm.total);
+                for (std::size_t c = 0; c < grandCat.size(); ++c) grandCat[c] += tm.ms[c];
+            }
+            grandTotal += seedTotal;
+            grandMax = std::max(grandMax, seedMax);
+            totalParticles += liquids.particleCount();
+            totalGas += static_cast<std::size_t>(liquids.planetoid().grid.gasCount());
+            totalPhotons += liquids.photons().size();
+            std::cout << "  seed " << std::setw(2) << (100 + s)
+                      << ": particles=" << std::setw(6) << liquids.particleCount()
+                      << " gas=" << std::setw(5) << liquids.planetoid().grid.gasCount()
+                      << " sleep=" << liquids.planetoid().grid.sleepingCount()
+                      << "/" << liquids.planetoid().grid.allocatedChunkCount()
+                      << " photons=" << std::setw(5) << liquids.photons().size()
+                      << " mean=" << std::setw(6) << (seedTotal / measureTicks) << " ms"
+                      << " max=" << std::setw(6) << seedMax << " ms\n";
+        }
+        const double denom = double(numSeeds * measureTicks);
+        std::cout << "Planetoids-20 steady-state mean (" << numSeeds << " seeds x " << measureTicks
+                  << " ticks, warmup=" << warmupTicks << "): total=" << (grandTotal / denom)
+                  << " ms (" << (1000.0 / (grandTotal / denom)) << " fps) max=" << grandMax << " ms"
+                  << " avgParticles=" << (totalParticles / numSeeds)
+                  << " avgGas=" << (totalGas / numSeeds)
+                  << " avgPhotons=" << (totalPhotons / numSeeds) << "\n"
+                  << "  powder=" << grandCat[int(sim::TimingCategory::Powder)] / denom
+                  << " liquid=" << grandCat[int(sim::TimingCategory::Liquid)] / denom
+                  << " gas=" << grandCat[int(sim::TimingCategory::Gas)] / denom
+                  << " radiation=" << grandCat[int(sim::TimingCategory::Radiation)] / denom
+                  << " conduction=" << grandCat[int(sim::TimingCategory::Conduction)] / denom
+                  << " phases=" << grandCat[int(sim::TimingCategory::PhaseChanges)] / denom
+                  << " pressure=" << grandCat[int(sim::TimingCategory::Pressure)] / denom
+                  << " sources=" << grandCat[int(sim::TimingCategory::Sources)] / denom
+                  << " transport=" << grandCat[int(sim::TimingCategory::Transport)] / denom
+                  << " owners=" << grandCat[int(sim::TimingCategory::Ownership)] / denom
+                  << " sched=" << grandCat[int(sim::TimingCategory::Scheduling)] / denom
+                  << " debris=" << grandCat[int(sim::TimingCategory::Debris)] / denom
+                  << " other=" << grandCat[int(sim::TimingCategory::Other)] / denom << '\n';
+        return 0;
+    }
+    if (argc>1 && std::string_view(argv[1])=="--brems-meltdown") {
+        const int runTicks = argc>2 ? std::atoi(argv[2]) : 800;
+        liquids.clearSpace();
+        liquids.setSeed(199);
+        liquids.setRadiationEnabled(true);
+        // Three ~50k-mass powder bodies (~90 radius, ~25k pixels each = ~75k total);
+        // one contains Bremsstrahlite flakes that continuously heat the merged body
+        // into a boiling Lava + GaseousRock + 100k-photon meltdown.
+        auto spawnBody = [&](int cx, int cy, int rad, bool withBrems, std::uint32_t bodySeed) {
+            std::mt19937 g(bodySeed);
+            constexpr Material rocks[] = {Material::Basalt, Material::Granite, Material::Olivine, Material::Sandstone};
+            for (int y = -rad; y <= rad; ++y) for (int x = -rad; x <= rad; ++x) {
+                const int r2 = x * x + y * y;
+                if (r2 > rad * rad) continue;
+                Material m = rocks[(std::abs(x + y) / 14) % 4];
+                if (r2 < (rad * rad) / 10) m = Material::Iron;
+                else if (withBrems && (g() % 100U) < 1U) m = Material::Bremsstrahlite;
+                liquids.spawn(m, cx + x, cy + y);
+            }
+        };
+        spawnBody(5120 - 110, 5120 - 60, 88, true,  1001);
+        spawnBody(5120 + 110, 5120 - 60, 88, false, 1002);
+        spawnBody(5120,       5120 + 110, 88, false, 1003);
+        liquids.step();
+        for (auto& g : liquids.planetoid().field.grids) {
+            const float dx = 5120.f - float(g.center.x), dy = 5120.f - float(g.center.y);
+            const float d = std::max(1.f, std::hypot(dx, dy));
+            g.impulse = {dx / d * 1.1f, dy / d * 1.1f};
+        }
+        std::cout << "Brems meltdown start: particles=" << liquids.particleCount()
+                  << " bodies=" << liquids.field().grids.size() << " runTicks=" << runTicks << '\n';
+        for (int t = 0; t < runTicks; ++t) {
+            liquids.step();
+            if (t == runTicks / 2 || t == runTicks - 1) {
+                int liq = 0, gas = 0, pow = 0;
+                for (const auto& p : liquids.particles().slots()) {
+                    if (!p.alive) continue;
+                    if (sim::isFreeGas(p)) ++gas;
+                    else if (sim::isLiquidLike(p)) ++liq;
+                    else ++pow;
+                }
+                std::cout << "  tick " << (t + 1) << ": powder=" << pow << " liquid=" << liq
+                          << " gas=" << gas << " photons=" << liquids.photons().size()
+                          << " bodies=" << liquids.field().grids.size() << '\n';
+            }
+        }
+        liquids.setProfiling(true);
+        std::array<double, std::size_t(sim::TimingCategory::Count)> sum{};
+        double sumTotal = 0.0, maxTick = 0.0;
+        constexpr int samples = 120;
+        for (int i = 0; i < samples; ++i) {
+            liquids.step();
+            const auto& tm = liquids.timings();
+            sumTotal += tm.total;
+            maxTick = std::max(maxTick, tm.total);
+            for (std::size_t k = 0; k < sum.size(); ++k) sum[k] += tm.ms[k];
+        }
+        std::cout << "Meltdown mean (" << samples << " ticks): total=" << sumTotal / samples
+                  << " ms (" << (1000.0 / (sumTotal / samples)) << " fps) max=" << maxTick << " ms\n"
+                  << "  powder=" << sum[int(sim::TimingCategory::Powder)] / samples
+                  << " liquid=" << sum[int(sim::TimingCategory::Liquid)] / samples
+                  << " gas=" << sum[int(sim::TimingCategory::Gas)] / samples
+                  << " radiation=" << sum[int(sim::TimingCategory::Radiation)] / samples
+                  << " conduction=" << sum[int(sim::TimingCategory::Conduction)] / samples
+                  << " phases=" << sum[int(sim::TimingCategory::PhaseChanges)] / samples
+                  << " pressure=" << sum[int(sim::TimingCategory::Pressure)] / samples
+                  << " sources=" << sum[int(sim::TimingCategory::Sources)] / samples
+                  << " transport=" << sum[int(sim::TimingCategory::Transport)] / samples
+                  << " owners=" << sum[int(sim::TimingCategory::Ownership)] / samples
+                  << " sched=" << sum[int(sim::TimingCategory::Scheduling)] / samples
+                  << " debris=" << sum[int(sim::TimingCategory::Debris)] / samples
+                  << " other=" << sum[int(sim::TimingCategory::Other)] / samples << '\n';
         return 0;
     }
     if (argc>1 && std::string_view(argv[1])=="--accretion") {

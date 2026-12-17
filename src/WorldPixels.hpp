@@ -75,11 +75,17 @@ inline void rasterize(std::vector<Color>& pixels, const sim::Simulation& world, 
         const float fireLife = (p->material == sim::Material::Fire && p->aux0 > 0)
             ? float(p->countdown) / float(p->aux0) : 1.f;
         Color c = temperature ? scale.color(p->temperature) : grain(p->material, p->visualSeed, frame, liquidFrame, p->material==sim::Material::Bremsstrahlite && p->countdown==0, fireLife);
+        if (!temperature && p->compressed) {
+            c.r = static_cast<unsigned char>(c.r * 0.85f);
+            c.g = static_cast<unsigned char>(c.g * 0.85f);
+            c.b = static_cast<unsigned char>(c.b * 0.92f);
+            c.a = 255;
+        }
         if(incandescent && !temperature && p->material!=sim::Material::Fire) c=blackbodyTint(c,p->temperature);
         if (x >= 0 && x < w * stride && y >= 0 && y < h * stride) {
             auto& dst = pixels[(y / stride) * w + x / stride];
-            if (sim::isGas(p->material) && !temperature) {
-                // When zoomed out, let gas render primarily through drawGasAuras
+            if (sim::isFreeGas(*p) && !temperature) {
+                // When zoomed out, let free gas render primarily through drawGasAuras
                 // instead of stamping opaque pixels over whole stride blocks.
                 if (stride == 1 && dst.a == 0) dst = c;
             } else {
@@ -87,7 +93,7 @@ inline void rasterize(std::vector<Color>& pixels, const sim::Simulation& world, 
             }
         }
         // At overview scale a one-cell halo is smaller than a texel.
-        if (temperature || !blobs || stride > 1 || !sim::isLiquid(p->material)) continue;
+        if (temperature || !blobs || stride > 1 || !sim::isLiquidLike(*p)) continue;
         for (int dy = -1; dy <= 1; ++dy) {
             if (y + dy < 0 || y + dy >= h) continue;
             for (int dx = -1; dx <= 1; ++dx) {

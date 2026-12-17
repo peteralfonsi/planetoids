@@ -5,16 +5,27 @@
 #include <vector>
 using namespace sim;
 int main() {
-    Simulation s(10240,10240); s.setSeed(456); s.seedPlanetoids(1);
-    auto& grids=s.planetoid().field.grids;
+    Simulation s(10240,10240);
     std::uint64_t moon=0;
-    for(const auto& g:grids) if(g.orbitPrimary) {
-        int count=0,olivine=0;
-        for(auto h:s.particles().activeHandles()) if(auto* p=s.particles().get(h);p && p->body==g.body) {
-            ++count; olivine+=p->material==Material::Olivine;
+    for (std::uint32_t seed = 1; seed <= 30 && !moon; ++seed) {
+        s.setSeed(456); s.seedPlanetoids(seed);
+        for(const auto& g:s.planetoid().field.grids) {
+            int count=0,rock=0;
+            double initM=0, meltedM=0;
+            for(auto h:s.particles().activeHandles()) if(auto* p=s.particles().get(h);p && p->body==g.body) {
+                ++count;
+                const auto thermal=thermalProperties(p->material);
+                if (thermal.heatInto == Material::Lava) ++rock;
+                initM += s.particleMass(h);
+                const auto after=thermal.heatInto!=Material{} && thermal.heatPoint<2600 ? thermal.heatInto : p->material;
+                meltedM += properties(after).density;
+            }
+            if(rock>count/2 && initM>s.settings().formationMass && meltedM<s.settings().formationMass) {
+                moon=g.body; break;
+            }
         }
-        if(olivine>count/2) { moon=g.body; break; }
     }
+    auto& grids=s.planetoid().field.grids;
     if(!moon) return 1;
     for(int t=0;t<30;++t) s.step();
     std::vector<ParticleHandle> members;

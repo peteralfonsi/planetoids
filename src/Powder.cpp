@@ -32,30 +32,33 @@ bool Simulation::clayBraced(int x, int y, Vec2 g) const {
     return false;
 }
 
-bool Simulation::tryPowderFallback(ParticleHandle handle, Particle& particle) {
+bool Simulation::tryPowderFallback(ParticleHandle handle, Particle& particle, const FieldSample& g, const ChunkGrid*) {
 #ifdef SIM_PROFILE
     profile::Scope scope(profile::Powder);
 #endif
     const auto& grid = planetoid_.grid;
+    const auto& ownLayer = planetoid_.grid.layer(particle.owner);
+    const int ownOx = ownLayer.offset.x, ownOy = ownLayer.offset.y;
     const int px = particle.x(), py = particle.y();
     const ChunkGrid* fastLayer = grid.singleLayer(px, py, 4, particle.owner);
-    const int fastOx = fastLayer ? fastLayer->offset.x : 0;
-    const int fastOy = fastLayer ? fastLayer->offset.y : 0;
     const auto cellEmpty = [&](int x, int y) {
-        if (fastLayer) {
-            const Material m = fastLayer->materialAt(x - fastOx, y - fastOy);
-            return m == Material{} || isGas(m);
+        const Material om = ownLayer.materialAt(x - ownOx, y - ownOy);
+        if (om != Material{}) {
+            if (!isGas(om)) return false;
+            const auto* p = particles_.get(ownLayer.at(x - ownOx, y - ownOy));
+            return p && !p->compressed;
         }
+        if (fastLayer) return true;
         const auto h = grid.at(x, y);
         if (!h) return true;
         const auto* p = particles_.get(h);
-        return p && isGas(p->material);
+        return p && isFreeGas(*p);
     };
     const auto moveInto = [&](int dx, int dy) {
         const auto target = grid.at(px + dx, py + dy);
         if (!target) return tryMove(handle, particle, dx, dy);
         const auto* q = particles_.get(target);
-        if (q && isGas(q->material)) return swapParticles(handle, target);
+        if (q && isFreeGas(*q)) return swapParticles(handle, target);
         return false;
     };
     // Skip the slope estimate for buried grains.
@@ -63,14 +66,12 @@ bool Simulation::tryPowderFallback(ParticleHandle handle, Particle& particle) {
         return cellEmpty(px + offset[0], py + offset[1]);
     })) return false;
 
-    const auto g = materialGravity(px, py, planetoid_, particle.material);
     const float hereRadius = g.potential;
     const float angle = properties(particle.material).reposeDegrees;
     const auto solid = [&](int x, int y) {
-        if (fastLayer) {
-            const Material m = fastLayer->materialAt(x - fastOx, y - fastOy);
-            return m != Material{} && !isLiquid(m) && !isGas(m);
-        }
+        const Material om = ownLayer.materialAt(x - ownOx, y - ownOy);
+        if (om != Material{}) return !isLiquid(om) && !isGas(om);
+        if (fastLayer) return false;
         const auto* p = particles_.get(grid.at(x, y));
         return p && !isLiquid(p->material) && !isGas(p->material);
     };
@@ -137,7 +138,7 @@ bool Simulation::tryPowderFallback(ParticleHandle handle, Particle& particle) {
         const int ny = py + dy;
         if (!grid.inBounds(nx, ny) || !cellEmpty(nx, ny)) continue;
 
-        const float stepLength = std::sqrt(static_cast<float>(dx * dx + dy * dy));
+        const float stepLength = (dx && dy) ? 1.41421356f : 1.0f;
         const float radialGain = hereRadius - materialPotential(nx, ny, planetoid_, particle.material);
         const float normalizedGain = radialGain / stepLength;
         // A shallow slope includes nearly level grid steps. Allow those

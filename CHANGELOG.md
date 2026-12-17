@@ -2,6 +2,110 @@
 
 ## 0.19 Planetary diversity
 
+### 0.19.11
+
+- **Planetary generator & floating-powder tweaks** (`src/Planetoids.cpp`, `src/Flow.cpp`):
+  - Cut generated atmosphere volume by ~50% (thinner envelope `10–22 px` and tapered density `38% → 8%`).
+  - Applied a quadratic skew (`40k + 60k * u^2`) to the `40–100k` giant mass tier so the heaviest `70–100k` worlds are proportionally rarer.
+  - Updated `canDisplaceInto()` in `src/Flow.cpp` so liquids flow freely underneath less-dense floating powders (such as `Pumice` islands or `Ice` on `Water`, excluding `Clay`) instead of locking into rigid shapes.
+- **20-seed `Planetoids` steady-state optimization (−51.2% mean frame time: `22.38 ms → 10.92 ms`, `44.7 → 91.6 FPS`, `max 71.5 → 52.5 ms`)**:
+  - Added `--planetoids-20 [seeds] [warmup]` to `tests/benchmark.cpp`.
+  - **Powder & chunk sleep (`9.08 ms → 2.77 ms`, −69.5%)** (`src/ChunkGrid.*`, `src/WorldGrid.*`, `src/Density.cpp`, `src/SelfGravity.cpp`, `src/Simulation.*`):
+    - Decoupled gas moves/swaps (`ChunkGrid::move`, `ChunkGrid::replace`, `WorldGrid::disturb`) from non-gas chunk sleep so settled rock/liquid chunks sleep underneath moving atmospheres, scheduling only free gas from asleep gas chunks.
+    - Fixed `Clay` incorrectly setting `skippedCooling` in `Density.cpp`, skipped futile `tryTangentialSearch` / `materialPotential` calls on high-`stratificationResistance` rock boundaries, removed spurious global `invalidateSearches()` from `WorldGrid::reindex()` and isolated `WorldGrid::translated()`, and fixed spurious 60-tick `wakeField()` loops on tiny gas-mass fluctuations in `SelfGravity.cpp`.
+    - Partitioned deeply buried, tile-unchanged settled powders (`settledPowder`) inside awake chunks so they don't burn L3 cache misses every tick on large `>40k` worlds (instantly waking on blasts).
+  - **Owners, Sources, Radiation, Phases & Gas** (`src/Gravity.cpp`, `src/Radiation.cpp`, `src/Thermal.cpp`, `src/Gas.cpp`, `src/Simulation.cpp`):
+    - Added chunk-level interior skip for isolated planets (`nearby.size() == 1`) in `refreshOwners()` (`2.27 ms → 0.40 ms`, −82.5%).
+    - Added `WorldGrid::matterRevision_` and scaled source discovery cadence for `>60k` / `>100k` scenes (`2.02 ms → 0.56 ms`, −72.2%).
+    - Added `ChunkGrid::Chunk::hotThermal` tracking with energy-conserving 16-tick cold-chunk emission striding in `emitRadiation()` (`1.99 ms → 0.72 ms`, −63.8%).
+    - Added isolated-planet radial gravity / `gridAt` fast-paths in `Gas.cpp` and 2-tick `updatePhases()` cadence on `>50k`-particle worlds (`0.67 ms → 0.36 ms`, −47.0%).
+
+### 0.19.10
+
+- **Formalized planetary diversity distribution table** (`src/Planetoids.cpp`, `tests/planetoids_scenario.cpp`):
+  - **Top-level & mass tiers**: Structured with a top-level gas-giant branch (`0%` for now) and five non-gas-giant primary mass tiers (`1–4k`: 10%, `4–10k`: 25%, `10–25k`: 30%, `25–40k`: 15%, `40–100k`: 20%) with tier-scaled atmosphere probabilities (`20%` → `95%`) and moon probabilities (`0%` → `50%`, supporting 1–3 moons on larger worlds). Moons iterate through the same recipe table with a `40%` (`1–4k`) / `60%` (`4–10k`) mass distribution and a hard check ensuring moons never outweigh their primary.
+  - **Two-pass atmospheres**: 50% single primary gas / 50% 2–4 primary gases weighted from `Oxygen` (60), `CO2` (30), `Nitrogen` (30), `Hydrogen` (20), and `Helium` (10), followed by a 50% trace-gas pass over non-plasma, non-normally-solid gases (skipping duplicates).
+  - **Temperature regimes & equilibrium phase resolution**: 60% standard (`20°C`), 20% iceball (`-225°C` to `-5°C`, from barely frozen water down to solid nitrogen), 10% hot (`45°C–92°C`), and 10% molten (`1350°C–2050°C`), automatically settling particles into their equilibrium phase at spawn.
+  - **Terrain, liquids, rock materials & cores**: `Barren`, `TerrestrialDry`, `TerrestrialWet`, and `Ocean` (excluded on `1–4k` worlds); liquids split `80% Water` / `10% Oil` / `10% LiquidAmmonia` (automatically adjusting world temperature to `[-66°C, -42°C]` for ammonia oceans); 5% long-tail random materials for base rock and stripes, 30% random-crap flecks plus a 30% chance of 20%-density `Clay` flecks; cores split `70% None` / `15% Iron & Gold` / `5% Heavy Meteor (Lead/Iridium/Osmium)` / `5% Anar Shellworld` / `5% Random Heavy`.
+  - **Additional surface & orbital features**: 10% clay tufa towers (up to 10 px tall, non-ocean), 20% floating `Pumice` islands (ocean only), 5% `Cryolite` and 5% `Calorite` deposits (independent, can co-occur), 20% dramatic clay-supported mountains (non-ocean), and 5% sparse orbiting rock/ice dust rings in the outer gravity radius.
+  - Updated `placePlanetoid()` to generate directly from the 0.19.10 recipe table (including moons, temperatures, and orbiting dust rings) and expanded `tests/planetoids_scenario.cpp` to verify all diversity regimes.
+
+### 0.19.9
+
+- **Bremsstrahlite Meltdown stress test & 53.4% overall speedup (`30.28 ms → 14.12 ms`, `33.0 → 70.8 FPS`, max tick `61.0 ms → 22.0 ms`)**:
+  - Added `--brems-meltdown [ticks]` to `tests/benchmark.cpp`: collides three ~50k-mass powder bodies (72,939 particles, one seeded with 1% `Bremsstrahlite` flakes) and measures the merged boiling cauldron of powder, lava, rock vapor (~43k gas), and ~75k–93k live photons.
+  - **Gas (`10.82 ms → 3.55 ms`, −67%)** (`src/WorldGrid.*`, `src/ChunkGrid.*`, `src/Gas.cpp`, `src/Simulation.*`):
+    - Added dedicated `WorldGrid::moveGas()` and `WorldGrid::exchangeGas()` fast-paths (skipping cross-layer `disturb()` and `noteActivity()`), kept `gasCount > 0` chunks awake directly in `ChunkGrid::updateSleep()`, added a fast same-chunk path in `ChunkGrid::move()`, and inlined 1-body radial gravity in `Gas.cpp`.
+    - Added periodic 60-tick chunk re-bucketing and chunk-level pure-gas striding (with per-chunk `PressureGrid::chunkHasBlast()` guards and compensated step scaling) for massive gas clouds (`>12k` / `>28k` gas pixels), skipping shuffle, update, and ownership passes on strided calm chunks.
+  - **Radiation (`5.92 ms → 2.13 ms`, −64%)** (`src/Radiation.cpp`, `src/ChunkGrid.hpp`, `src/WorldGrid.hpp`):
+    - Added a 4096-entry precomputed Planck photon-number quantile LUT and 1024-entry unit-circle table in `emitRadiation()`, direct temperature updates (eliminating redundant `WorldGrid::at()`), and energy-conserving batched emission for huge photon populations (`>25k` / `>50k`).
+    - Added `WorldGrid::bucketEmpty()` and empty-chunk vacuum fast-paths, `ChunkGrid::Cursor` / single-chunk `rows[]` bitmask DDA raymarching, opaque material RNG short-circuit, and scaled multi-batch photon stepping for `>25k–70k` live photons.
+  - **Thermal, Pressure, Transport, Sources & High-Load Powder/Liquid** (`src/Thermal.cpp`, `src/PressureGrid.*`, `src/Translation.cpp`, `src/SelfGravity.cpp`, `src/Gravity.cpp`, `src/Flow.cpp`, `src/Simulation.cpp`):
+    - Removed redundant global `invalidateSearches()` in `updatePhases()` (local `disturb()` already invalidates affected tiles) and skipped redundant interior `markThermalDirty()` calls in `conductHeatScheduled()`.
+    - Optimized `PressureGrid::step()` with calm-world skip, 5-tick coarse occupancy refresh during waves, cached 4-neighbor chunk pointers, and per-chunk `stepped`/`maxAbs` tracking; inlined `PressureGrid::sample()`.
+    - Let free gas ride rigidly with moving frames in `tryTranslation()` (`transport`: `1.15 ms → 0.005 ms`), excluded free gas from `separate()` 8-neighbor BFS in `SelfGravity.cpp` (eliminating 40+ ms discovery spikes), added solo-body fast-paths in `GravityField::sample()` / `refreshOwners()`, and added high-load (`>30k` awake) throttling for deeply supported powder/liquid grains.
+
+### 0.19.8
+
+- **Fix `Occupied transfer destination` crash during multi-planet pileups** (`src/WorldGrid.cpp`):
+  - Updated `WorldGrid::reindex()` to index every actually occupied local chunk (plus a 1-chunk margin) in addition to `rail.range + 128`, and updated `WorldGrid::insert()` / `WorldGrid::move()` to register the particle's bucket on the fly so stretched/ejected material can never become invisible to `WorldGrid::at()`.
+  - Added out-of-local-bounds clamping (falling back to the free layer) and defensive nearest-empty-cell relocation inside `WorldGrid::transfer()` so chaotic multi-body merges never abort with `Occupied transfer destination`.
+- **12-planet collision bonanza test & multi-body perf** (`tests/collision_bonanza.cpp`, `tests/benchmark.cpp`, `src/Gravity.cpp`, `src/Powder.cpp`, `src/WorldGrid.hpp`):
+  - Added a 3-seed `collision-bonanza` unit test (dropping 12 planets via `placePlanetoid()` while actively stepping and merging) and `--collision-bonanza` benchmark.
+  - Added a 16k-entry 4×4 coarse multi-body gravity cache in `GravityField::sample()` / `GravityField::potential()`, `d2` early-out in `GravityField::owner()`, `ownLayer`-first lookups in `Powder.cpp`, and finer `8×8` change tiles in `WorldGrid` (+3–4 FPS on the heaviest 54k–76k-particle 12-planet pileups; 43–101 FPS on 7/10 seeds).
+- **Planet generator tweak** (`src/Planetoids.cpp`): Excluded `Quartz` from being selected as a planet's main base rock (still available for stripes and flecks).
+
+### 0.19.7
+
+- **Powder coexistence via `stratificationResistance`** (`src/Types.hpp`, `src/Density.cpp`):
+  - Raised `stratificationResistance` on consolidated rocks, minerals, ices, soil, and metals so differing-density powders embedded in rock (stripes, flecks, permafrost, veins) coexist stably without separating out, while loose `Sand`/`Iron`/`Slurry`/`Pumice` retain their classic settling behavior.
+  - Updated powder-vs-liquid buoyancy checks in `src/Density.cpp` to use only the liquid's `stratificationResistance` so powders still sink/float normally in Water, Oil, and Lava.
+- **Plug-and-play planet generation machinery** (`src/Planetoids.cpp`):
+  - Refactored `seedPlanetoids()` into modular `PlanetRecipe` + `buildPlanet()` components (`ReliefSpec`, `StripeSpec`, `CoreSpec`, `CrustSpec`, `OceanSpec`, `FleckRule`, and `postFeature` hooks) ready for future planet archetypes.
+  - **Randomized symmetry & stripe styles**: Replaced the fixed 3-way relief/stripe symmetry with randomized primary/secondary lobe counts (`1–6`), fold symmetries (`2–6`), and four stripe styles (`Symmetric`, `Asymmetric`, `Patchy` lenticular pockets, and `Layered` strata).
+  - **Specialized optional cores (`CoreSpec`)**: Supports `None` (rock reaches the center), `Metallic` (`Iron`/`Gold` plus rarer heavy-meteor `Lead`/`Iridium`/`Osmium` variants), `Single`, and `HollowAnar` (shellworlds with an optional nested cavity core).
+  - **Mineral/metal/exotic flecks**: Added 1–3 pixel flecks of varied materials (`Quartz`, `Olivine`, `Iron`, `Carbon`, `Sulfur`, `Obsidian`, `Glass`, `Clay`, `Sand`, `Pumice`, `Gold`, `Gallium`, `Ice`, `Lead`, and rare `Iridium`/`Osmium`/`Bremsstrahlite`) interspersed within rock layers.
+  - **Updated mix-pass distribution**: Made `0` mixing passes rarer (~7% vs 20%) and raised the maximum from `4` up to `9` passes.
+
+### 0.19.6
+
+- **Powder collision perf (−60% `tryPowderFallback`, −35% `tryDensitySort`, −24% total awake powder time)** (`src/Simulation.cpp`, `src/Density.cpp`, `src/Powder.cpp`, `src/ChunkGrid.hpp`, `src/WorldGrid.hpp`):
+  - Passed precomputed `FieldSample` into `tryDensitySort()` and `tryPowderFallback()` (eliminating duplicate gravity evaluations) and made `singleLayer()` lazy inside `tryDensitySort()`.
+  - Added `ChunkGrid::interiorSlice()` so `tryDensitySort()` reads all 8 local neighbors directly from the chunk's L1-cached material/cell arrays before ever falling back to `WorldGrid::at()`, and skips `tryPowderFallback()` / `tryMove()` when a grain has no open neighbor.
+  - Added tile-aware buried-powder throttling (`failedSort` cache + adaptive 1-in-4 / 1-in-2 tick refresh for fully buried, supported interior grains while keeping surface, falling, cooling, and air/liquid-adjacent grains at 100% every-tick responsiveness).
+  - Added `--powder-collisions` (2-body and 3-body mixed-rock collision stress tests) to `tests/benchmark.cpp`.
+- **Ignore free gas for liquid vacancy caches** (`src/WorldGrid.hpp`, `src/WorldGrid.cpp`): Free-gas moves/inserts/removals no longer invalidate liquid `vacancy` / `material` change tiles, preventing moving atmospheres from constantly invalidating liquid surface-flow caches on oceans and gas giant mantles.
+- **Fix patchy gas rendering at intermediate zoom** (`src/main.cpp`): Replaced the region-dropping `stride` cap in `drawGasAuras()` (which punched dark holes when visible regions exceeded 1,800) with adaptive region coarsening and wider overlapping aura radii so gas envelopes render smoothly at every zoom level.
+
+### 0.19.5
+
+- **Compressed supercritical gas mantles** (`src/ParticlePool.hpp`, `src/Gas.cpp`, `src/Simulation.cpp`, `src/Flow.cpp`, `src/Density.cpp`, `src/Powder.cpp`, `src/PressureGrid.cpp`, `src/Thermal.cpp`):
+  - Added a `compressed` state on gas particles (not directly dispensable; displayed as `"<Gas> (compressed)"` in the hoverover, e.g. `"Hydrogen (compressed)"`).
+  - Inside massive gas-dominated bodies (`mass >= 15,000`), deep gas below `~60%` of the atmosphere radius condenses into a dense liquid-behaving supercritical mantle that settles, sorts by density, sleeps when quiet, and detonates incoming `BOMB`/`NOVA` explosives on contact.
+  - Heating compressed gas past its depth-dependent boiling point (`650–1050 °C`) or blasting it outside the compression deck immediately decompresses it back into free gas.
+- **Gas giant visuals & generation** (`src/WorldPixels.hpp`, `src/ChunkRenderer.hpp`, `src/main.cpp`, `src/Planetoids.cpp`):
+  - Compressed gas renders as a dense, opaque, richer-toned fluid with smooth liquid edge-blending and no aura flicker, wrapped in a fluffy glowing outer gas atmosphere.
+  - Updated `seedGasGiant()` to generate a pre-stratified compressed mantle (~60% radius) surrounded by a diffuse outer atmosphere, improving Gas Giant simulation performance while preserving 30k–80k total mass.
+
+### 0.19.4
+
+- **Gas giants & gas collapse** (`src/Types.hpp`, `src/ParticlePool.cpp`, `src/SelfGravity.cpp`, `src/Gravity.hpp`):
+  - Game-scaled gas pixel mass (`defaultParticleMass`: `0.60–1.10` mass/pixel, e.g. Hydrogen `0.60`, Helium `0.70`, CO2 `1.00`) while keeping low buoyancy densities (`0.01–0.26`) for stratification and gentle gravity pull. This also gives gases proper thermal inertia so hot smoke no longer flash-freezes into dry ice after emitting a single photon.
+  - Updated self-gravity collapseability: bodies form when non-gas mass `>= formationMass` (`1,000` default) **or** combined gas + non-gas mass `>= max(5,000, 5 * formationMass)`.
+  - Replaced the pure-gas special case with `gasDominated` (`> 75%` gas by mass): gas giants use their full center of mass (so rim debris cannot yank the gravicenter) and place planet labels outside the bulk of their atmosphere (ignoring isolated outer wisps).
+- **New `GAS GIANT` scenario** (`src/Planetoids.cpp`, `src/main.cpp`): Added a selectable `GAS GIANT` scenario in the Scenarios menu featuring a randomized 30k–80k-mass Hydrogen/Helium/trace-gas giant with a small solid core and 2–4 orbiting 1k–5k-mass moons.
+- **Gas giant performance** (`src/Gas.cpp`, `src/ChunkGrid.hpp`, `src/Radiation.cpp`): Optimized `updateGas()` by eliding no-op identical-material gas swaps, linearizing buoyancy potential differences, alternating deep-interior cardinally-occupied gas updates, and skipping `cardinallyEnclosed()` on pure-gas chunks in `emitRadiation()` (`21.5 ms → 16.9 ms` on an 80k-pixel gas giant + 3 moons).
+- **Tuning & settings** (`src/Thermal.cpp`, `src/Gas.cpp`, `src/main.cpp`):
+  - Raised the scheduled conduction deadband default to `0.05 °C` (`50 mC`) and exposed it as **Heat min diff** in Settings.
+  - Reduced free-space gas Brownian motion from `5×` down to `3×` (matching the outer-gravity-radius level).
+  - Raised the default raylib trace log level to `LOG_WARNING`.
+
+### 0.19.3
+
+- **Steady-state Radiation perf** (`src/Radiation.cpp`, `src/ChunkGrid.*`): Rewrote `emitRadiation()` to iterate occupied chunks directly with a 64-bit interior-enclosure bitmask on gas-free chunks (skipping ~95% of buried pixels in ~60 cycles/chunk without touching the particle pool), precompute the ambient `20 °C` emission threshold, and use a single-call uniform RNG sampler.
+- **Steady-state Pressure perf** (`src/Simulation.cpp`, `src/WorldGrid.*`): Track per-chunk gas counts and skip `PressureGrid::step()` + `applyPressureToMatter()` completely (`0.000 ms`) when no gas particles and no active pressure chunks exist.
+- **Steady-state Conduction perf** (`src/Thermal.cpp`, `src/ChunkGrid.*`, `src/WorldGrid.*`): Added per-chunk `thermalQuiet` tracking and a `1e-3 °C` conduction deadband (preventing micro-degree ambient IR emission ripples from waking entire worlds) so `conductHeatScheduled()` skips thermally uniform chunks, waking them automatically on any temperature write, grid edit, or touching planetoid contact.
+
 ### 0.19.2
 
 - **Sources/Merging perf** (`src/SelfGravity.cpp`): Replaced `std::map` bin lookups and `std::unordered_set<ParticleHandle>` membership sets with flat `std::unordered_map<uint32_t, Moment>` (sorted seed keys for exact determinism), contiguous `particles_.slots()` iteration, move semantics on `Moment`, flat `uint8_t` slot bitsets, and fast-skipping gas-only passes when no gas is present.

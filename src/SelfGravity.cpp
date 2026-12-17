@@ -34,11 +34,12 @@ std::string planetName(std::mt19937& rng) {
 constexpr int Bin = 16;
 constexpr int MaxBodies = 32;
 struct Moment {
-    std::int64_t mass = 0, x = 0, y = 0; // hundredths of a water pixel, doubled coordinates
+    std::int64_t mass = 0, gasMass = 0, x = 0, y = 0; // hundredths of a water pixel, doubled coordinates
     std::vector<ParticleHandle> members;
     void include(ParticleHandle h,const Particle& p) {
         const auto m = std::lround(p.mass*100);
         mass += m;
+        if (isGas(p.material)) gasMass += m;
         x += m*(2LL*p.x()+1);
         y += m*(2LL*p.y()+1);
         members.push_back(h);
@@ -46,8 +47,16 @@ struct Moment {
     void add(const Moment& b) {
         members.insert(members.end(),b.members.begin(),b.members.end());
         mass += b.mass;
+        gasMass += b.gasMass;
         x += b.x;
         y += b.y;
+    }
+    std::int64_t nonGasMass() const { return mass - gasMass; }
+    bool gasDominated() const { return mass > 0 && gasMass * 4 > mass * 3; }
+    bool meetsCollapse(int formationMass) const {
+        const std::int64_t solidThresh = std::int64_t(formationMass) * 100;
+        const std::int64_t gasThresh = std::int64_t(std::max(5000, formationMass * 5)) * 100;
+        return nonGasMass() >= solidThresh || mass >= gasThresh;
     }
     Cell center() const {
         return {int((x+mass)/(2*mass)),int((y+mass)/(2*mass))};
@@ -58,29 +67,41 @@ struct Moment {
 // disconnected pieces get independent fields. Keep porous ring fragments
 // together when none of them constitutes a second planet.
 void separate(Moment total, const ParticlePool& pool, const WorldGrid& world,
-              int threshold, std::vector<Moment>& bodies, std::vector<unsigned char>& pending) {
-    if (total.mass < 2*threshold) {
+              int formationMass, std::vector<Moment>& bodies, std::vector<unsigned char>& pending) {
+    if (total.mass < 2 * std::int64_t(formationMass) * 100 || total.gasDominated()) {
         bodies.push_back(std::move(total));
         return;
     }
     pending.resize(pool.slotCount());
     int left=world.width(), top=world.height(), right=0, bottom=0;
+    std::size_t nonGasCount = 0;
+    Moment loose;
     for (auto h : total.members) {
-        pending[handleSlot(h)] = 1;
         const auto& p=*pool.get(h);
+        if (isFreeGas(p)) {
+            loose.include(h, p);
+            continue;
+        }
+        pending[handleSlot(h)] = 1;
+        ++nonGasCount;
         left=std::min(left,p.x());
         right=std::max(right,p.x());
         top=std::min(top,p.y());
         bottom=std::max(bottom,p.y());
+    }
+    if (nonGasCount == 0) {
+        bodies.push_back(std::move(total));
+        return;
     }
     // A padded snapshot avoids resolving eight world-layer lookups per
     // grain during connectivity checks. Bound its cost for sparse clouds.
     const int stride=right-left+3;
     const auto area=std::size_t(stride)*(bottom-top+3);
     std::vector<ParticleHandle> cells;
-    if(area<=4*total.members.size() && area<=1024*1024) {
+    if(area<=4*nonGasCount && area<=1024*1024) {
         cells.resize(area);
         for(auto h:total.members) {
+            if (!pending[handleSlot(h)]) continue;
             const auto& p=*pool.get(h);
             cells[(p.y()-top+1)*stride+p.x()-left+1]=h;
         }
@@ -91,7 +112,6 @@ void separate(Moment total, const ParticlePool& pool, const WorldGrid& world,
         return true;
     };
     std::vector<Moment> pieces;
-    Moment loose;
     for (auto h : total.members) {
         if (!take(h)) continue;
         Moment piece;
@@ -105,7 +125,7 @@ void separate(Moment total, const ParticlePool& pool, const WorldGrid& world,
                     if (take(neighbor)) piece.include(neighbor,*pool.get(neighbor));
                 }
         }
-        if (piece.mass >= threshold) pieces.push_back(std::move(piece));
+        if (piece.meetsCollapse(formationMass)) pieces.push_back(std::move(piece));
         else loose.add(piece);
     }
     if (pieces.size()<2) {
@@ -189,7 +209,7 @@ std::vector<Moment> concentrations(const ParticlePool& pool, const WorldGrid& wo
                 }
             }
         }
-        if (total.mass >= threshold * 100) separate(std::move(total), pool, world, threshold * 100, bodies, pending);
+        if (total.meetsCollapse(threshold)) separate(std::move(total), pool, world, threshold, bodies, pending);
     }
     std::stable_sort(bodies.begin(), bodies.end(), [](const auto& a, const auto& b) { return a.mass > b.mass; });
 
@@ -203,7 +223,7 @@ void Simulation::clearSpace() {
     tracking_ = false;
     discoveryPending_ = true;
     planetoid_.field.fallbackEnabled = false;
-    sampledRevision_ = planetoid_.grid.revision();
+    sampledRevision_ = planetoid_.grid.matterRevision();
 }
 
 void Simulation::seedAccretion() {
@@ -239,23 +259,22 @@ void Simulation::updateSources() {
     for (auto& g : grids) if (g.natural()) old[g.body] = &g;
     tracking_ = false;
 
-    // Track which existing bodies have a non-gas core so detached gas clouds
-    // cannot steal their identity or yank their gravicenter away from the core.
+    // Track which existing non-gas-dominated bodies have a solid/liquid core so
+    // detached gas clouds cannot steal their identity or yank their gravicenter.
     std::unordered_set<std::uint64_t> hasCore;
     if (!old.empty() && anyGas) {
         for (const auto& p : particles_.slots()) {
-            if (p.alive && !isGas(p.material) && !isSolid(p.material) && old.contains(p.body))
-                hasCore.insert(p.body);
+            if (p.alive && !isGas(p.material) && !isSolid(p.material)) {
+                auto it = old.find(p.body);
+                if (it != old.end() && !it->second->gasDominated)
+                    hasCore.insert(p.body);
+            }
         }
     }
 
     // Every new body ID, including a detached fragment, needs this check.
     auto accreting = [&](const Moment& b) {
-        bool pureGas = true;
-        for (auto h : b.members) {
-            const auto* p = particles_.get(h);
-            if (p && !isGas(p->material)) { pureGas = false; break; }
-        }
+        const bool gasCloud = b.gasDominated();
         for (const auto& g : grids) {
             // Check every established host. The `old` map is consumed while
             // concentrations are matched, so using it here would make the
@@ -265,13 +284,16 @@ void Simulation::updateSources() {
             const double candidateMass = b.mass/100.;
             const double d = std::hypot(b.center().x-g.origin().x,
                 b.center().y-g.origin().y);
-            const float limit = pureGas ? g.outer() : g.inner();
+            const float limit = gasCloud ? g.outer() : g.inner();
             if (candidateMass < g.mass() && d < limit) return true;
         }
         return false;
     };
 
+    const std::int64_t gasGiantThresh = std::int64_t(std::max(5000, settings_.formationMass * 5)) * 100;
     auto stableCenter = [&](const Moment& m) -> Cell {
+        if (m.gasDominated() && m.mass >= gasGiantThresh)
+            return m.center();
         std::int64_t coreMass = 0, coreX = 0, coreY = 0;
         for (auto h : m.members) {
             const auto* p = particles_.get(h);
@@ -377,7 +399,8 @@ void Simulation::updateSources() {
                 if (dx * dx + dy * dy >= inner * inner) continue;
                 retained.include(makeHandle(static_cast<std::uint32_t>(idx), p.generation), p);
             }
-            if (retained.mass >= std::int64_t(settings_.formationMass) * 100) {
+            if (retained.meetsCollapse(settings_.formationMass) ||
+                (retained.nonGasMass() > 0 && retained.mass >= std::int64_t(settings_.formationMass) * 100)) {
                 for (auto h : retained.members) claimed[handleSlot(h)] = 1;
                 const Cell c = stableCenter(retained);
                 targets.push_back({std::move(retained), c, id});
@@ -422,7 +445,9 @@ void Simulation::updateSources() {
                 if (d2 < innerRadii2[i] && d2 < bestDist2) { bestDist2 = d2; best = int(i); }
             }
             if (best >= 0) {
-                targets[best].matter.mass += std::int64_t(std::lround(double(p.mass) * 100.0));
+                const auto gm = std::int64_t(std::lround(double(p.mass) * 100.0));
+                targets[best].matter.mass += gm;
+                targets[best].matter.gasMass += gm;
                 p.body = targets[best].id;
             }
         }
@@ -611,6 +636,7 @@ void Simulation::updateSources() {
             changed = topologyChanged = true;
         }
         auto& g = *it;
+        g.gasDominated = t.matter.gasDominated();
         // If a cut removes the old core, follow the surviving material
         // immediately. Ordinary feeding still moves the field gradually.
         const bool coreEmpty=std::none_of(t.matter.members.begin(),t.matter.members.end(),[&](auto h) {
@@ -625,12 +651,16 @@ void Simulation::updateSources() {
         const float bodyRadius=std::sqrt(t.matter.members.size()/std::numbers::pi_v<float>);
         g.unsupported = coreEmpty && ((!g.contactGroup && mass < g.naturalMass) ||
                                      mismatch>std::max(8.f,2.f*bodyRadius));
+        const bool strengthChanged = std::abs(strength - g.rail.strength) > 0.002f;
         if (g.naturalMass!=mass || t.inherited ||
             (g.responseLeft && settings_.massResponse!=previousSettings_.massResponse)) {
             g.naturalMass = mass;
-            g.rail.strength = std::min(4.f,g.rail.strength+t.inherited);
-            g.responseLeft = settings_.massResponse;
-            g.strengthStep = (strength-g.rail.strength)/g.responseLeft;
+            if (strengthChanged || t.inherited ||
+                (g.responseLeft && settings_.massResponse!=previousSettings_.massResponse)) {
+                g.rail.strength = std::min(4.f,g.rail.strength+t.inherited);
+                g.responseLeft = settings_.massResponse;
+                g.strengthStep = (strength-g.rail.strength)/g.responseLeft;
+            }
         }
         const int radius = std::clamp(int(std::lround(160*std::sqrt(g.rail.strength))),32,settings_.gravityRadius);
         if(g.rail.range!=radius) {
@@ -647,7 +677,7 @@ void Simulation::updateSources() {
         refreshOwners();
         fieldChanged_ |= topologyChanged;
     }
-    sampledRevision_ = world.revision();
+    sampledRevision_ = world.matterRevision();
     discoveryPending_ = false;
 }
 
@@ -670,12 +700,14 @@ void Simulation::advanceSources() {
         }
         if (g.responseLeft) {
             const int oldRange=g.rail.range;
+            const float oldStrength=g.rail.strength;
             g.rail.strength = --g.responseLeft ? g.rail.strength+g.strengthStep
                 : std::min(4.f,g.naturalMass/MassPerStrength);
             const int r = std::clamp(int(std::lround(160*std::sqrt(g.rail.strength))),32,settings_.gravityRadius);
             changed |= r!=g.rail.range;
             g.rail.range = r;
-            world.wakeField(g.center,float(std::max(oldRange,r)));
+            if (r != oldRange || std::abs(g.rail.strength - oldStrength) > 1e-4f)
+                world.wakeField(g.center,float(std::max(oldRange,r)));
         }
         const bool consolidating = g.multiContact && field().tick-g.contactStart>=settings_.mergerDelay;
         const int interval = consolidating ? std::max(1,settings_.centerResponse/3) : settings_.centerResponse;

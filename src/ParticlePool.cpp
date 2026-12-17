@@ -25,7 +25,7 @@ ParticleHandle ParticlePool::create(Material material, int x, int y, std::uint32
     particle.place(x, y, -1, nullptr);
     particle.carryX = particle.carryY = 0;
     particle.material = material;
-    particle.mass = properties(material).density;
+    particle.mass = defaultParticleMass(material);
     particle.blockedTicks = 0;
     particle.displacedPowder = false;
     particle.lastPowderSwap = 0;

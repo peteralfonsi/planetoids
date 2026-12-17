@@ -58,7 +58,10 @@ bool Simulation::heatGridContacts() {
                             const float before=grain->temperature;
                             grain->temperature=float(std::min(double(MaxTemperature),
                                 double(before)+.5*energy/heatCapacity(*grain)));
-                            changed |= grain->temperature!=before;
+                            if (grain->temperature != before) {
+                                changed = true;
+                                planetoid_.grid.markThermalDirty(grain->x(), grain->y(), grain->owner);
+                            }
                         }
                     }
                 }
@@ -74,7 +77,12 @@ bool Simulation::setTemperature(int x,int y,float celsius) {
     if(!p || !std::isfinite(celsius)) return false;
     if(p->material==Material::Cryolite) return true;
     const float next=std::clamp(celsius,MinTemperature,MaxTemperature);
-    if(p->temperature!=next) ++thermalRevision_;
+    if(p->temperature!=next) {
+        ++thermalRevision_;
+        planetoid_.grid.markThermalDirty(p->x(), p->y(), p->owner);
+        if (next > 150.0f)
+            planetoid_.grid.layer(p->owner).setHotThermal(p->local.x, p->local.y, true);
+    }
     p->temperature=next;
     thermalActive_=true;
     return true;
@@ -91,7 +99,7 @@ void Simulation::prepareThermalCoefficients(int interval) {
     mixedThermalCoefficient_.clear();
     for(int i=0;i<ThermalTypes;++i) {
         const auto m=static_cast<Material>(i-ThermalOffset);
-        thermalCapacity_[i]=properties(m).density*thermalProperties(m).specificHeat;
+        thermalCapacity_[i]=defaultParticleMass(m)*thermalProperties(m).specificHeat;
     }
     for(int i=0;i<ThermalTypes;++i) for(int j=0;j<ThermalTypes;++j) {
         const auto a=thermalProperties(static_cast<Material>(i-ThermalOffset));
@@ -111,7 +119,7 @@ void Simulation::prepareThermalCoefficients(int interval) {
 // table. Phase changes can retain a different mass, so cache their material
 // and mass combinations separately while preserving the same heat equation.
 double Simulation::thermalPairCoefficient(const Particle& a,const Particle& b,int ia,int ib,int interval) {
-    if(a.mass==properties(a.material).density && b.mass==properties(b.material).density)
+    if(a.mass==defaultParticleMass(a.material) && b.mass==defaultParticleMass(b.material))
         return thermalCoefficient_[ia*ThermalTypes+ib];
     // Initial masses are material densities, specified to hundredths.
     const auto ma=std::uint64_t(std::lround(a.mass*100));
@@ -163,7 +171,11 @@ void Simulation::conductHeat() {
         for(Cell d : {Cell{1,0},Cell{0,1}}) {
             auto* b=particles_.get(planetoid_.grid.at(a->x()+d.x,a->y()+d.y));
             if(!b || b==a || b->temperature==a->temperature) continue;
-            changed |= exchangeHeat(*a,*b,1);
+            if (exchangeHeat(*a,*b,1)) {
+                changed = true;
+                planetoid_.grid.markThermalDirty(a->x(), a->y(), a->owner);
+                planetoid_.grid.markThermalDirty(b->x(), b->y(), b->owner);
+            }
         }
     }
     if(changed) ++thermalRevision_;
@@ -172,10 +184,12 @@ void Simulation::conductHeat() {
 void Simulation::conductHeatScheduled() {
     if(!settings_.heatConductivityScale) return;
     const int interval=settings_.heatInterval;
+    const float deadband=settings_.heatDeadbandMilli*0.001f;
     prepareThermalCoefficients(interval);
     bool changed=false;
-    auto visit=[&](const ChunkGrid& layer,std::uint64_t identity) {
+    auto visit=[&](ChunkGrid& layer,std::uint64_t identity,int owner) {
         layer.regions([&](const ChunkGrid::Region& r) {
+            if (!r.count || r.thermalQuiet) return;
             // Assign each directed right/down interface to its source chunk.
             // The same pair is processed once, including across grid seams.
             std::uint64_t hash=std::uint64_t(unsigned(r.x/ChunkGrid::ChunkSize))*0x9e3779b1U;
@@ -183,6 +197,11 @@ void Simulation::conductHeatScheduled() {
             hash^=identity*0xc2b2ae3dU;
             hash^=hash>>16; hash*=0x7feb352dU; hash^=hash>>15;
             if(hash%interval != tickCount_%interval) return;
+            const bool single = (planetoid_.grid.singleLayer(
+                r.x + layer.offset.x + ChunkGrid::ChunkSize / 2,
+                r.y + layer.offset.y + ChunkGrid::ChunkSize / 2,
+                ChunkGrid::ChunkSize / 2 + 1, owner) != nullptr);
+            bool chunkChanged = false;
             for (int row = 0; row < ChunkGrid::ChunkSize; ++row) {
                 for (auto bits = r.rows[row]; bits; bits &= bits - 1) {
                     const int col = std::countr_zero(bits);
@@ -192,32 +211,63 @@ void Simulation::conductHeatScheduled() {
                     // Calorite gently self-heats toward 1600 C (radiogenic core heating).
                     if (a->material == Material::Calorite && a->temperature < 1600.0f) {
                         a->temperature = std::min(1600.0f, a->temperature + 4.0f * float(interval));
-                        changed = true;
+                        chunkChanged = true;
+                        planetoid_.grid.markThermalDirty(a->x(), a->y(), a->owner);
                     }
                     // Check right and down neighbors inside this chunk first,
-                    // falling back to WorldGrid::at only at chunk edges or gaps.
-                    ParticleHandle rightH = (col + 1 < ChunkGrid::ChunkSize)
+                    // falling back to WorldGrid::at only at chunk edges or multi-layer gaps.
+                    const bool rightInChunk = (col + 1 < ChunkGrid::ChunkSize);
+                    ParticleHandle rightH = rightInChunk
                         ? r.cells[row * ChunkGrid::ChunkSize + col + 1] : 0;
-                    if (!rightH) rightH = planetoid_.grid.at(a->x() + 1, a->y());
-                    if (auto* b = particles_.get(rightH); b && b != a && b->temperature != a->temperature)
-                        changed |= exchangeHeat(*a, *b, interval);
+                    const bool rightLocal = (rightH != 0);
+                    if (!rightH && (!single || !rightInChunk))
+                        rightH = planetoid_.grid.at(a->x() + 1, a->y());
+                    if (auto* b = particles_.get(rightH); b && b != a && std::abs(b->temperature - a->temperature) > deadband) {
+                        if (exchangeHeat(*a, *b, interval)) {
+                            chunkChanged = true;
+                            if (col == 0 || row == 0 || row == ChunkGrid::ChunkSize - 1)
+                                planetoid_.grid.markThermalDirty(a->x(), a->y(), a->owner);
+                            if (!rightLocal || col + 1 == ChunkGrid::ChunkSize - 1)
+                                planetoid_.grid.markThermalDirty(b->x(), b->y(), b->owner);
+                        }
+                    }
 
-                    ParticleHandle downH = (row + 1 < ChunkGrid::ChunkSize)
+                    const bool downInChunk = (row + 1 < ChunkGrid::ChunkSize);
+                    ParticleHandle downH = downInChunk
                         ? r.cells[(row + 1) * ChunkGrid::ChunkSize + col] : 0;
-                    if (!downH) downH = planetoid_.grid.at(a->x(), a->y() + 1);
-                    if (auto* b = particles_.get(downH); b && b != a && b->temperature != a->temperature)
-                        changed |= exchangeHeat(*a, *b, interval);
+                    const bool downLocal = (downH != 0);
+                    if (!downH && (!single || !downInChunk))
+                        downH = planetoid_.grid.at(a->x(), a->y() + 1);
+                    if (auto* b = particles_.get(downH); b && b != a && std::abs(b->temperature - a->temperature) > deadband) {
+                        if (exchangeHeat(*a, *b, interval)) {
+                            chunkChanged = true;
+                            if (row == 0 || col == 0 || col == ChunkGrid::ChunkSize - 1)
+                                planetoid_.grid.markThermalDirty(a->x(), a->y(), a->owner);
+                            if (!downLocal || row + 1 == ChunkGrid::ChunkSize - 1)
+                                planetoid_.grid.markThermalDirty(b->x(), b->y(), b->owner);
+                        }
+                    }
                 }
             }
+            if (chunkChanged) changed = true;
+            else layer.setThermalQuiet(r.x, r.y, true);
         });
     };
-    visit(planetoid_.grid.free,0);
-    for(const auto& g:field().grids) visit(*g.local,g.body?g.body:1);
+    visit(planetoid_.grid.free, 0, -1);
+    for(int i = 0; i < int(field().grids.size()); ++i) {
+        auto& g = field().grids[i];
+        visit(*g.local, g.body ? g.body : 1, i);
+    }
     if(changed) ++thermalRevision_;
 }
 // Material-specific logic runs once per tick, independently of movement sleep.
 void Simulation::updatePhases() {
-    if (thermalRevision_ == lastPhaseRevision_ && !hasLava_) return;
+    const bool thermalDirty = (thermalRevision_ != lastPhaseRevision_);
+    if (!thermalDirty && !hasLava_) return;
+    const bool largeWorld = particleCount() > 50000;
+    const int coolStep = largeWorld ? ((!thermalDirty && hasLava_) ? 4 : 2) : 1;
+    if (coolStep == 4 && (tickCount_ & 3U) != 0) return;
+    if (coolStep == 2 && (tickCount_ & 1U) != 0) return;
     static constexpr auto table = [] {
         std::array<ThermalProperties, ThermalTypes> t{};
         for (int i = 0; i < ThermalTypes; ++i)
@@ -230,6 +280,13 @@ void Simulation::updatePhases() {
     for (std::size_t idx = 0; idx < n; ++idx) {
         auto& p = slots[idx];
         if (!p.alive) continue;
+        if (p.compressed && p.temperature > 650.0f && shouldDecompressGas(p)) {
+            p.compressed = false;
+            p.blockedTicks = 0;
+            planetoid_.grid.layer(p.owner).disturb(p.local.x, p.local.y);
+            planetoid_.grid.disturb(p.x(), p.y(), p.owner);
+            ++visualRevision_;
+        }
         const auto original = p.material;
         if (original == Material::Lava) foundLava = true;
         const auto& spec = table[static_cast<std::size_t>(materialId(original) + ThermalOffset)];
@@ -242,7 +299,7 @@ void Simulation::updatePhases() {
             } else {
                 const auto origin = p.phaseOrigin == Material{} ? Material::Basalt : p.phaseOrigin;
                 const float freeze = table[static_cast<std::size_t>(materialId(origin) + ThermalOffset)].heatPoint;
-                if (p.temperature < freeze + 50) ++p.coolingTicks;
+                if (p.temperature < freeze + 50) p.coolingTicks += coolStep;
                 else p.coolingTicks = 0;
                 if (p.temperature < freeze) result = p.coolingTicks < 90 ? Material::Obsidian : origin;
             }
@@ -256,6 +313,7 @@ void Simulation::updatePhases() {
             p.phaseOrigin = {}; p.coolingTicks = 0;
         }
         p.material = result;
+        p.compressed = false;
         if (isGas(result)) initGasState(p);
         p.motionX = p.motionY = 0;
         p.blockedTicks = 0;
@@ -264,7 +322,6 @@ void Simulation::updatePhases() {
         auto& layer = planetoid_.grid.layer(p.owner);
         layer.replace(p.local.x, p.local.y, h, result);
         planetoid_.grid.disturb(p.x(), p.y(), p.owner);
-        planetoid_.grid.invalidateSearches();
         if (isSolid(original) && !isSolid(result)) { scheduled_.push_back(h); scheduleDirty_ = true; }
         if (!isGas(original) && isGas(result) && pressure_.sample(p.x(), p.y()).p < 8.0f)
             pressure_.addPressure(p.x(), p.y(), 0.35f);

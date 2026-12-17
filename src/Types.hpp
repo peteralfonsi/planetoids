@@ -101,20 +101,20 @@ struct MaterialProperties {
 
 inline constexpr MaterialProperties properties(Material material) {
     switch (material) {
-        case Material::Iridium: return {50.f,.72f,.28f,36};
-        case Material::Osmium: return {54.f,.72f,.28f,36};
-        case Material::Lead: return {46.f,.72f,.28f,34};
-        case Material::Sulfur: return {2.f,.68f,.28f,30};
-        case Material::Cryolite: return {1.8f,.72f,.28f,30};
+        case Material::Iridium: return {50.f,.72f,16.f,36};
+        case Material::Osmium: return {54.f,.72f,16.f,36};
+        case Material::Lead: return {46.f,.72f,14.f,34};
+        case Material::Sulfur: return {2.f,.68f,1.4f,30};
+        case Material::Cryolite: return {1.8f,.72f,1.8f,30};
         case Material::MoltenIridium: return {45.f,.45f,.2f,0,.03f};
         case Material::MoltenOsmium: return {49.f,.45f,.2f,0,.03f};
         case Material::MoltenLead: return {42.f,.45f,.2f,0,.03f};
         case Material::MoltenSulfur: return {1.8f,.45f,.2f,0,.03f};
-        case Material::Bremsstrahlite: return {1.8f,.72f,.28f,30};
-        case Material::Ice: return {.92f,.65f,.28f,30};
-        case Material::Carbon: return {1.6f,.7f,.28f,32};
-        case Material::Glass: case Material::Obsidian: return {1.8f,.7f,.28f,30};
-        case Material::FrozenOil: return {.75f,.5f,.2f,30};
+        case Material::Bremsstrahlite: return {1.8f,.72f,1.8f,30};
+        case Material::Ice: return {.92f,.65f,1.2f,30};
+        case Material::Carbon: return {1.6f,.7f,1.6f,32};
+        case Material::Glass: case Material::Obsidian: return {1.8f,.7f,1.8f,30};
+        case Material::FrozenOil: return {.75f,.5f,1.2f,30};
         case Material::Lava: return {1.35f,.45f,.2f,0,.03f};
         case Material::MoltenIron: return {3.1f,.45f,.2f,0,.03f};
         case Material::MoltenGold: return {4.4f,.45f,.2f,0,.03f};
@@ -135,15 +135,15 @@ inline constexpr MaterialProperties properties(Material material) {
         // only: Simulation deliberately excludes it from density swapping.
         case Material::Grail:
         case Material::Adamantite: return {3.00f, 0.00f, 0.00f};
-        case Material::Gold: return {5.0f,.72f,.28f,35};
-        case Material::Olivine: return {1.8f,.72f,.28f,30};
-        case Material::Basalt: return {1.8f,.72f,.28f,34};
-        case Material::Granite: return {1.8f,.72f,.28f,27};
-        case Material::Sandstone: return {1.8f,.72f,.28f,28};
+        case Material::Gold: return {5.0f,.72f,3.5f,35};
+        case Material::Olivine: return {1.8f,.72f,3.6f,30};
+        case Material::Basalt: return {1.8f,.72f,3.6f,34};
+        case Material::Granite: return {1.8f,.72f,3.6f,27};
+        case Material::Sandstone: return {1.8f,.72f,3.6f,28};
         case Material::Pumice: return {.8f,.62f,.2f,24};
-        case Material::Quartz: return {1.8f,.7f,.28f,30};
+        case Material::Quartz: return {1.8f,.7f,3.6f,30};
         case Material::Anar: return {.35f,.55f,.2f,30};
-        case Material::Soil: return {1.45f,.58f,.24f,38};
+        case Material::Soil: return {1.45f,.58f,1.2f,38};
         case Material::Hydrogen: return {0.01f, 0.25f, 0.0f, 0.0f, 0.0f};
         case Material::Helium: return {0.02f, 0.25f, 0.0f, 0.0f, 0.0f};
         case Material::Fire: return {0.03f, 0.45f, 0.0f, 0.0f, 0.0f};
@@ -159,25 +159,25 @@ inline constexpr MaterialProperties properties(Material material) {
         case Material::Ammonia: return {0.072f, 0.32f, 0.0f, 0.0f, 0.0f};
         case Material::Methane: return {0.068f, 0.32f, 0.0f, 0.0f, 0.0f};
         case Material::Chlorine: return {0.26f, 0.35f, 0.0f, 0.0f, 0.0f};
-        case Material::Gallium: return {5.91f, 0.72f, 0.28f, 32.0f};
-        case Material::Calorite: return {3.20f, 0.72f, 0.28f, 32.0f};
+        case Material::Gallium: return {5.91f, 0.72f, 4.2f, 32.0f};
+        case Material::Calorite: return {3.20f, 0.72f, 2.0f, 32.0f};
         case Material::MoltenGallium: return {6.10f, 0.45f, 0.20f, 0.0f, 0.05f};
         case Material::LiquidOxygen: return {1.14f, 0.48f, 0.24f, 0.0f, 0.08f};
-        case Material::SolidOxygen: return {1.43f, 0.65f, 0.26f, 30.0f};
+        case Material::SolidOxygen: return {1.43f, 0.65f, 1.2f, 30.0f};
         case Material::LiquidNitrogen: return {0.81f, 0.48f, 0.24f, 0.0f, 0.08f};
-        case Material::SolidNitrogen: return {1.03f, 0.65f, 0.26f, 30.0f};
+        case Material::SolidNitrogen: return {1.03f, 0.65f, 1.2f, 30.0f};
         case Material::LiquidHydrogen: return {0.071f, 0.50f, 0.20f, 0.0f, 0.10f};
-        case Material::SolidHydrogen: return {0.086f, 0.65f, 0.24f, 28.0f};
+        case Material::SolidHydrogen: return {0.086f, 0.65f, 1.2f, 28.0f};
         case Material::LiquidCO2: return {1.10f, 0.48f, 0.24f, 0.0f, 0.08f};
-        case Material::DryIce: return {1.56f, 0.65f, 0.28f, 32.0f};
+        case Material::DryIce: return {1.56f, 0.65f, 1.4f, 32.0f};
         case Material::LiquidHelium: return {0.125f, 0.52f, 0.18f, 0.0f, 0.12f};
-        case Material::SolidHelium: return {0.19f, 0.65f, 0.24f, 28.0f};
+        case Material::SolidHelium: return {0.19f, 0.65f, 1.2f, 28.0f};
         case Material::LiquidAmmonia: return {0.68f, 0.48f, 0.24f, 0.0f, 0.09f};
-        case Material::SolidAmmonia: return {0.82f, 0.65f, 0.26f, 30.0f};
+        case Material::SolidAmmonia: return {0.82f, 0.65f, 1.2f, 30.0f};
         case Material::LiquidMethane: return {0.42f, 0.48f, 0.22f, 0.0f, 0.09f};
-        case Material::SolidMethane: return {0.52f, 0.65f, 0.26f, 30.0f};
+        case Material::SolidMethane: return {0.52f, 0.65f, 1.2f, 30.0f};
         case Material::LiquidChlorine: return {1.56f, 0.46f, 0.24f, 0.0f, 0.07f};
-        case Material::SolidChlorine: return {2.03f, 0.65f, 0.28f, 30.0f};
+        case Material::SolidChlorine: return {2.03f, 0.65f, 1.4f, 30.0f};
         case Material::GaseousOil: return {0.18f, 0.32f, 0.0f, 0.0f, 0.0f};
         case Material::GaseousSulfur: return {0.22f, 0.34f, 0.0f, 0.0f, 0.0f};
         case Material::GaseousLead: return {0.55f, 0.36f, 0.0f, 0.0f, 0.0f};
@@ -194,6 +194,32 @@ inline constexpr MaterialProperties properties(Material material) {
         case Material::GaseousGrail: return {0.30f, 0.35f, 0.0f, 0.0f, 0.0f};
     }
     return {1.0f, 0.5f, 0.3f};
+}
+
+// Game-scaled gravitational/thermal mass per pixel. Non-gases use their
+// density directly; gases use 0.60-1.10 mass/pixel while keeping their low
+// buoyancy densities (0.01-0.26) for stratification and gentle gravity pull.
+inline constexpr float defaultParticleMass(Material material) {
+    if (!isGas(material)) return properties(material).density;
+    switch (material) {
+        case Material::Hydrogen:
+        case Material::Fire:
+        case Material::Plasma: return 0.60f;
+        case Material::Helium: return 0.70f;
+        case Material::Steam:
+        case Material::Methane: return 0.78f;
+        case Material::Smoke:
+        case Material::Ammonia: return 0.80f;
+        case Material::Nitrogen: return 0.86f;
+        case Material::Oxygen: return 0.90f;
+        case Material::CO2: return 1.00f;
+        case Material::Chlorine: return 1.10f;
+        default: {
+            const float d = properties(material).density;
+            const float m = 0.75f + d * 1.4f;
+            return m < 0.75f ? 0.75f : (m > 1.15f ? 1.15f : m);
+        }
+    }
 }
 
 // Conductivity in W/(m K), specific heat in kJ/(kg K). Values are
@@ -347,6 +373,7 @@ struct SimulationSettings {
     double photonWavelength = 550.; // nm; retains sub-nanometer precision
     double heatConductivityScale = .05;
     int heatInterval = 5;
+    int heatDeadbandMilli = 50; // minimum temperature difference (mC) to conduct in scheduled pass
     int impactHeating = 1500; // game energy per reduced mass and (cell/tick)^2
     int pressureCoupling = 100; // % strength of blast pressure/airflow pushing powders and liquids
     int massResponse = 72;
