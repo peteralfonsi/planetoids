@@ -103,7 +103,7 @@ bool Simulation::tryDensitySort(ParticleHandle handle, Particle& particle, float
             continue;
         }
         if (!isLiquid(light.material) && !isGas(light.material) && densityDifference > 0) touchesLighterPowder = true;
-        const float otherRadius = materialPotential(nx,ny,planetoid_,other->material);
+        const float otherRadius = materialPotential(nx,ny,planetoid_,isGas(light.material) ? particle.material : other->material);
         const float radialDifference = ownRadius - otherRadius;
         const float drive = densityDifference * radialDifference;
         const bool liquids = isLiquid(particle.material) && isLiquid(other->material);

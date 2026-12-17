@@ -87,5 +87,21 @@ int main() {
     for(int i=0;i<10;++i) scheduled.step();
     if(scheduled.particles().get(scheduledSink)->temperature!=MinTemperature ||
        scheduled.particles().get(neighbor)->temperature>=AmbientTemperature) return 1;
+
+    // Calorite: radiogenic heat-source counterpart to Cryolite. Cooled Calorite
+    // gently self-heats back toward 1600 C and melts adjacent Ice without melting itself.
+    Simulation cal(256,256);
+    cal.clearSpace(); cal.setRadiationEnabled(false);
+    cal.spawn(Material::Calorite,128,128);
+    cal.spawn(Material::Ice,129,128);
+    const auto calH=cal.planetoid().grid.at(128,128);
+    const auto iceH=cal.planetoid().grid.at(129,128);
+    cal.setTemperature(128,128,20.f);
+    for(int i=0;i<40;++i) cal.step();
+    const auto iceMat=cal.particles().get(iceH)->material;
+    if(cal.particles().get(calH)->material!=Material::Calorite ||
+       cal.particles().get(calH)->temperature<=100.f ||
+       (iceMat!=Material::Water && iceMat!=Material::Steam)) return 1;
+
     std::cout << "Thermal conservation, limits, isolation and conduction passed.\n";
 }

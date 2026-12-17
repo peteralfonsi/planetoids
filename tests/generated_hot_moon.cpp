@@ -22,7 +22,7 @@ int main() {
     for(auto h:s.particles().activeHandles()) if(auto* p=s.particles().get(h);p && p->body==moon) {
         members.push_back(h); initialMass+=s.particleMass(h);
         const auto thermal=thermalProperties(p->material);
-        const auto after=thermal.heatInto!=Material{} && thermal.heatPoint<9000 ? thermal.heatInto : p->material;
+        const auto after=thermal.heatInto!=Material{} && thermal.heatPoint<2600 ? thermal.heatInto : p->material;
         oldPhaseMass+=properties(after).density;
     }
     // This generated moon used to fall below formation mass solely by melting.
@@ -31,7 +31,7 @@ int main() {
     for(auto h:members) {
         const auto* p=s.particles().get(h);
         if(p->material==Material::Water) waterMass+=s.particleMass(h);
-        s.setTemperature(p->x(),p->y(),9000);
+        s.setTemperature(p->x(),p->y(),2600);
     }
     for(int t=0;t<160;++t) s.step();
     const auto center=std::find_if(grids.begin(),grids.end(),[&](const auto& g){return g.body==moon;});

@@ -25,7 +25,7 @@ bool check(bool radiation) {
         members.push_back(h); initialMass+=s.particleMass(h);
     }
     if(members.size()!=716 || initialMass<1200 || initialMass>1300) return false;
-    for(auto h:members) { const auto* p=s.particles().get(h); s.setTemperature(p->x(),p->y(),9000); }
+    for(auto h:members) { const auto* p=s.particles().get(h); s.setTemperature(p->x(),p->y(),2600); }
     for(int t=0;t<240;++t) s.step();
     const auto it=std::find_if(grids.begin(),grids.end(),[&](const auto& g){return g.body==moon;});
     if(it==grids.end() || std::abs(it->mass()-initialMass)>.2) return false;

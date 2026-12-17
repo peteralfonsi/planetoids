@@ -61,7 +61,7 @@ struct ChunkImage {
             if(showIncandescent && !temperature && p->material!=sim::Material::Fire) color=blackbodyTint(color,p->temperature);
             const int at = (y-r.y+1)*Width + x-r.x+1;
             pixels[at+Side] = color;
-            animated |= p->material == sim::Material::Adamantite || p->material == sim::Material::Quartz || p->material == sim::Material::Glass || p->material == sim::Material::Obsidian || p->material == sim::Material::Iridium || p->material == sim::Material::Osmium || p->material == sim::Material::Fire || p->material == sim::Material::Plasma || p->material == sim::Material::Nova;
+            animated |= p->material == sim::Material::Adamantite || p->material == sim::Material::Quartz || p->material == sim::Material::Glass || p->material == sim::Material::Obsidian || p->material == sim::Material::Iridium || p->material == sim::Material::Osmium || p->material == sim::Material::Fire || p->material == sim::Material::Plasma || p->material == sim::Material::Nova || p->material == sim::Material::Gallium || p->material == sim::Material::Calorite;
             if (!sim::isLiquid(p->material)) return;
             liquid = true;
             liquidAnimated |= (p->visualSeed%5)==0;

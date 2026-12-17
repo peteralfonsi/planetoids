@@ -31,10 +31,11 @@ bool Simulation::spawn(Material material, int x, int y, std::uint32_t seed, Mate
         particles_.destroy(handle);
         return false;
     }
-    if(material==Material::Lava && origin!=Material{}) {
+    if((material==Material::Lava || material==Material::GaseousRock) && origin!=Material{}) {
         auto* p=particles_.get(handle);
         p->phaseOrigin=origin;
-        p->temperature=std::min(MaxTemperature,std::max(p->temperature,thermalProperties(origin).heatPoint+100));
+        if(material==Material::Lava)
+            p->temperature=std::min(MaxTemperature,std::max(p->temperature,thermalProperties(origin).heatPoint+100));
     }
     if(material==Material::Bremsstrahlite) {
         auto* radioactive=particles_.get(handle);
@@ -509,7 +510,11 @@ void Simulation::updateMaterial(ParticleHandle handle, Particle& particle) {
     const auto* below = particles_.get(belowHandle);
     const bool braced = particle.material == Material::Clay && (!below || isLiquid(below->material)) &&
                         clayBraced(particle.x(), particle.y(), {gravity.x, gravity.y});
-    if (braced || gravity.distance < 1 || (below && isSolid(below->material))) {
+    // Oppositely-gravitating matter (e.g. an Anar inner ring pushing outward
+    // against a Basalt shell) forms a self-supporting arch even with a hollow center.
+    const bool opposingSupport = below && !isGas(below->material) &&
+        repelledByGravity(below->material) != repelledByGravity(particle.material);
+    if (braced || opposingSupport || gravity.distance < 1 || (below && isSolid(below->material))) {
         particle.blockedTicks = MaxDelay;
     } else if (!below || !below->blockedTicks) {
         particle.blockedTicks = 0;
@@ -765,19 +770,39 @@ void Simulation::step() {
         std::chrono::duration<double,std::milli>(Clock::now()-scheduleStart).count();
 
     // Process one randomized chunk at a time so chunk and pool accesses stay
-    // cache-local across multi-planet scenes.
+    // cache-local across multi-planet scenes. When profiling, measure the full
+    // loop once and sample 1/16 particles for category shares to avoid ~100k+
+    // per-particle clock syscalls inflating "Other".
+    const auto matLoopStart = profilingEnabled_ ? Clock::now() : Clock::time_point{};
+    std::array<double, 4> sampleMs{}; // 0=Powder, 1=Liquid, 2=Gas, 3=Debris
     for (auto [begin, end] : scheduledChunks_) {
         for (std::size_t i = begin; i < end; ++i) {
             const ParticleHandle handle = active[i];
             Particle* particle = particles_.get(handle);
             if (!particle) continue;
             planetoid_.materialFrame = particle->owner;
-            if(profilingEnabled_) {
-                const auto category=natural_ && particle->owner<0 ? TimingCategory::Debris :
-                    isGas(particle->material) ? TimingCategory::Gas :
-                    isLiquid(particle->material) ? TimingCategory::Liquid : TimingCategory::Powder;
-                timed(category,[&]{ updateMaterial(handle,*particle); });
-            } else updateMaterial(handle,*particle);
+            if (profilingEnabled_ && ((i - begin) & 15U) == 0U) {
+                const int bucket = (natural_ && particle->owner < 0) ? 3
+                    : isGas(particle->material) ? 2
+                    : isLiquid(particle->material) ? 1 : 0;
+                const auto t0 = Clock::now();
+                updateMaterial(handle, *particle);
+                const double weight = static_cast<double>(std::min<std::size_t>(16, end - i));
+                sampleMs[bucket] += std::chrono::duration<double, std::milli>(Clock::now() - t0).count() * weight;
+            } else {
+                updateMaterial(handle, *particle);
+            }
+        }
+    }
+    if (profilingEnabled_) {
+        const double matTotal = std::chrono::duration<double, std::milli>(Clock::now() - matLoopStart).count();
+        const double sampleSum = sampleMs[0] + sampleMs[1] + sampleMs[2] + sampleMs[3];
+        if (sampleSum > 0.0) {
+            const double norm = matTotal / sampleSum;
+            timings_.ms[static_cast<std::size_t>(TimingCategory::Powder)] += sampleMs[0] * norm;
+            timings_.ms[static_cast<std::size_t>(TimingCategory::Liquid)] += sampleMs[1] * norm;
+            timings_.ms[static_cast<std::size_t>(TimingCategory::Gas)] += sampleMs[2] * norm;
+            timings_.ms[static_cast<std::size_t>(TimingCategory::Debris)] += sampleMs[3] * norm;
         }
     }
 

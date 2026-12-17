@@ -101,23 +101,27 @@ void drawBlackbodyAuras(const sim::Simulation& world,PixelWindow window,float zo
     const int spacing=std::max(3,int(std::ceil(8.f/zoom)));
     const float left=window.left,top=window.top;
     const float right=left+window.width*window.stride,bottom=top+window.height*window.stride;
-    std::unordered_map<std::uint64_t,HotRegion> regions;
-    regions.reserve(std::min<std::size_t>(world.particleCount(),4096));
-    for(const auto h:world.particles().activeHandles()) {
-        const auto* p=world.particles().get(h);
-        if(!p || p->temperature<=525.f) continue;
-        const float x=p->x()+.5f,y=p->y()+.5f;
-        const float margin=std::max(8.f,8.f/zoom);
+    const float margin=std::max(8.f,8.f/zoom);
+    static std::unordered_map<std::uint64_t,HotRegion> regions;
+    regions.clear();
+    const auto& slots=world.particles().slots();
+    const auto& grids=world.field().grids;
+    for(const auto& p:slots) {
+        if(!p.alive || p.temperature<=525.f) continue;
+        const float x=p.x()+.5f,y=p.y()+.5f;
         if(x<left-margin || x>right+margin || y<top-margin || y>bottom+margin) continue;
-        const auto key=(std::uint64_t(unsigned(p->x()/spacing))<<32)|unsigned(p->y()/spacing);
-        auto [it,inserted]=regions.try_emplace(key,HotRegion{x,y,p->temperature});
-        if(!inserted && p->temperature>it->second.temperature) it->second={x,y,p->temperature};
-        if(interpolate && (inserted || it->second.temperature==p->temperature) && p->owner>=0) {
-            const auto off=world.field().grids[p->owner].displayOffset();
+        const auto key=(std::uint64_t(unsigned(p.x()/spacing))<<32)|unsigned(p.y()/spacing);
+        auto [it,inserted]=regions.try_emplace(key,HotRegion{x,y,p.temperature});
+        if(!inserted && p.temperature>it->second.temperature) it->second={x,y,p.temperature};
+        if(interpolate && (inserted || it->second.temperature==p.temperature) && p.owner>=0) {
+            const auto off=grids[p.owner].displayOffset();
             it->second.x=x+off.x; it->second.y=y+off.y;
         }
     }
-    std::vector<HotRegion> visible; visible.reserve(regions.size());
+    if(regions.empty()) return;
+    static std::vector<HotRegion> visible;
+    visible.clear();
+    visible.reserve(regions.size());
     for(const auto& [key,region]:regions) { (void)key; visible.push_back(region); }
     constexpr std::size_t budget=2500;
     if(visible.size()>budget) {
@@ -140,26 +144,39 @@ void drawBlackbodyAuras(const sim::Simulation& world,PixelWindow window,float zo
 }
 
 void drawGasAuras(const sim::Simulation& world,PixelWindow window,float zoom,bool interpolate,unsigned frame,Texture2D aura) {
+    (void)frame;
     struct GasRegion { float x,y; float r,g,b; int count; bool fire; };
-    const int spacing=std::max(3,int(std::ceil(6.f/zoom)));
+    const int spacing=std::max(4,int(std::ceil(8.f/zoom)));
     const float left=window.left,top=window.top;
     const float right=left+window.width*window.stride,bottom=top+window.height*window.stride;
     const float margin=std::max(8.f,8.f/zoom);
-    std::unordered_map<std::uint64_t,GasRegion> regions;
-    regions.reserve(2048);
-    for(const auto h:world.particles().activeHandles()) {
-        const auto* p=world.particles().get(h);
-        if(!p || !sim::isGas(p->material)) continue;
-        float x=p->x()+.5f,y=p->y()+.5f;
+    static constexpr int Offset=-sim::MinMaterialId;
+    static const auto baseColors=[] {
+        std::array<Color,sim::MaterialCount+Offset> table{};
+        for(int i=0;i<sim::MaterialCount+Offset;++i)
+            table[i]=grain(static_cast<sim::Material>(i-Offset),1,0);
+        return table;
+    }();
+    static std::unordered_map<std::uint64_t,GasRegion> regions;
+    regions.clear();
+    const auto& slots=world.particles().slots();
+    const auto& grids=world.field().grids;
+    for(const auto& p:slots) {
+        if(!p.alive || !sim::isGas(p.material)) continue;
+        float x=p.x()+.5f,y=p.y()+.5f;
         if(x<left-margin || x>right+margin || y<top-margin || y>bottom+margin) continue;
-        if(interpolate && p->owner>=0) {
-            const auto off=world.field().grids[p->owner].displayOffset();
+        if(interpolate && p.owner>=0) {
+            const auto off=grids[p.owner].displayOffset();
             x+=off.x; y+=off.y;
         }
-        const auto key=(std::uint64_t(unsigned(p->x()/spacing))<<32)|unsigned(p->y()/spacing);
-        const bool isFire=p->material==sim::Material::Fire;
-        const float fireLife=(isFire && p->aux0>0) ? float(p->countdown)/float(p->aux0) : 1.f;
-        const Color c=grain(p->material,p->visualSeed,frame,0,false,fireLife);
+        const auto key=(std::uint64_t(unsigned(p.x()/spacing))<<32)|unsigned(p.y()/spacing);
+        const bool isFire=p.material==sim::Material::Fire;
+        Color c=baseColors[static_cast<std::size_t>(sim::materialId(p.material)+Offset)];
+        if(isFire && p.aux0>0) {
+            const float t=std::clamp(float(p.countdown)/float(p.aux0),0.f,1.f);
+            c=t>0.5f ? Color{255,static_cast<unsigned char>(135.f+105.f*(t-0.5f)*2.f),static_cast<unsigned char>(24.f+72.f*(t-0.5f)*2.f),200}
+                     : Color{static_cast<unsigned char>(202.f+53.f*t*2.f),static_cast<unsigned char>(34.f+101.f*t*2.f),20,175};
+        }
         auto [it,inserted]=regions.try_emplace(key,GasRegion{x,y,float(c.r),float(c.g),float(c.b),1,isFire});
         if(!inserted) {
             auto& reg=it->second;
@@ -167,7 +184,8 @@ void drawGasAuras(const sim::Simulation& world,PixelWindow window,float zoom,boo
             reg.fire |= isFire;
         }
     }
-    const std::size_t stride=std::max<std::size_t>(1,(regions.size()+3499)/3500);
+    if(regions.empty()) return;
+    const std::size_t stride=std::max<std::size_t>(1,(regions.size()+1799)/1800);
     const float maxCellGas=float(spacing*spacing);
     std::size_t idx=0;
     for(const auto& [key,region]:regions) {
@@ -179,8 +197,8 @@ void drawGasAuras(const sim::Simulation& world,PixelWindow window,float zoom,boo
                         static_cast<unsigned char>(region.g*inv),
                         static_cast<unsigned char>(region.b*inv),255};
         const float density=std::clamp(float(region.count)/std::max(1.f,maxCellGas*0.45f),0.f,1.f);
-        const float radius=std::max(region.fire ? 5.8f : 6.4f, float(spacing)*1.45f);
-        const float opacity=region.fire ? (0.34f + 0.24f*density) : (0.14f + 0.26f*std::sqrt(density));
+        const float radius=std::max(region.fire ? 6.4f : 7.2f, float(spacing)*1.5f);
+        const float opacity=region.fire ? (0.34f + 0.24f*density) : (0.15f + 0.26f*std::sqrt(density));
         DrawTexturePro(aura,{0,0,float(aura.width),float(aura.height)},
                        {cx-radius,cy-radius,2*radius,2*radius},{0,0},0,Fade(avg,opacity));
     }
@@ -570,7 +588,7 @@ void drawStarfield(Texture2D clouds,const Camera2D& camera,int width,int height)
 
 int main() {
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
-    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.18.9");
+    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.19.2");
     SetExitKey(KEY_NULL);
     SetWindowMinSize(670, 604);
     SetTargetFPS(60);
@@ -1133,14 +1151,15 @@ int main() {
             const auto* light=simulation.photonAt(wx,wy);
             const char* name="Empty";
             if(hovered) name=materialName(hovered->material);
-            if(hovered && hovered->material==sim::Material::Lava && hovered->phaseOrigin!=sim::Material{}) {
-                for(const auto& e:Elements) if(e.material==hovered->phaseOrigin) { name=TextFormat("LAVA (%s)",e.name); break; }
+            if(hovered && (hovered->material==sim::Material::Lava || hovered->material==sim::Material::GaseousRock) && hovered->phaseOrigin!=sim::Material{}) {
+                const char* prefixName = hovered->material==sim::Material::Lava ? "LAVA" : "GASEOUS ROCK";
+                for(const auto& e:Elements) if(e.material==hovered->phaseOrigin) { name=TextFormat("%s (%s)",prefixName,e.name); break; }
             }
             std::string prefix, wave, suffix;
             bool wavelengthWarning=false;
             if(light) {
                 if(hovered) prefix=TextFormat("%s %.1f C  +  ",name,hovered->temperature);
-                prefix+=TextFormat("PHOTON %d x%.0f  ",sim::PhotonElementId,light->weight);
+                prefix+=TextFormat("PHOTON x%.0f  ",light->weight);
                 const auto shown=photonWavelengthLabel(light->wavelength);
                 wave=shown.text; wavelengthWarning=shown.warning;
                 const auto count=simulation.photonCountAt(wx,wy);

@@ -45,4 +45,20 @@ int main() {
         if(p->material==Material::Pumice) { finalRadius+=std::hypot(p->x()+.5-cx,p->y()+.5-cy); ++remaining; }
     }
     if(remaining!=pumiceCount || finalRadius/remaining<=initialRadius/pumiceCount+2.0) {std::cerr<<"buoyancy "<<remaining<<" radius "<<initialRadius/pumiceCount<<" -> "<<finalRadius/remaining<<"\n";return 1;}
+
+    // Anar under a dense Steam layer must still drift outward through the gas.
+    Simulation anarGas(512,512);
+    anarGas.seedCenter();
+    anarGas.setRadiationEnabled(false); anarGas.setHeatConductivityScale(0);
+    for(int y=-6;y<=6;++y) for(int x=24;x<=52;++x)
+        anarGas.spawn(Material::Steam, cx+x, cy+y);
+    anarGas.eraseAt(cx+26, cy);
+    if(!anarGas.spawn(Material::Anar, cx+26, cy)) return 2;
+    const auto anarH = anarGas.planetoid().grid.at(cx+26, cy);
+    for(int i=0;i<120;++i) anarGas.step();
+    const auto* movedAnar = anarGas.particles().get(anarH);
+    if(!movedAnar || movedAnar->x() <= cx + 36) {
+        std::cerr << "anar through gas failed: x=" << (movedAnar ? movedAnar->x() : -1) << "\n";
+        return 3;
+    }
 }

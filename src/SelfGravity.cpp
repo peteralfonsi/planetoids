@@ -6,6 +6,7 @@
 #include <cmath>
 #include <map>
 #include <numbers>
+#include <unordered_map>
 #include <unordered_set>
 
 
@@ -125,49 +126,72 @@ void separate(Moment total, const ParticlePool& pool, const WorldGrid& world,
     for (auto& piece : pieces) bodies.push_back(std::move(piece));
 }
 
-std::vector<Moment> concentrations(const ParticlePool& pool, const WorldGrid& world, int threshold) {
-    using Key = std::pair<int,int>;
-    std::map<Key,Moment> bins;
-    for (auto h : pool.activeHandles()) {
-        const auto* p = pool.get(h);
-        if (!p || isSolid(p->material)) continue;
-        bins[{p->x()/Bin,p->y()/Bin}].include(h,*p);
+std::vector<Moment> concentrations(const ParticlePool& pool, const WorldGrid& world, int threshold, bool& hasGasOut) {
+    auto packKey = [](int bx, int by) -> std::uint32_t {
+        return (static_cast<std::uint32_t>(bx) << 16) | static_cast<std::uint32_t>(by);
+    };
+    std::unordered_map<std::uint32_t, Moment> allBins;
+    allBins.reserve(1024);
+    hasGasOut = false;
+    const auto& slots = pool.slots();
+    for (std::size_t idx = 0; idx < slots.size(); ++idx) {
+        const auto& p = slots[idx];
+        if (!p.alive || isSolid(p.material)) continue;
+        if (isGas(p.material)) hasGasOut = true;
+        const ParticleHandle h = makeHandle(static_cast<std::uint32_t>(idx), p.generation);
+        allBins[packKey(p.x() / Bin, p.y() / Bin)].include(h, p);
     }
-    // Include sparse edge cells once, without letting them connect regions.
-    // Traversal is deterministic if a fringe bin touches two components.
-    std::map<Key,Moment> fringe;
-    for (auto it=bins.begin(); it!=bins.end();) {
-        // Mass alone lets a single exceptionally dense meteor grain bridge
-        // large areas of otherwise dispersed debris. Require a few actual
-        // particles for a seed bin; sparse bins can still join a nearby body.
-        if (it->second.mass < 800 || it->second.members.size()<4) fringe.insert(bins.extract(it++));
-        else ++it;
+    // Separate seed bins from sparse fringe bins and sort seed keys so traversal
+    // order stays 100% deterministic.
+    std::vector<std::uint32_t> seedKeys;
+    seedKeys.reserve(allBins.size());
+    std::unordered_map<std::uint32_t, Moment> fringe;
+    fringe.reserve(allBins.size());
+    for (auto it = allBins.begin(); it != allBins.end();) {
+        if (it->second.mass < 800 || it->second.members.size() < 4) {
+            auto next = std::next(it);
+            fringe.emplace(it->first, std::move(it->second));
+            allBins.erase(it);
+            it = next;
+        } else {
+            seedKeys.push_back(it->first);
+            ++it;
+        }
     }
+    std::sort(seedKeys.begin(), seedKeys.end());
     std::vector<Moment> bodies;
     std::vector<unsigned char> pending;
-    std::vector<Key> queue;
-    while (!bins.empty()) {
+    std::vector<std::uint32_t> queue;
+    for (std::uint32_t startKey : seedKeys) {
+        auto startIt = allBins.find(startKey);
+        if (startIt == allBins.end()) continue;
         queue.clear();
-        queue.push_back(bins.begin()->first);
-        Moment total = bins.begin()->second;
-        bins.erase(bins.begin());
-        for (std::size_t i=0; i<queue.size(); ++i) {
-            const auto [x,y] = queue[i];
-            for (int j=y-1; j<=y+1; ++j) for (int k=x-1; k<=x+1; ++k) {
-                if (auto edge = fringe.find({k,j}); edge != fringe.end()) {
-                    total.add(edge->second);
-                    fringe.erase(edge);
+        queue.push_back(startKey);
+        Moment total = std::move(startIt->second);
+        allBins.erase(startIt);
+        for (std::size_t i = 0; i < queue.size(); ++i) {
+            const int x = static_cast<int>(queue[i] >> 16);
+            const int y = static_cast<int>(queue[i] & 0xFFFFU);
+            for (int j = y - 1; j <= y + 1; ++j) {
+                if (j < 0) continue;
+                for (int k = x - 1; k <= x + 1; ++k) {
+                    if (k < 0) continue;
+                    const std::uint32_t nk = packKey(k, j);
+                    if (auto edge = fringe.find(nk); edge != fringe.end()) {
+                        total.add(edge->second);
+                        fringe.erase(edge);
+                    }
+                    auto neighbor = allBins.find(nk);
+                    if (neighbor == allBins.end()) continue;
+                    queue.push_back(nk);
+                    total.add(neighbor->second);
+                    allBins.erase(neighbor);
                 }
-                auto neighbor = bins.find({k,j});
-                if (neighbor == bins.end()) continue;
-                queue.emplace_back(k,j);
-                total.add(neighbor->second);
-                bins.erase(neighbor);
             }
         }
-        if (total.mass >= threshold*100) separate(std::move(total),pool,world,threshold*100,bodies,pending);
+        if (total.mass >= threshold * 100) separate(std::move(total), pool, world, threshold * 100, bodies, pending);
     }
-    std::stable_sort(bodies.begin(),bodies.end(),[](const auto& a, const auto& b){ return a.mass > b.mass; });
+    std::stable_sort(bodies.begin(), bodies.end(), [](const auto& a, const auto& b) { return a.mass > b.mass; });
 
     return bodies;
 }
@@ -202,7 +226,8 @@ void Simulation::updateSources() {
 #endif
     auto& world = planetoid_.grid;
     auto& grids = planetoid_.field.grids;
-    const auto bodies = concentrations(particles_,world,settings_.formationMass);
+    bool anyGas = false;
+    const auto bodies = concentrations(particles_,world,settings_.formationMass,anyGas);
     struct Target {
         Moment matter;
         Cell center;
@@ -217,11 +242,10 @@ void Simulation::updateSources() {
     // Track which existing bodies have a non-gas core so detached gas clouds
     // cannot steal their identity or yank their gravicenter away from the core.
     std::unordered_set<std::uint64_t> hasCore;
-    if (!old.empty()) {
-        for (auto h : particles_.activeHandles()) {
-            const auto* p = particles_.get(h);
-            if (p && !isGas(p->material) && !isSolid(p->material) && old.contains(p->body))
-                hasCore.insert(p->body);
+    if (!old.empty() && anyGas) {
+        for (const auto& p : particles_.slots()) {
+            if (p.alive && !isGas(p.material) && !isSolid(p.material) && old.contains(p.body))
+                hasCore.insert(p.body);
         }
     }
 
@@ -334,26 +358,27 @@ void Simulation::updateSources() {
     // Retain existing gas-heavy light bodies whose diffuse atmosphere fell
     // below bin connectivity, as long as their core + inner-radius gas still
     // meets the formation threshold.
-    if (!old.empty()) {
-        std::unordered_set<ParticleHandle> claimed;
-        claimed.reserve(particles_.liveCount());
+    if (!old.empty() && anyGas) {
+        std::vector<std::uint8_t> claimed(particles_.slotCount(), 0);
         for (const auto& t : targets)
-            for (auto h : t.matter.members) claimed.insert(h);
+            for (auto h : t.matter.members) claimed[handleSlot(h)] = 1;
+        const auto& slots = particles_.slots();
         for (auto it = old.begin(); it != old.end(); ) {
             const auto id = it->first;
             const auto* g = it->second;
             const float inner = g->inner();
             Moment retained;
-            for (auto h : particles_.activeHandles()) {
-                if (claimed.contains(h)) continue;
-                const auto* p = particles_.get(h);
-                if (!p || isSolid(p->material)) continue;
-                const float d = std::hypot(float(p->x() - g->center.x), float(p->y() - g->center.y));
-                if (d >= inner) continue;
-                if (p->body == id || isGas(p->material)) retained.include(h, *p);
+            for (std::size_t idx = 0; idx < slots.size(); ++idx) {
+                if (claimed[idx]) continue;
+                const auto& p = slots[idx];
+                if (!p.alive || isSolid(p.material)) continue;
+                if (p.body != id && !isGas(p.material)) continue;
+                const float dx = float(p.x() - g->center.x), dy = float(p.y() - g->center.y);
+                if (dx * dx + dy * dy >= inner * inner) continue;
+                retained.include(makeHandle(static_cast<std::uint32_t>(idx), p.generation), p);
             }
             if (retained.mass >= std::int64_t(settings_.formationMass) * 100) {
-                for (auto h : retained.members) claimed.insert(h);
+                for (auto h : retained.members) claimed[handleSlot(h)] = 1;
                 const Cell c = stableCenter(retained);
                 targets.push_back({std::move(retained), c, id});
                 it = old.erase(it);
@@ -366,36 +391,39 @@ void Simulation::updateSources() {
         return a.matter.mass > b.matter.mass;
     });
     if (targets.size()>MaxBodies) targets.resize(MaxBodies);
-    std::unordered_set<ParticleHandle> assigned;
-    assigned.reserve(particles_.liveCount());
+    std::vector<std::uint8_t> assigned(anyGas ? particles_.slotCount() : 0, 0);
     for (auto& t : targets)
         for (auto h : t.matter.members) {
             particles_.get(h)->body = t.id;
-            assigned.insert(h);
+            if (anyGas) assigned[handleSlot(h)] = 1;
         }
     // Unconditionally count any gas inside a body's inner gravity radius onto
     // that body's mass without pulling its center of mass off the solid core.
-    if (!targets.empty()) {
-        std::vector<float> innerRadii(targets.size());
+    if (anyGas && !targets.empty()) {
+        std::vector<float> innerRadii2(targets.size());
         for (std::size_t i = 0; i < targets.size(); ++i) {
             const float m = targets[i].matter.mass / 100.f;
             const float s = std::min(4.f, m / MassPerStrength);
             const int r = std::clamp(int(std::lround(160 * std::sqrt(s))), 32, settings_.gravityRadius);
-            innerRadii[i] = 0.75f * float(r);
+            const float ir = 0.75f * float(r);
+            innerRadii2[i] = ir * ir;
         }
-        for (auto h : particles_.activeHandles()) {
-            if (assigned.contains(h)) continue;
-            auto* p = particles_.get(h);
-            if (!p || !isGas(p->material)) continue;
+        auto& slots = particles_.slots();
+        for (std::size_t idx = 0; idx < slots.size(); ++idx) {
+            if (assigned[idx]) continue;
+            auto& p = slots[idx];
+            if (!p.alive || !isGas(p.material)) continue;
             int best = -1;
-            float bestDist = 1e9f;
+            float bestDist2 = 1e18f;
             for (std::size_t i = 0; i < targets.size(); ++i) {
-                const float d = std::hypot(float(p->x() - targets[i].center.x), float(p->y() - targets[i].center.y));
-                if (d < innerRadii[i] && d < bestDist) { bestDist = d; best = int(i); }
+                const float dx = float(p.x() - targets[i].center.x);
+                const float dy = float(p.y() - targets[i].center.y);
+                const float d2 = dx * dx + dy * dy;
+                if (d2 < innerRadii2[i] && d2 < bestDist2) { bestDist2 = d2; best = int(i); }
             }
             if (best >= 0) {
-                targets[best].matter.mass += std::int64_t(std::lround(double(p->mass) * 100.0));
-                p->body = targets[best].id;
+                targets[best].matter.mass += std::int64_t(std::lround(double(p.mass) * 100.0));
+                p.body = targets[best].id;
             }
         }
     }

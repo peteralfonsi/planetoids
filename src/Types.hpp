@@ -30,36 +30,60 @@ enum class Material : std::int16_t {
     Iridium=25, Osmium=26, Lead=27, Sulfur=28, Cryolite=29,
     Steam=30, Oxygen=31, Nitrogen=32, Hydrogen=33, CO2=34, Helium=35,
     Fire=36, Smoke=37, Soot=38, Bomb=39, Plasma=40, Nova=41,
+    Ammonia=42, Methane=43, Chlorine=44, Gallium=45, Calorite=46,
     FrozenOil=-1, MoltenIron=-2, MoltenGold=-3, MoltenGlass=-4,
     MoltenPumice=-5, MoltenQuartz=-6, MoltenAnar=-7, MoltenCarbon=-8,
     MoltenSlurry=-9, MoltenClay=-10, MoltenGrail=-11,
     MoltenIridium=-12, MoltenOsmium=-13, MoltenLead=-14, MoltenSulfur=-15,
-
+    LiquidOxygen=-16, SolidOxygen=-17, LiquidNitrogen=-18, SolidNitrogen=-19,
+    LiquidHydrogen=-20, SolidHydrogen=-21, LiquidCO2=-22, DryIce=-23,
+    LiquidHelium=-24, SolidHelium=-25, LiquidAmmonia=-26, SolidAmmonia=-27,
+    LiquidMethane=-28, SolidMethane=-29, LiquidChlorine=-30, SolidChlorine=-31,
+    MoltenGallium=-32,
+    GaseousOil=-33, GaseousSulfur=-34, GaseousLead=-35, GaseousGallium=-36,
+    GaseousGlass=-37, GaseousQuartz=-38, GaseousIron=-39, GaseousGold=-40,
+    GaseousRock=-41, GaseousPumice=-42, GaseousClay=-43, GaseousSlurry=-44,
+    GaseousCarbon=-45, GaseousIridium=-46, GaseousOsmium=-47, GaseousAnar=-48,
+    GaseousGrail=-49,
 };
 // Photon uses the next element number but lives in the radiation layer,
 // not the material grid. Reserve the ID so later materials cannot reuse it.
 inline constexpr int PhotonElementId = 24;
-inline constexpr int MaterialCount = 42;
+inline constexpr int MaterialCount = 47;
+inline constexpr int MinMaterialId = -49;
 inline constexpr int materialId(Material m) { return static_cast<int>(m); }
-inline constexpr bool repelledByGravity(Material m) { return m==Material::Anar || m==Material::MoltenAnar; }
+inline constexpr bool repelledByGravity(Material m) {
+    return m == Material::Anar || m == Material::MoltenAnar || m == Material::GaseousAnar;
+}
 
 inline constexpr bool isSolid(Material material) {
     return material == Material::Adamantite || material == Material::Grail;
 }
 
 inline constexpr bool isGas(Material material) {
+    if (material <= Material::GaseousOil && material >= Material::GaseousGrail) return true;
     switch (material) {
         case Material::Steam: case Material::Oxygen: case Material::Nitrogen:
         case Material::Hydrogen: case Material::CO2: case Material::Helium:
         case Material::Fire: case Material::Smoke: case Material::Plasma:
+        case Material::Ammonia: case Material::Methane: case Material::Chlorine:
             return true;
         default: return false;
     }
 }
 
 inline constexpr bool isLiquid(Material material) {
-    return material == Material::Water || material == Material::Oil ||
-           material == Material::Lava || (material<=Material::MoltenIron && material>=Material::MoltenSulfur);
+    if (material == Material::Water || material == Material::Oil || material == Material::Lava ||
+        material == Material::MoltenGallium ||
+        (material <= Material::MoltenIron && material >= Material::MoltenSulfur)) return true;
+    switch (material) {
+        case Material::LiquidOxygen: case Material::LiquidNitrogen:
+        case Material::LiquidHydrogen: case Material::LiquidCO2:
+        case Material::LiquidHelium: case Material::LiquidAmmonia:
+        case Material::LiquidMethane: case Material::LiquidChlorine:
+            return true;
+        default: return false;
+    }
 }
 
 // These are deliberately game-oriented parameters, not SI material constants.
@@ -132,6 +156,42 @@ inline constexpr MaterialProperties properties(Material material) {
         case Material::Bomb: return {1.50f, 0.72f, 0.25f, 30.0f};
         case Material::Nova: return {1.50f, 0.75f, 0.25f, 30.0f};
         case Material::Plasma: return {0.015f, 0.55f, 0.0f, 0.0f, 0.0f};
+        case Material::Ammonia: return {0.072f, 0.32f, 0.0f, 0.0f, 0.0f};
+        case Material::Methane: return {0.068f, 0.32f, 0.0f, 0.0f, 0.0f};
+        case Material::Chlorine: return {0.26f, 0.35f, 0.0f, 0.0f, 0.0f};
+        case Material::Gallium: return {5.91f, 0.72f, 0.28f, 32.0f};
+        case Material::Calorite: return {3.20f, 0.72f, 0.28f, 32.0f};
+        case Material::MoltenGallium: return {6.10f, 0.45f, 0.20f, 0.0f, 0.05f};
+        case Material::LiquidOxygen: return {1.14f, 0.48f, 0.24f, 0.0f, 0.08f};
+        case Material::SolidOxygen: return {1.43f, 0.65f, 0.26f, 30.0f};
+        case Material::LiquidNitrogen: return {0.81f, 0.48f, 0.24f, 0.0f, 0.08f};
+        case Material::SolidNitrogen: return {1.03f, 0.65f, 0.26f, 30.0f};
+        case Material::LiquidHydrogen: return {0.071f, 0.50f, 0.20f, 0.0f, 0.10f};
+        case Material::SolidHydrogen: return {0.086f, 0.65f, 0.24f, 28.0f};
+        case Material::LiquidCO2: return {1.10f, 0.48f, 0.24f, 0.0f, 0.08f};
+        case Material::DryIce: return {1.56f, 0.65f, 0.28f, 32.0f};
+        case Material::LiquidHelium: return {0.125f, 0.52f, 0.18f, 0.0f, 0.12f};
+        case Material::SolidHelium: return {0.19f, 0.65f, 0.24f, 28.0f};
+        case Material::LiquidAmmonia: return {0.68f, 0.48f, 0.24f, 0.0f, 0.09f};
+        case Material::SolidAmmonia: return {0.82f, 0.65f, 0.26f, 30.0f};
+        case Material::LiquidMethane: return {0.42f, 0.48f, 0.22f, 0.0f, 0.09f};
+        case Material::SolidMethane: return {0.52f, 0.65f, 0.26f, 30.0f};
+        case Material::LiquidChlorine: return {1.56f, 0.46f, 0.24f, 0.0f, 0.07f};
+        case Material::SolidChlorine: return {2.03f, 0.65f, 0.28f, 30.0f};
+        case Material::GaseousOil: return {0.18f, 0.32f, 0.0f, 0.0f, 0.0f};
+        case Material::GaseousSulfur: return {0.22f, 0.34f, 0.0f, 0.0f, 0.0f};
+        case Material::GaseousLead: return {0.55f, 0.36f, 0.0f, 0.0f, 0.0f};
+        case Material::GaseousGallium: return {0.25f, 0.34f, 0.0f, 0.0f, 0.0f};
+        case Material::GaseousGlass: case Material::GaseousQuartz: return {0.20f, 0.34f, 0.0f, 0.0f, 0.0f};
+        case Material::GaseousIron: return {0.21f, 0.34f, 0.0f, 0.0f, 0.0f};
+        case Material::GaseousGold: return {0.52f, 0.36f, 0.0f, 0.0f, 0.0f};
+        case Material::GaseousRock: case Material::GaseousClay: case Material::GaseousSlurry:
+        case Material::GaseousPumice: return {0.20f, 0.34f, 0.0f, 0.0f, 0.0f};
+        case Material::GaseousCarbon: return {0.09f, 0.32f, 0.0f, 0.0f, 0.0f};
+        case Material::GaseousIridium: return {0.52f, 0.36f, 0.0f, 0.0f, 0.0f};
+        case Material::GaseousOsmium: return {0.54f, 0.36f, 0.0f, 0.0f, 0.0f};
+        case Material::GaseousAnar: return {0.04f, 0.35f, 0.0f, 0.0f, 0.0f};
+        case Material::GaseousGrail: return {0.30f, 0.35f, 0.0f, 0.0f, 0.0f};
     }
     return {1.0f, 0.5f, 0.3f};
 }
@@ -150,42 +210,82 @@ inline constexpr ThermalProperties thermalProperties(Material m) {
         case Material::Osmium: return {88.f,.13f,3033,-274,Material::MoltenOsmium};
         case Material::Lead: return {35.f,.128f,327,-274,Material::MoltenLead};
         case Material::Sulfur: return {.27f,.71f,115,-274,Material::MoltenSulfur};
+        case Material::Gallium: return {40.6f,.371f,29.8f,-274,Material::MoltenGallium};
         // Fantasy heat sink: permanently at absolute zero, without melting.
         case Material::Cryolite: return {20.f,.8f,10001,-274,{},{},-273.15f};
-        case Material::MoltenIridium: return {100.f,.18f,10001,2446,{},Material::Iridium,2500};
-        case Material::MoltenOsmium: return {70.f,.18f,10001,3033,{},Material::Osmium,3100};
-        case Material::MoltenLead: return {20.f,.16f,10001,327,{},Material::Lead,350};
-        case Material::MoltenSulfur: return {.2f,.8f,10001,115,{},Material::Sulfur,130};
+        // Radiogenic heat-source counterpart to Cryolite: gently self-heats toward 1600 C.
+        case Material::Calorite: return {12.f,.9f,10001,-274,{},{},1600.f};
+        case Material::MoltenIridium: return {100.f,.18f,4428,2446,Material::GaseousIridium,Material::Iridium,2500};
+        case Material::MoltenOsmium: return {70.f,.18f,5012,3033,Material::GaseousOsmium,Material::Osmium,3100};
+        case Material::MoltenLead: return {20.f,.16f,1749,327,Material::GaseousLead,Material::Lead,350};
+        case Material::MoltenSulfur: return {.2f,.8f,445,115,Material::GaseousSulfur,Material::Sulfur,130};
+        case Material::MoltenGallium: return {29.f,.40f,2400,29.8f,Material::GaseousGallium,Material::Gallium,45};
         case Material::Bremsstrahlite: return {2.f,.8f};
         case Material::Ice: return {2.2f,2.1f,0,-274,Material::Water,{},-10};
         case Material::FrozenOil: return {.2f,1.8f,-30,-274,Material::Oil,{},-40};
         case Material::Carbon: return {1.f,.7f,3550,-274,Material::MoltenCarbon};
         case Material::Glass: case Material::Obsidian: return {1.f,.8f,1400,-274,Material::MoltenGlass};
-        case Material::Lava: return {1.5f,1.2f,10001,1200,{},Material::Basalt,1300};
-        case Material::MoltenIron: return {40.f,.8f,10001,1538,{},Material::Iron,1600};
-        case Material::MoltenGold: return {100.f,.16f,10001,1064,{},Material::Gold,1100};
-        case Material::MoltenGlass: return {1.f,1.f,10001,1400,{},Material::Glass,1750};
-        case Material::MoltenQuartz: return {2.f,1.f,10001,1710,{},Material::Quartz,1800};
-        case Material::MoltenPumice: return {.4f,1.f,10001,1200,{},Material::Pumice,1300};
-        case Material::MoltenAnar: return {.3f,1.f,10001,6000,{},Material::Anar,6100};
-        case Material::MoltenCarbon: return {1.f,1.f,10001,3550,{},Material::Carbon,3600};
-        case Material::MoltenClay: return {1.f,1.f,10001,1700,{},Material::Clay,1800};
-        case Material::MoltenSlurry: return {1.f,1.f,10001,1200,{},Material::Slurry,1300};
-        case Material::MoltenGrail: return {10.f,1.f,10001,9000,{},Material::Grail,9100};
+        case Material::Lava: return {1.5f,1.2f,3000,1200,Material::GaseousRock,Material::Basalt,1300};
+        case Material::MoltenIron: return {40.f,.8f,2862,1538,Material::GaseousIron,Material::Iron,1600};
+        case Material::MoltenGold: return {100.f,.16f,2970,1064,Material::GaseousGold,Material::Gold,1100};
+        case Material::MoltenGlass: return {1.f,1.f,2230,1400,Material::GaseousGlass,Material::Glass,1750};
+        case Material::MoltenQuartz: return {2.f,1.f,2950,1710,Material::GaseousQuartz,Material::Quartz,1800};
+        case Material::MoltenPumice: return {.4f,1.f,2900,1200,Material::GaseousPumice,Material::Pumice,1300};
+        case Material::MoltenAnar: return {.3f,1.f,8000,6000,Material::GaseousAnar,Material::Anar,6100};
+        case Material::MoltenCarbon: return {1.f,1.f,4827,3550,Material::GaseousCarbon,Material::Carbon,3600};
+        case Material::MoltenClay: return {1.f,1.f,3000,1700,Material::GaseousClay,Material::Clay,1800};
+        case Material::MoltenSlurry: return {1.f,1.f,2800,1200,Material::GaseousSlurry,Material::Slurry,1300};
+        case Material::MoltenGrail: return {10.f,1.f,9500,9000,Material::GaseousGrail,Material::Grail,9100};
         case Material::Water: return {.6f,4.18f,100,0,Material::Steam,Material::Ice};
         case Material::Steam: return {.025f,2.0f,10001,100,{},Material::Water,120.f};
-        case Material::Oxygen: return {.026f,.92f,10001,-274,{},{},20.f};
-        case Material::Nitrogen: return {.025f,1.04f,10001,-274,{},{},20.f};
-        case Material::Hydrogen: return {.18f,14.3f,10001,-274,{},{},20.f};
-        case Material::CO2: return {.016f,.84f,10001,-274,{},{},20.f};
-        case Material::Helium: return {.15f,5.19f,10001,-274,{},{},20.f};
+        case Material::Oxygen: return {.026f,.92f,10001,-183.f,{},Material::LiquidOxygen,20.f};
+        case Material::LiquidOxygen: return {.15f,1.70f,-183.f,-218.8f,Material::Oxygen,Material::SolidOxygen,-195.f};
+        case Material::SolidOxygen: return {.35f,1.25f,-218.8f,-274,Material::LiquidOxygen,{},-230.f};
+        case Material::Nitrogen: return {.025f,1.04f,10001,-195.8f,{},Material::LiquidNitrogen,20.f};
+        case Material::LiquidNitrogen: return {.14f,2.04f,-195.8f,-210.f,Material::Nitrogen,Material::SolidNitrogen,-200.f};
+        case Material::SolidNitrogen: return {.30f,1.50f,-210.f,-274,Material::LiquidNitrogen,{},-225.f};
+        case Material::Hydrogen: return {.18f,14.3f,10001,-252.9f,{},Material::LiquidHydrogen,20.f};
+        case Material::LiquidHydrogen: return {.10f,9.67f,-252.9f,-259.2f,Material::Hydrogen,Material::SolidHydrogen,-256.f};
+        case Material::SolidHydrogen: return {.25f,4.0f,-259.2f,-274,Material::LiquidHydrogen,{},-265.f};
+        case Material::CO2: return {.016f,.84f,10001,-56.6f,{},Material::LiquidCO2,20.f};
+        case Material::LiquidCO2: return {.10f,1.95f,-56.6f,-78.5f,Material::CO2,Material::DryIce,-65.f};
+        case Material::DryIce: return {.25f,1.20f,-78.5f,-274,Material::LiquidCO2,{},-95.f};
+        case Material::Helium: return {.15f,5.19f,10001,-268.9f,{},Material::LiquidHelium,20.f};
+        case Material::LiquidHelium: return {.02f,4.5f,-268.9f,-272.2f,Material::Helium,Material::SolidHelium,-270.f};
+        case Material::SolidHelium: return {.15f,2.5f,-272.2f,-274,Material::LiquidHelium,{},-273.f};
+        case Material::Ammonia: return {.025f,2.10f,10001,-33.3f,{},Material::LiquidAmmonia,20.f};
+        case Material::LiquidAmmonia: return {.50f,4.70f,-33.3f,-77.7f,Material::Ammonia,Material::SolidAmmonia,-50.f};
+        case Material::SolidAmmonia: return {.90f,2.20f,-77.7f,-274,Material::LiquidAmmonia,{},-95.f};
+        case Material::Methane: return {.033f,2.22f,10001,-161.5f,{},Material::LiquidMethane,20.f};
+        case Material::LiquidMethane: return {.19f,3.48f,-161.5f,-182.5f,Material::Methane,Material::SolidMethane,-170.f};
+        case Material::SolidMethane: return {.40f,2.10f,-182.5f,-274,Material::LiquidMethane,{},-195.f};
+        case Material::Chlorine: return {.009f,.48f,10001,-34.0f,{},Material::LiquidChlorine,20.f};
+        case Material::LiquidChlorine: return {.13f,.95f,-34.0f,-101.5f,Material::Chlorine,Material::SolidChlorine,-60.f};
+        case Material::SolidChlorine: return {.50f,.60f,-101.5f,-274,Material::LiquidChlorine,{},-120.f};
+        case Material::GaseousOil: return {.03f,1.8f,10001,300,{},Material::Oil,350};
+        case Material::GaseousSulfur: return {.03f,.75f,10001,445,{},Material::MoltenSulfur,500};
+        case Material::GaseousLead: return {.05f,.15f,10001,1749,{},Material::MoltenLead,1850};
+        case Material::GaseousGallium: return {.06f,.35f,10001,2400,{},Material::MoltenGallium,2500};
+        case Material::GaseousGlass: return {.04f,.9f,10001,2230,{},Material::MoltenGlass,2350};
+        case Material::GaseousQuartz: return {.04f,.9f,10001,2950,{},Material::MoltenQuartz,3050};
+        case Material::GaseousIron: return {.08f,.6f,10001,2862,{},Material::MoltenIron,2950};
+        case Material::GaseousGold: return {.08f,.16f,10001,2970,{},Material::MoltenGold,3050};
+        case Material::GaseousRock: return {.04f,1.0f,10001,3000,{},Material::Lava,3150};
+        case Material::GaseousPumice: return {.04f,1.0f,10001,2900,{},Material::MoltenPumice,3000};
+        case Material::GaseousClay: return {.04f,1.0f,10001,3000,{},Material::MoltenClay,3100};
+        case Material::GaseousSlurry: return {.04f,1.0f,10001,2800,{},Material::MoltenSlurry,2900};
+        case Material::GaseousCarbon: return {.06f,1.0f,10001,4827,{},Material::MoltenCarbon,4950};
+        case Material::GaseousIridium: return {.08f,.18f,10001,4428,{},Material::MoltenIridium,4550};
+        case Material::GaseousOsmium: return {.08f,.18f,10001,5012,{},Material::MoltenOsmium,5150};
+        case Material::GaseousAnar: return {.05f,1.0f,10001,8000,{},Material::MoltenAnar,8150};
+        case Material::GaseousGrail: return {.10f,1.0f,10001,9500,{},Material::MoltenGrail,9600};
         case Material::Fire: return {.45f,35.0f,7000.f,-274,Material::Plasma,{},900.f};
         case Material::Smoke: return {.03f,1.0f,10001,-274,{},{},180.f};
         case Material::Soot: return {.5f,.71f,3550,-274,Material::MoltenCarbon,{},20.f};
         case Material::Bomb: return {.4f,1.0f,10001,-274,{},{},20.f};
         case Material::Nova: return {.5f,1.0f,10001,-274,{},{},20.f};
         case Material::Plasma: return {.80f,60.0f,10001,-274,{},{},8000.f};
-        case Material::Oil: return {.15f,1.9f,10001,-30,{},Material::FrozenOil};
+        case Material::Oil: return {.15f,1.9f,300,-30,Material::GaseousOil,Material::FrozenOil};
         case Material::Iron: return {80.f,.45f,1538,-274,Material::MoltenIron};
         case Material::Gold: return {317.f,.129f,1064,-274,Material::MoltenGold};
         case Material::Sand: return {2.f,.83f,1700,-274,Material::MoltenGlass};
@@ -223,9 +323,16 @@ inline constexpr OpticalProperties opticalProperties(Material m) {
         case Material::Smoke: return {.55f,.15f};
         case Material::Fire: return {.90f,.02f};
         case Material::Plasma: return {.92f,.02f};
+        case Material::LiquidOxygen: case Material::LiquidNitrogen:
+        case Material::LiquidHydrogen: case Material::LiquidCO2:
+        case Material::LiquidHelium: case Material::LiquidAmmonia:
+        case Material::LiquidMethane: return {.80f,.04f};
+        case Material::LiquidChlorine: return {.65f,.06f};
+        case Material::Chlorine: return {.88f,.05f};
         case Material::Oxygen: case Material::Nitrogen: case Material::Hydrogen:
-        case Material::CO2: case Material::Helium: return {.97f,.01f};
-        default: return {0.f,0.f};
+        case Material::CO2: case Material::Helium:
+        case Material::Ammonia: case Material::Methane: return {.97f,.01f};
+        default: return isGas(m) ? OpticalProperties{.80f,.08f} : OpticalProperties{0.f,0.f};
     }
 }
 

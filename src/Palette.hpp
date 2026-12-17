@@ -62,6 +62,12 @@ inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsign
         case sim::Material::Lead: return rgb(68+v,75+v,89+v);
         case sim::Material::Sulfur: return rgb(213+v,190+v,59+v/2);
         case sim::Material::Cryolite: return rgb(190+v/2,215+v/2,235+v/2);
+        case sim::Material::Calorite: {
+            const int ember = int(std::lround(14.f * std::sin((frame * 0.22f) + float(x % 31U))));
+            return rgb(std::clamp(202 + v + ember, 0, 255),
+                       std::clamp(68 + v / 2 + ember / 2, 0, 255),
+                       std::clamp(34 + v / 2, 0, 255));
+        }
         // Gases render as low-opacity core pixels paired with soft radial auras.
         case sim::Material::Steam: return rgba(156+v/2,204+v/2,245+v/3,78);
         case sim::Material::Oxygen: return rgba(96+v/2,210+v/2,228+v/3,64);
@@ -97,6 +103,44 @@ inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsign
             const int pulse = ((int((x + frame * 13U) % 19U) - 9) * 3);
             return rgba(std::clamp(196+v/2+pulse,0,255), std::clamp(74+v/2+pulse/2,0,255), 255, 205);
         }
+        case sim::Material::Ammonia: return rgba(88+v/2, 74+v/2, 188+v/3, 72);
+        case sim::Material::Methane: return rgba(196+v/2, 148+v/2, 108+v/2, 68);
+        case sim::Material::Chlorine: return rgba(124+v/2, 212+v/2, 86+v/2, 76);
+        case sim::Material::Gallium: {
+            const bool glint = ((x + frame * 5U) % 73U) == 0U;
+            return glint ? rgb(118, 255, 168) : rgb(158+v, 184+v, 170+v);
+        }
+        case sim::Material::MoltenGallium: return rgb(174+v, 202+v, 186+v);
+        case sim::Material::LiquidOxygen: return rgb(112+v/2, 186+v/2, 240+v/3);
+        case sim::Material::SolidOxygen: return rgb(155+v/2, 210+v/2, 248+v/3);
+        case sim::Material::LiquidNitrogen: return rgb(162+v/2, 174+v/2, 224+v/2);
+        case sim::Material::SolidNitrogen: return rgb(192+v/2, 200+v/2, 236+v/2);
+        case sim::Material::LiquidHydrogen: return rgb(232+v/3, 176+v/2, 228+v/2);
+        case sim::Material::SolidHydrogen: return rgb(240+v/3, 205+v/3, 238+v/3);
+        case sim::Material::LiquidCO2: return rgb(142+v/2, 158+v/2, 140+v/2);
+        case sim::Material::DryIce: return rgb(214+v/2, 222+v/2, 216+v/2);
+        case sim::Material::LiquidHelium: return rgb(240+v/3, 232+v/3, 174+v/2);
+        case sim::Material::SolidHelium: return rgb(246+v/3, 240+v/3, 204+v/3);
+        case sim::Material::LiquidAmmonia: return rgb(78+v/2, 66+v/2, 180+v/2);
+        case sim::Material::SolidAmmonia: return rgb(122+v/2, 112+v/2, 206+v/2);
+        case sim::Material::LiquidMethane: return rgb(186+v/2, 134+v/2, 92+v/2);
+        case sim::Material::SolidMethane: return rgb(206+v/2, 166+v/2, 128+v/2);
+        case sim::Material::LiquidChlorine: return rgb(138+v/2, 198+v/2, 62+v/2);
+        case sim::Material::SolidChlorine: return rgb(176+v/2, 222+v/2, 112+v/2);
+        case sim::Material::GaseousOil: return rgba(164+v/2, 182+v/2, 82+v/2, 74);
+        case sim::Material::GaseousSulfur: return rgba(226+v/2, 188+v/2, 66+v/2, 78);
+        case sim::Material::GaseousLead: return rgba(186+v/2, 122+v/2, 108+v/2, 76);
+        case sim::Material::GaseousGallium: return rgba(164+v/2, 214+v/2, 188+v/2, 76);
+        case sim::Material::GaseousGlass: case sim::Material::GaseousQuartz: return rgba(214+v/2, 162+v/2, 134+v/2, 74);
+        case sim::Material::GaseousIron: return rgba(222+v/2, 128+v/2, 74+v/2, 78);
+        case sim::Material::GaseousGold: return rgba(242+v/3, 192+v/2, 88+v/2, 78);
+        case sim::Material::GaseousRock: case sim::Material::GaseousPumice:
+        case sim::Material::GaseousClay: case sim::Material::GaseousSlurry: return rgba(228+v/2, 118+v/2, 68+v/2, 80);
+        case sim::Material::GaseousCarbon: return rgba(168+v/2, 102+v/2, 84+v/2, 76);
+        case sim::Material::GaseousIridium: return rgba(228+v/2, 174+v/2, 194+v/2, 76);
+        case sim::Material::GaseousOsmium: return rgba(218+v/2, 180+v/2, 168+v/2, 76);
+        case sim::Material::GaseousAnar: return rgba(238+v/3, 232+v/3, 210+v/3, 74);
+        case sim::Material::GaseousGrail: return rgba(88+v/2, 216+v/2, 242+v/3, 82);
         case sim::Material::MoltenIridium: return rgb(220+v,155+v,172+v);
         case sim::Material::MoltenOsmium: return rgb(214+v,166+v,149+v);
         case sim::Material::MoltenLead: return rgb(194+v,105+v,87+v);
@@ -194,7 +238,7 @@ constexpr Element Elements[] = {
     {sim::Material::Osmium, Powders, "OSMIUM"},
     {sim::Material::Lead, Powders, "LEAD"},
     {sim::Material::Sulfur, Powders, "SULFUR"},
-    {sim::Material::Cryolite, Powders, "CRYOLITE"},
+    {sim::Material::Cryolite, Radioactive, "CRYOLITE"},
     {sim::Material::Steam, Gases, "STEAM"},
     {sim::Material::Oxygen, Gases, "OXYGEN"},
     {sim::Material::Nitrogen, Gases, "NITROGEN"},
@@ -207,6 +251,11 @@ constexpr Element Elements[] = {
     {sim::Material::Soot, Powders, "SOOT"},
     {sim::Material::Bomb, Explosives, "BOMB"},
     {sim::Material::Nova, Explosives, "NOVA"},
+    {sim::Material::Ammonia, Gases, "AMMONIA"},
+    {sim::Material::Methane, Gases, "METHANE"},
+    {sim::Material::Chlorine, Gases, "CHLORINE"},
+    {sim::Material::Gallium, Powders, "GALLIUM"},
+    {sim::Material::Calorite, Radioactive, "CALORITE"},
 };
 
 inline const char* materialName(sim::Material m) {
@@ -228,6 +277,40 @@ inline const char* materialName(sim::Material m) {
         case sim::Material::MoltenOsmium: return "MOLTEN OSMIUM";
         case sim::Material::MoltenLead: return "MOLTEN LEAD";
         case sim::Material::MoltenSulfur: return "MOLTEN SULFUR";
+        case sim::Material::MoltenGallium: return "MOLTEN GALLIUM";
+        case sim::Material::LiquidOxygen: return "LIQUID OXYGEN";
+        case sim::Material::SolidOxygen: return "SOLID OXYGEN";
+        case sim::Material::LiquidNitrogen: return "LIQUID NITROGEN";
+        case sim::Material::SolidNitrogen: return "SOLID NITROGEN";
+        case sim::Material::LiquidHydrogen: return "LIQUID HYDROGEN";
+        case sim::Material::SolidHydrogen: return "SOLID HYDROGEN";
+        case sim::Material::LiquidCO2: return "LIQUID CO2";
+        case sim::Material::DryIce: return "DRY ICE";
+        case sim::Material::LiquidHelium: return "LIQUID HELIUM";
+        case sim::Material::SolidHelium: return "SOLID HELIUM";
+        case sim::Material::LiquidAmmonia: return "LIQUID AMMONIA";
+        case sim::Material::SolidAmmonia: return "SOLID AMMONIA";
+        case sim::Material::LiquidMethane: return "LIQUID METHANE";
+        case sim::Material::SolidMethane: return "SOLID METHANE";
+        case sim::Material::LiquidChlorine: return "LIQUID CHLORINE";
+        case sim::Material::SolidChlorine: return "SOLID CHLORINE";
+        case sim::Material::GaseousOil: return "GASEOUS OIL";
+        case sim::Material::GaseousSulfur: return "GASEOUS SULFUR";
+        case sim::Material::GaseousLead: return "GASEOUS LEAD";
+        case sim::Material::GaseousGallium: return "GASEOUS GALLIUM";
+        case sim::Material::GaseousGlass: return "GASEOUS GLASS";
+        case sim::Material::GaseousQuartz: return "GASEOUS QUARTZ";
+        case sim::Material::GaseousIron: return "GASEOUS IRON";
+        case sim::Material::GaseousGold: return "GASEOUS GOLD";
+        case sim::Material::GaseousRock: return "GASEOUS ROCK";
+        case sim::Material::GaseousPumice: return "GASEOUS PUMICE";
+        case sim::Material::GaseousClay: return "GASEOUS CLAY";
+        case sim::Material::GaseousSlurry: return "GASEOUS SLURRY";
+        case sim::Material::GaseousCarbon: return "GASEOUS CARBON";
+        case sim::Material::GaseousIridium: return "GASEOUS IRIDIUM";
+        case sim::Material::GaseousOsmium: return "GASEOUS OSMIUM";
+        case sim::Material::GaseousAnar: return "GASEOUS ANAR";
+        case sim::Material::GaseousGrail: return "GASEOUS GRAIL";
         default: return "UNKNOWN";
     }
 }
@@ -239,20 +322,41 @@ class Palette {
     std::array<Texture2D, std::size(Elements)> tiles{};
     int scroll = 0;
     int phase=0;
-    int radiationSlot=0;
+    bool photonSelected_=false;
     float targetTemperature_=20.f;
     double photonWeight_=1.;
     int meteorCount_=3;
     static constexpr int PhaseWidth=112;
-    static Rectangle phaseBox(int i,int w,int h) { return {float(w-PhaseWidth+8),float(h-Strip+9+i*20),float(PhaseWidth-16),16}; }
+    static Rectangle phaseBox(int i,int w,int h) { return {float(w-PhaseWidth+8),float(h-Strip+4+i*16),float(PhaseWidth-16),14}; }
     sim::Material variant(sim::Material base) const {
         if(!phase) return base;
-        const auto t=sim::thermalProperties(base);
-        const auto other=phase==1 ? (sim::isLiquid(base)?t.coolInto:sim::Material{})
-                                  : (!sim::isLiquid(base)?t.heatInto:sim::Material{});
-        if(other==sim::Material{} || (phase==1 && sim::isLiquid(other)) ||
-           (phase==2 && !sim::isLiquid(other))) return base;
-        return other;
+        if(phase==1) {
+            if(!sim::isLiquid(base) && !sim::isGas(base)) return base;
+            sim::Material cur=base;
+            for(int step=0;step<2;++step) {
+                const auto next=sim::thermalProperties(cur).coolInto;
+                if(next==sim::Material{}) break;
+                cur=next;
+                if(!sim::isLiquid(cur) && !sim::isGas(cur)) return cur;
+            }
+            return base;
+        }
+        if(phase==2) {
+            if(sim::isLiquid(base)) return base;
+            const auto t=sim::thermalProperties(base);
+            const auto next=sim::isGas(base) ? t.coolInto : t.heatInto;
+            return (next!=sim::Material{} && sim::isLiquid(next)) ? next : base;
+        }
+        // phase == 3: GASEOUS
+        if(sim::isGas(base)) return base;
+        sim::Material cur=base;
+        for(int step=0;step<2;++step) {
+            const auto next=sim::thermalProperties(cur).heatInto;
+            if(next==sim::Material{}) break;
+            cur=next;
+            if(sim::isGas(cur)) return cur;
+        }
+        return base;
     }
     unsigned lastFrame = 0;
     static Rectangle tab(int i) { return {14, float(74 + i * 26), Sidebar - 28, 24}; }
@@ -270,6 +374,7 @@ class Palette {
         return size;
     }
     void refresh(int i, unsigned frame) {
+        if (!tiles[i].id) return;
         std::array<Color, Tile / 2 * (TileHeight / 2)> data;
         for (unsigned j = 0; j < data.size(); ++j) {
             Color c = grain(variant(Elements[i].material), j + 1, frame);
@@ -290,7 +395,7 @@ public:
     }
     int thermalSign() const { return category==Tools ? (selected[Tools]==0 ? 1 : selected[Tools]==1 ? -1 : 0) : 0; }
     bool isToolCategory() const { return category==Tools; }
-    bool photonTool() const { return category==Radioactive && radiationSlot==0; }
+    bool photonTool() const { return category==Radioactive && photonSelected_; }
     bool setTemperatureTool() const { return category==Tools && selected[Tools]==8; }
     float targetTemperature() const { return targetTemperature_; }
     void setTargetTemperature(float t) { targetTemperature_=std::clamp(t,sim::MinTemperature,sim::MaxTemperature); }
@@ -302,8 +407,8 @@ public:
         if(mouse.x>=w-PhaseWidth || mouse.y<h-Strip || mouse.x<Sidebar) return 0;
         if(category==Tools && CheckCollisionPointRec(mouse,tile(8,h))) return 1;
         if(category==Tools && CheckCollisionPointRec(mouse,tile(9,h))) return 4;
-        if(category==Radioactive && CheckCollisionPointRec(mouse,tile(0,h))) return 2;
-        if(category==Radioactive && CheckCollisionPointRec(mouse,tile(1,h))) return 3;
+        if(category==Radioactive && CheckCollisionPointRec(mouse,tile(0,h))) return 3;
+        if(category==Radioactive && CheckCollisionPointRec(mouse,tile(1,h))) return 2;
         return 0;
     }
     bool pushing() const { return category == Tools && selected[Tools] == 5; }
@@ -335,7 +440,12 @@ public:
     void unload() { for (auto texture : tiles) UnloadTexture(texture); }
     sim::Material paintBase() const { return Elements[selected[(category == Tools || photonTool()) ? Powders : category]].material; }
     sim::Material paintMaterial() const { return variant(paintBase()); }
-    sim::Material paintOrigin() const { return paintMaterial()==sim::Material::Lava && paintBase()!=sim::Material::Lava ? paintBase() : sim::Material{}; }
+    sim::Material paintOrigin() const {
+        const auto m=paintMaterial();
+        const auto b=paintBase();
+        if((m==sim::Material::Lava || m==sim::Material::GaseousRock) && b!=sim::Material::Lava) return b;
+        return sim::Material{};
+    }
     void input(Vector2 mouse, int w, int h, bool click) {
         for (int i = 0; i < int(selected.size()); ++i) {
             if (click && CheckCollisionPointRec(mouse, tab(i))) {
@@ -344,7 +454,7 @@ public:
             }
         }
         if(mouse.x>=w-PhaseWidth && mouse.y>=h-Strip) {
-            for(int i=1;i<=2;++i) if(click && CheckCollisionPointRec(mouse,phaseBox(i-1,w,h))) {
+            for(int i=1;i<=3;++i) if(click && CheckCollisionPointRec(mouse,phaseBox(i-1,w,h))) {
                 phase=phase==i ? 0 : i;
                 for(int n=0;n<int(tiles.size());++n) refresh(n,lastFrame);
             }
@@ -360,16 +470,17 @@ public:
             const auto wheel = GetMouseWheelMoveV();
             scroll = std::clamp(scroll - int(std::round((wheel.x + wheel.y) * 52)), 0, overflow);
         }
-        if(category==Radioactive && click && CheckCollisionPointRec(mouse,tile(0,h))) radiationSlot=0;
+        if(category==Radioactive && click && CheckCollisionPointRec(mouse,tile(1,h))) { photonSelected_=true; return; }
         if (category == Tools) {
             for (int i = 0; i < count; ++i)
                 if (click && CheckCollisionPointRec(mouse, tile(i, h))) selected[Tools] = i;
             return;
         }
-        int slot = category==Radioactive ? 1 : 0;
+        int slot = 0;
         for (int i = 0; i < int(tiles.size()); ++i) {
             if (Elements[i].category != category) continue;
-            if (click && CheckCollisionPointRec(mouse, tile(slot, h))) { selected[category] = i; if(category==Radioactive) radiationSlot=1; }
+            if (category == Radioactive && slot == 1) ++slot; // reserve slot 1 for PHOTON (24) after BREMS (23)
+            if (click && CheckCollisionPointRec(mouse, tile(slot, h))) { selected[category] = i; if(category==Radioactive) photonSelected_=false; }
             ++slot;
         }
     }
@@ -380,7 +491,7 @@ public:
         DrawLine(Sidebar - 1, 0, Sidebar - 1, h, PanelEdge);
         DrawLine(Sidebar, h - Strip, w, h - Strip, PanelEdge);
         label("PLANETOIDS", 16, 14, TextMain, 26);
-        label("0.18.9", 148, 19, Accent, 18);
+        label("0.19.2", 148, 19, Accent, 18);
         label("PALETTE", 16, 51, TextMuted);
         for (int i = 0; i < int(selected.size()); ++i) {
             auto rect = tab(i);
@@ -411,19 +522,20 @@ public:
             }
         }
         if(category==Radioactive) {
-            const auto r=tile(0,h);
+            const auto r=tile(1,h);
             DrawRectangleRec(r,Color{86,50,135,255});
             const char* caption=TextFormat("PHOTON %d",sim::PhotonElementId);
             const int fs=fitFont(caption,Tile-4);
             label(caption,int(r.x)+(Tile-width(caption,fs))/2,int(r.y)+(TileHeight-fs)/2,WHITE,fs);
-            if(radiationSlot==0) DrawRectangleLinesEx({r.x-2,r.y-2,Tile+4,TileHeight+4},2,Accent);
+            if(photonSelected_) DrawRectangleLinesEx({r.x-2,r.y-2,Tile+4,TileHeight+4},2,Accent);
             else if(CheckCollisionPointRec(mouse,r)) DrawRectangleLinesEx(r,1,Accent);
         }
-        int slot = category==Radioactive ? 1 : 0;
+        int slot = 0;
         for (int i = 0; i < int(tiles.size()); ++i) {
             const auto& e = Elements[i];
             if (e.category != category) continue;
-            if ((e.material == sim::Material::Adamantite || e.material == sim::Material::Quartz || e.material == sim::Material::Glass || e.material == sim::Material::Obsidian || e.material == sim::Material::Iridium || e.material == sim::Material::Osmium || e.material == sim::Material::Nova) && frame != lastFrame) refresh(i, frame);
+            if (category == Radioactive && slot == 1) ++slot;
+            if ((e.material == sim::Material::Adamantite || e.material == sim::Material::Quartz || e.material == sim::Material::Glass || e.material == sim::Material::Obsidian || e.material == sim::Material::Iridium || e.material == sim::Material::Osmium || e.material == sim::Material::Nova || e.material == sim::Material::Gallium || e.material == sim::Material::Calorite) && frame != lastFrame) refresh(i, frame);
             const Rectangle r = tile(slot++, h);
             const int x = int(r.x), y = int(r.y);
             DrawTextureEx(tiles[i], {r.x, r.y}, 0, 2, WHITE);
@@ -436,18 +548,19 @@ public:
             const int top = y + (TileHeight - fs) / 2;
             if (dark) label(text, left + 1, top + 1, BLACK, fs);
             label(text, left, top, dark ? WHITE : Color{14, 17, 24, 255}, fs);
-            if (i == selected[category] && (category!=Radioactive || radiationSlot==1)) DrawRectangleLinesEx({r.x - 2, r.y - 2, Tile + 4, TileHeight + 4}, 2, Accent);
+            if (i == selected[category] && (category!=Radioactive || !photonSelected_)) DrawRectangleLinesEx({r.x - 2, r.y - 2, Tile + 4, TileHeight + 4}, 2, Accent);
             else if (CheckCollisionPointRec(mouse, r)) DrawRectangleLinesEx(r, 2, WHITE);
         }
         lastFrame = frame;
         EndScissorMode();
         DrawRectangle(w-PhaseWidth,h-Strip,PhaseWidth,Strip,Panel);
         DrawLine(w-PhaseWidth,h-Strip,w-PhaseWidth,h,PanelEdge);
-        for(int i=1;i<=2;++i) {
+        for(int i=1;i<=3;++i) {
             const auto r=phaseBox(i-1,w,h);
-            DrawRectangleLines(int(r.x),int(r.y),12,12,phase==i?Accent:TextMuted);
-            if(phase==i) DrawRectangle(int(r.x)+3,int(r.y)+3,6,6,Accent);
-            label(i==1?"FROZEN":"MOLTEN",int(r.x)+18,int(r.y)-2,TextMain,17);
+            DrawRectangleLines(int(r.x),int(r.y)+1,11,11,phase==i?Accent:TextMuted);
+            if(phase==i) DrawRectangle(int(r.x)+3,int(r.y)+4,5,5,Accent);
+            const char* caption = i==1 ? "FROZEN" : i==2 ? "MOLTEN" : "GASEOUS";
+            label(caption,int(r.x)+17,int(r.y)-1,TextMain,15);
         }
     }
 };

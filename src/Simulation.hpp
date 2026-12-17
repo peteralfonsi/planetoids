@@ -165,7 +165,7 @@ private:
     bool hasLava_ = false;
     void conductHeatScheduled();
     void prepareThermalCoefficients(int interval);
-    static constexpr int ThermalOffset=15;
+    static constexpr int ThermalOffset=-MinMaterialId;
     static constexpr int ThermalTypes=MaterialCount+ThermalOffset;
     std::array<double,ThermalTypes> thermalCapacity_{};
     std::array<double,ThermalTypes*ThermalTypes> thermalCoefficient_{};

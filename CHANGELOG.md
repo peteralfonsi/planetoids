@@ -1,5 +1,33 @@
 # Planetoids changelog
 
+## 0.19 Planetary diversity
+
+### 0.19.2
+
+- **Sources/Merging perf** (`src/SelfGravity.cpp`): Replaced `std::map` bin lookups and `std::unordered_set<ParticleHandle>` membership sets with flat `std::unordered_map<uint32_t, Moment>` (sorted seed keys for exact determinism), contiguous `particles_.slots()` iteration, move semantics on `Moment`, flat `uint8_t` slot bitsets, and fast-skipping gas-only passes when no gas is present.
+- **Profiler "Other" perf** (`src/Simulation.cpp`): Sample per-particle `updateMaterial()` timings at 1/16 stride when `P` timings are enabled instead of calling `steady_clock::now()` twice per particle (~16× fewer clock syscalls per tick).
+- **Draw + Input perf** (`src/main.cpp`): Switched `drawGasAuras()` and `drawBlackbodyAuras()` to iterate contiguous `particles().slots()`, reuse static containers (zero per-frame heap allocations), use a precomputed base-color table for gas auras instead of calling `grain()` per pixel, and tighten the gas aura quad budget (`3500 → 1800`) with slightly wider spacing.
+
+### 0.19.1
+
+- Add **`CALORITE`** (element 46, Radioactive): a dense ember-crimson radiogenic mineral (the warm counterpart to `CRYOLITE`) that dispenses at `1600 °C`, never melts, and gently self-heats back toward `1600 °C` during conduction — keeping planetary cores molten and sustaining subsurface liquid oceans under icy crusts.
+- Move `CRYOLITE` (29) and `CALORITE` (46) into **Radioactive**, reorder **Radioactive** by element number (`BREMS 23`, `PHOTON 24`, `CRYOLITE 29`, `CALORITE 46`), and drop the hardcoded `24` from the photon hoverover readout.
+- Fix gravity-repelled `ANAR` rising through gas atmospheres (`src/Density.cpp` now evaluates gas neighbors in the moving particle's own gravity potential).
+- Fix octagonal liquid faceting on hollow `ANAR` shellworlds (`src/Simulation.cpp`): oppositely-gravitating adjacent matter (`Anar` pushing outward against a `Basalt` shell) now provides mutual support (`blockedTicks = MaxDelay`), allowing support to propagate into surface oceans so tangential liquid flow circularizes them cleanly.
+- Add a hollow `ANAR`+`BASALT` shellworld circularization test to `tests/liquid_shape.cpp`, an `ANAR`-through-`STEAM` test to `tests/materials.cpp`, and a `CALORITE` self-heating/ice-melting test to `tests/thermal.cpp`.
+
+### 0.19.0
+
+- Add a gaseous phase variant (`Gaseous*`) for every liquid/meltable element with realistic boiling points, preserving rock provenance across `Lava ↔ GaseousRock`.
+- Add liquid and solid phase variants (`Liquid*`, `Solid*`, `Dry Ice`) for all main character gases (`Oxygen`, `Nitrogen`, `Hydrogen`, `CO2`, `Helium`, `Ammonia`, `Methane`, `Chlorine`) using realistic melting/boiling points, densities, and thermal properties.
+- Add four new base elements:
+  - **`AMMONIA`** (42, Gases — deep blue-purple)
+  - **`METHANE`** (43, Gases — desaturated orange)
+  - **`CHLORINE`** (44, Gases — heavy green gas)
+  - **`GALLIUM`** (45, Powders — silver-green with rare bright green sparkles, melts at `29.8 °C`)
+- Add a **`GASEOUS`** checkbox beside **`FROZEN`** and **`MOLTEN`** in the dispense strip (mutually exclusive: 0 or 1 active at a time), and make all three checkboxes work cleanly across powders, liquids, and gases.
+- Expand `tests/phase_changes.cpp` and `tests/tool_editor.cpp` with full 3-phase round-trip and checkbox tests.
+
 ## 0.18 Pressure and explosions
 
 ### 0.18.9

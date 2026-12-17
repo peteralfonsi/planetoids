@@ -189,6 +189,11 @@ void Simulation::conductHeatScheduled() {
                     const ParticleHandle h = r.cells[row * ChunkGrid::ChunkSize + col];
                     auto* a = particles_.get(h);
                     if (!a) continue;
+                    // Calorite gently self-heats toward 1600 C (radiogenic core heating).
+                    if (a->material == Material::Calorite && a->temperature < 1600.0f) {
+                        a->temperature = std::min(1600.0f, a->temperature + 4.0f * float(interval));
+                        changed = true;
+                    }
                     // Check right and down neighbors inside this chunk first,
                     // falling back to WorldGrid::at only at chunk edges or gaps.
                     ParticleHandle rightH = (col + 1 < ChunkGrid::ChunkSize)
@@ -232,16 +237,24 @@ void Simulation::updatePhases() {
             continue;
         auto result = original;
         if (original == Material::Lava) {
-            const auto origin = p.phaseOrigin == Material{} ? Material::Basalt : p.phaseOrigin;
-            const float freeze = table[static_cast<std::size_t>(materialId(origin) + ThermalOffset)].heatPoint;
-            if (p.temperature < freeze + 50) ++p.coolingTicks;
-            else p.coolingTicks = 0;
-            if (p.temperature < freeze) result = p.coolingTicks < 90 ? Material::Obsidian : origin;
+            if (spec.heatInto != Material{} && p.temperature > spec.heatPoint) {
+                result = spec.heatInto;
+            } else {
+                const auto origin = p.phaseOrigin == Material{} ? Material::Basalt : p.phaseOrigin;
+                const float freeze = table[static_cast<std::size_t>(materialId(origin) + ThermalOffset)].heatPoint;
+                if (p.temperature < freeze + 50) ++p.coolingTicks;
+                else p.coolingTicks = 0;
+                if (p.temperature < freeze) result = p.coolingTicks < 90 ? Material::Obsidian : origin;
+            }
         } else if (spec.heatInto != Material{} && p.temperature > spec.heatPoint) result = spec.heatInto;
         else if (spec.coolInto != Material{} && p.temperature < spec.coolPoint) result = spec.coolInto;
         if (result == original) continue;
-        if (result == Material::Lava) { p.phaseOrigin = original; p.coolingTicks = 0; foundLava = true; }
-        else if (original == Material::Lava) { p.phaseOrigin = {}; p.coolingTicks = 0; }
+        if (result == Material::Lava) {
+            if (original != Material::GaseousRock) p.phaseOrigin = original;
+            p.coolingTicks = 0; foundLava = true;
+        } else if (original == Material::Lava && result != Material::GaseousRock) {
+            p.phaseOrigin = {}; p.coolingTicks = 0;
+        }
         p.material = result;
         if (isGas(result)) initGasState(p);
         p.motionX = p.motionY = 0;

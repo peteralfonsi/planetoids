@@ -53,7 +53,7 @@ int main() {
     if(saturated.photons().size()!=1 || saturated.photons()[0].vx!=2 ||
        saturated.photons()[0].x<102 || std::abs(saturated.photons()[0].energy()-100)>1e-8) return 8;
     // Every existing material has a nonzero absorption chance.
-    for(int id=-15;id<MaterialCount;++id) {
+    for(int id=MinMaterialId;id<MaterialCount;++id) {
         if(id==0) continue;
         const auto optical=opticalProperties(static_cast<Material>(id));
         if(optical.transmission<0 || optical.scattering<0 ||
