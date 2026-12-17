@@ -38,11 +38,14 @@ bool Simulation::tryTangentialSearch(ParticleHandle handle, Particle& particle, 
     };
     const auto canDisplaceInto = [&](int px, int py) {
         if (!grid.inBounds(px, py)) return false;
-        if (fastLayer && !powder) return fastLayer->materialAt(px - fastOx, py - fastOy) == Material{};
+        if (fastLayer && !powder) {
+            const Material m = fastLayer->materialAt(px - fastOx, py - fastOy);
+            return m == Material{} || isGas(m);
+        }
         const auto h = gridAt(px, py);
         if (!h) return true;
-        const auto* p = powder ? particles_.get(h) : nullptr;
-        return p && isLiquid(p->material);
+        const auto* p = particles_.get(h);
+        return p && (isGas(p->material) || (powder && isLiquid(p->material)));
     };
     if (mode == SearchMode::Surface && std::none_of(NeighborOffsets.begin(), NeighborOffsets.end(), [&](auto offset) {
         return canDisplaceInto(x + offset[0], y + offset[1]);
@@ -164,7 +167,7 @@ bool Simulation::tryTangentialSearch(ParticleHandle handle, Particle& particle, 
             const auto prior = previous;
             previous = {nx, ny};
             const auto next = gridAt(nx, ny);
-            if (next && !(powder && canDisplaceInto(nx, ny))) {
+            if (next && !canDisplaceInto(nx, ny)) {
                 const auto* other = particles_.get(next);
                 if (sorting && lighterNeighbor(next) &&
                     fastPotential(nx,ny) < height) {

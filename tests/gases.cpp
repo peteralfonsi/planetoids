@@ -168,6 +168,7 @@ int main() {
         const auto c = lightCore.field().grids.front().center;
         maxJitter = std::max(maxJitter, std::max(std::abs(c.x - initialCenter.x), std::abs(c.y - initialCenter.y)));
     }
+    if (maxJitter > 4) std::cerr << "maxJitter=" << maxJitter << "\n";
     CHECK(maxJitter <= 4);
 
     // 7. Lateral spread: a brush-50 Oxygen blob placed on one side of a ~25k-mass
@@ -190,7 +191,62 @@ int main() {
     }
     CHECK(topSide >= 40 && bottomSide >= 40 && leftSide >= 15);
 
+    // 8. Impactor flying through a thick atmosphere does not heat gas via
+    //    grid-contact impact heating, does not prematurely merge on gas, and
+    //    still produces solid-solid impact heat on hitting the planet surface.
+    Simulation atmoHit(1024, 1024);
+    atmoHit.clearSpace(); atmoHit.setSeed(182); atmoHit.setRadiationEnabled(false); atmoHit.setHeatConductivityScale(0);
+    for (int y = -35; y <= 35; ++y) for (int x = -35; x <= 35; ++x)
+        if (x * x + y * y <= 35 * 35) atmoHit.spawn(Material::Basalt, 512 + x, 512 + y);
+    for (int y = -90; y <= 90; ++y) for (int x = -90; x <= 90; ++x) {
+        const int d2 = x * x + y * y;
+        if (d2 > 36 * 36 && d2 <= 90 * 90 && ((x + y) & 1) == 0)
+            atmoHit.spawn(Material::Oxygen, 512 + x, 512 + y);
+    }
+    for (int y = -18; y <= 18; ++y) for (int x = -18; x <= 18; ++x)
+        if (x * x + y * y <= 18 * 18) atmoHit.spawn(Material::Iron, 512 - 125 + x, 512 + y);
+    atmoHit.step();
+    CHECK(atmoHit.planetoid().field.grids.size() == 2);
+    for (auto& g : atmoHit.planetoid().field.grids) {
+        if (g.center.x < 450) { g.impulse = {1.2f, 0.0f}; g.speedLimit = 3.0f; }
+    }
+    // Fly through atmosphere before reaching the solid surface (~40 ticks to cross ~48 cells).
+    for (int t = 0; t < 30; ++t) atmoHit.step();
+    float maxGasTemp = -999.f;
+    for (auto h : atmoHit.particles().activeHandles()) {
+        const auto* p = atmoHit.particles().get(h);
+        if (p && p->material == Material::Oxygen) maxGasTemp = std::max(maxGasTemp, p->temperature);
+    }
+    CHECK(maxGasTemp <= AmbientTemperature + 0.1f);
+    // Continue into the solid planet and verify genuine solid-solid impact heating occurs.
+    for (int t = 0; t < 60; ++t) atmoHit.step();
+    float maxSolidTemp = -999.f;
+    for (auto h : atmoHit.particles().activeHandles()) {
+        const auto* p = atmoHit.particles().get(h);
+        if (p && !isGas(p->material)) maxSolidTemp = std::max(maxSolidTemp, p->temperature);
+    }
+    CHECK(maxSolidTemp > AmbientTemperature + 50.0f);
+
+    // 9. Gas outside all gravity radii disperses rapidly via boosted Brownian motion.
+    Simulation freeGas(512, 512);
+    freeGas.clearSpace(); freeGas.setSeed(183); freeGas.setRadiationEnabled(false); freeGas.setHeatConductivityScale(0);
+    for (int y = -4; y <= 4; ++y) for (int x = -4; x <= 4; ++x)
+        freeGas.spawn(Material::Oxygen, 256 + x, 256 + y);
+    for (int t = 0; t < 40; ++t) freeGas.step();
+    double meanDist = 0.0; int nFree = 0;
+    for (auto h : freeGas.particles().activeHandles()) {
+        const auto* p = freeGas.particles().get(h);
+        if (p && p->material == Material::Oxygen) {
+            meanDist += std::hypot(double(p->x() - 256), double(p->y() - 256));
+            ++nFree;
+        }
+    }
+    meanDist /= std::max(1, nFree);
+    CHECK(meanDist > 12.0);
+
     std::cout << "Gas foundation checks passed (CO2=" << co2Count << ", Soot=" << sootCount
               << ", meanPacking=" << meanPacking << ", mixedN2=" << mixedNeighbors
-              << ", coreJitter=" << maxJitter << ", wrapLeft=" << leftSide << ")\n";
+              << ", coreJitter=" << maxJitter << ", wrapLeft=" << leftSide
+              << ", maxGasTemp=" << maxGasTemp << ", maxSolidTemp=" << maxSolidTemp
+              << ", freeMeanDist=" << meanDist << ")\n";
 }

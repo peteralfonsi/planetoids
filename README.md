@@ -1,4 +1,4 @@
-# Planetoids 0.17.3
+# Planetoids 0.18.9
 
 Planetoids is a pixel-based simulation toy inspired by The Powder Toy. Paint matter into space, let it form self-gravitating worlds, set up orbits, and watch heat, light, and collisions change them. It is an experimental C++20 project: the physics are deliberately tuned for an interesting sandbox rather than a faithful physical simulation.
 
@@ -43,7 +43,7 @@ Select a category on the left, then an element or tool from the bottom strip. Sc
 | Shift + wheel, `[` / `]` | Change brush diameter |
 | `B` | Cycle circle, square, and sparse brushes |
 | Space / `.` | Pause or resume / advance one tick while paused |
-| `0` / `1` / `6` / `7` | Chunk / gravity / temperature / normal view |
+| `0` / `1` / `2` / `6` / `7` | Chunk / gravity / pressure / temperature / normal view |
 | `G` | Toggle gravity view |
 | `S` / `P` | Settings / frame timings |
 | `L` / `N` / `E` | Toggle blackbody radiation / planet labels / world border |

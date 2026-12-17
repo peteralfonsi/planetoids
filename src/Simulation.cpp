@@ -15,6 +15,7 @@ using namespace movement;
 
 Simulation::Simulation(int width, int height)
     : planetoid_(width, height),
+      pressure_(width, height),
       rng_(0xC0A1E5CEU) {
     seedDemo();
 }
@@ -107,6 +108,7 @@ bool Simulation::eraseAt(int x, int y) {
 
 void Simulation::clear() {
     photons_.clear(); radioactiveHandles_.clear();
+    pressure_.clear();
     for (ParticleHandle handle : particles_.activeHandles()) {
         if (Particle* particle = particles_.get(handle)) {
             planetoid_.grid.remove(*particle,handle);
@@ -165,17 +167,334 @@ bool Simulation::tryMove(ParticleHandle handle, Particle& particle, int dx, int 
     return true;
 }
 
+void Simulation::detonateBomb(ParticleHandle handle, Particle& particle) {
+    const int px = particle.x(), py = particle.y();
+    // Inject a sharp overpressure spike and outward radial velocity burst.
+    pressure_.addPressure(px, py, 95.0f);
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            if (dx == 0 && dy == 0) continue;
+            const float inv = (dx != 0 && dy != 0) ? 0.7071f : 1.0f;
+            pressure_.addVelocity(px + dx * PressureGrid::CellSize,
+                                  py + dy * PressureGrid::CellSize,
+                                  dx * inv * 6.5f, dy * inv * 6.5f);
+        }
+    }
+    // Heat nearby terrain and chain-trigger neighboring Bomb pixels.
+    for (int dy = -3; dy <= 3; ++dy) {
+        for (int dx = -3; dx <= 3; ++dx) {
+            if (dx == 0 && dy == 0) continue;
+            const int d2 = dx * dx + dy * dy;
+            if (d2 > 10) continue;
+            const int nx = px + dx, ny = py + dy;
+            if (!planetoid_.grid.inBounds(nx, ny)) continue;
+            auto* q = particles_.get(planetoid_.grid.at(nx, ny));
+            if (!q || q->material == Material::Cryolite) continue;
+            if (q->material == Material::Bomb) {
+                if (d2 <= 8) {
+                    q->temperature = std::max(q->temperature, 400.0f);
+                    planetoid_.grid.layer(q->owner).disturb(q->local.x, q->local.y);
+                    planetoid_.grid.disturb(nx, ny, q->owner);
+                    scheduleDirty_ = true;
+                }
+            } else {
+                const float falloff = 1.0f / (1.0f + 0.25f * float(d2));
+                q->temperature = std::min(MaxTemperature, q->temperature + 450.0f * falloff);
+                thermalActive_ = true;
+                ++thermalRevision_;
+            }
+        }
+    }
+    // Release a burst of hot Fire (~60% of detonating pixels); erase the rest.
+    if ((rng_() % 100U) < 60U) {
+        particle.material = Material::Fire;
+        particle.temperature = std::max(particle.temperature, 2600.0f);
+        particle.motionX = particle.motionY = 0.0f;
+        particle.blockedTicks = 0;
+        initGasState(particle);
+        planetoid_.grid.layer(particle.owner).replace(particle.local.x, particle.local.y, handle, Material::Fire);
+        planetoid_.grid.disturb(px, py, particle.owner);
+        thermalActive_ = true;
+        ++thermalRevision_;
+        ++visualRevision_;
+    } else {
+        eraseAt(px, py);
+        ++visualRevision_;
+    }
+}
+
+bool Simulation::updateNova(ParticleHandle handle, Particle& particle) {
+    const int px = particle.x(), py = particle.y();
+    // Idle Nova arms on contact with any non-gas, non-Nova particle or high heat.
+    if (particle.aux0 == 0) {
+        bool trigger = particle.temperature >= 400.0f;
+        if (!trigger) {
+            for (Cell d : {Cell{1,0}, Cell{-1,0}, Cell{0,1}, Cell{0,-1}}) {
+                const int nx = px + d.x, ny = py + d.y;
+                if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                const auto* q = particles_.get(planetoid_.grid.at(nx, ny));
+                if (q && !isGas(q->material) && q->material != Material::Nova) {
+                    trigger = true;
+                    break;
+                }
+            }
+        }
+        if (!trigger) return false;
+        particle.aux0 = 1;
+        particle.countdown = 42 + static_cast<int>(rng_() % 12U);
+        // Chain-arm neighboring idle Nova pixels so clusters implode together.
+        for (int dy = -3; dy <= 3; ++dy) {
+            for (int dx = -3; dx <= 3; ++dx) {
+                if ((dx == 0 && dy == 0) || dx * dx + dy * dy > 10) continue;
+                const int nx = px + dx, ny = py + dy;
+                if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                auto* q = particles_.get(planetoid_.grid.at(nx, ny));
+                if (q && q->material == Material::Nova && q->aux0 == 0) {
+                    q->aux0 = 1;
+                    q->countdown = 39 + static_cast<int>(rng_() % 12U);
+                    planetoid_.grid.layer(q->owner).disturb(q->local.x, q->local.y);
+                    planetoid_.grid.disturb(nx, ny, q->owner);
+                    scheduleDirty_ = true;
+                }
+            }
+        }
+    }
+
+    // Stage 1: Implosion pinch — intense negative pressure and inward suction.
+    if (particle.countdown > 0) {
+        --particle.countdown;
+        planetoid_.grid.layer(particle.owner).disturb(particle.local.x, particle.local.y);
+        pressure_.addPressure(px, py, -24.0f);
+        for (int dy = -1; dy <= 1; ++dy) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                if (dx == 0 && dy == 0) continue;
+                const float inv = (dx != 0 && dy != 0) ? 0.7071f : 1.0f;
+                pressure_.addVelocity(px + dx * PressureGrid::CellSize,
+                                      py + dy * PressureGrid::CellSize,
+                                      -dx * inv * 2.6f, -dy * inv * 2.6f);
+            }
+        }
+        particle.temperature = std::min(MaxTemperature, particle.temperature + 110.0f);
+        thermalActive_ = true;
+        ++thermalRevision_;
+        ++visualRevision_;
+        return true;
+    }
+
+    // Stage 2: Plasma Rebound — massive positive shockwave, Plasma + Fire, and light flash.
+    pressure_.addPressure(px, py, 165.0f);
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            if (dx == 0 && dy == 0) continue;
+            const float inv = (dx != 0 && dy != 0) ? 0.7071f : 1.0f;
+            pressure_.addVelocity(px + dx * PressureGrid::CellSize,
+                                  py + dy * PressureGrid::CellSize,
+                                  dx * inv * 9.5f, dy * inv * 9.5f);
+        }
+    }
+    for (int dy = -4; dy <= 4; ++dy) {
+        for (int dx = -4; dx <= 4; ++dx) {
+            const int d2 = dx * dx + dy * dy;
+            if (d2 == 0 || d2 > 18) continue;
+            const int nx = px + dx, ny = py + dy;
+            if (!planetoid_.grid.inBounds(nx, ny)) continue;
+            auto* q = particles_.get(planetoid_.grid.at(nx, ny));
+            if (!q || q->material == Material::Cryolite) continue;
+            if (q->material == Material::Nova && q->aux0 == 0) {
+                q->aux0 = 1;
+                q->countdown = 2;
+                planetoid_.grid.layer(q->owner).disturb(q->local.x, q->local.y);
+                planetoid_.grid.disturb(nx, ny, q->owner);
+                scheduleDirty_ = true;
+            } else if (q->material != Material::Nova) {
+                const float falloff = 1.0f / (1.0f + 0.22f * float(d2));
+                q->temperature = std::min(MaxTemperature, q->temperature + 1200.0f * falloff);
+                thermalActive_ = true;
+                ++thermalRevision_;
+            }
+        }
+    }
+    // Emit a crisp flash of violet/blue-white photons outward.
+    const int flashPhotons = 2 + static_cast<int>(rng_() % 2U);
+    for (int i = 0; i < flashPhotons; ++i) {
+        const double angle = (double(rng_()) / double(UINT32_MAX)) * 2.0 * std::numbers::pi;
+        const double wavelength = 400.0 + (double(rng_() % 120U)); // vivid violet -> blue-white
+        spawnPhoton(px, py, std::cos(angle) * settings_.photonSpeed,
+                    std::sin(angle) * settings_.photonSpeed, wavelength, 2.5);
+    }
+    // Convert ~50% into Plasma, ~30% into hot Fire, erase ~20% for a clean core cavity.
+    const unsigned roll = rng_() % 100U;
+    if (roll < 80U) {
+        const Material next = roll < 50U ? Material::Plasma : Material::Fire;
+        particle.material = next;
+        particle.temperature = std::max(particle.temperature, next == Material::Plasma ? 9000.0f : 3500.0f);
+        particle.motionX = particle.motionY = 0.0f;
+        particle.vx = particle.vy = particle.carryX = particle.carryY = 0.0f;
+        particle.blockedTicks = 0;
+        initGasState(particle);
+        planetoid_.grid.layer(particle.owner).replace(particle.local.x, particle.local.y, handle, next);
+        planetoid_.grid.disturb(px, py, particle.owner);
+        thermalActive_ = true;
+        ++thermalRevision_;
+        ++visualRevision_;
+    } else {
+        eraseAt(px, py);
+        ++visualRevision_;
+    }
+    return true;
+}
+
+void Simulation::applyPressureToMatter() {
+    if (settings_.pressureCoupling <= 0 || pressure_.blastCells().empty()) return;
+    const float scale = settings_.pressureCoupling * 0.01f;
+    bool wokeAny = false;
+    auto accelerateParticle = [&](Particle& p, float ax, float ay) {
+        if (ax * ax + ay * ay < 1e-4f) return;
+        const int px = p.x(), py = p.y();
+        planetoid_.grid.layer(p.owner).disturb(p.local.x, p.local.y);
+        planetoid_.grid.disturb(px, py, p.owner);
+        wokeAny = true;
+        p.vx = std::clamp(p.vx + ax, -3.2f, 3.2f);
+        p.vy = std::clamp(p.vy + ay, -3.2f, 3.2f);
+    };
+
+    for (const auto& b : pressure_.blastCells()) {
+        const int x0 = b.gx * PressureGrid::CellSize;
+        const int y0 = b.gy * PressureGrid::CellSize;
+        const float speed = std::hypot(b.vx, b.vy);
+        if (speed >= 0.55f) {
+            const float excess = speed - 0.55f;
+            const float ramp = std::min(1.0f, excess / 1.5f);
+            const float baseAccel = excess * (0.14f + 0.24f * ramp) * scale;
+            const float ux = b.vx / speed, uy = b.vy / speed;
+            for (int wy = y0; wy < y0 + PressureGrid::CellSize; ++wy) {
+                for (int wx = x0; wx < x0 + PressureGrid::CellSize; ++wx) {
+                    if (!planetoid_.grid.inBounds(wx, wy)) continue;
+                    const ParticleHandle h = planetoid_.grid.at(wx, wy);
+                    if (!h) continue;
+                    auto* p = particles_.get(h);
+                    if (!p || isSolid(p->material) || isGas(p->material)) continue;
+                    const float invMass = 1.0f / std::sqrt(std::max(0.25f, p->mass));
+                    const float accel = baseAccel * invMass;
+                    accelerateParticle(*p, ux * accel, uy * accel);
+                }
+            }
+        }
+        // Smooth radial pressure-gradient acceleration for blasts and +/-PRESS tools.
+        if (std::abs(b.p) >= 16.0f) {
+            const float cx = x0 + PressureGrid::CellSize * 0.5f;
+            const float cy = y0 + PressureGrid::CellSize * 0.5f;
+            const float pushSign = b.p > 0.0f ? 1.0f : -1.0f;
+            const float pExcess = std::abs(b.p) - 16.0f;
+            const float pRamp = std::min(1.0f, pExcess / 32.0f);
+            const float pAccel = std::min(2.4f, pExcess * (0.018f + 0.030f * pRamp)) * scale;
+            constexpr Cell dirs[5] = {{0,0},{1,0},{-1,0},{0,1},{0,-1}};
+            for (Cell d : dirs) {
+                const int nx0 = (b.gx + d.x) * PressureGrid::CellSize;
+                const int ny0 = (b.gy + d.y) * PressureGrid::CellSize;
+                for (int wy = ny0; wy < ny0 + PressureGrid::CellSize; ++wy) {
+                    for (int wx = nx0; wx < nx0 + PressureGrid::CellSize; ++wx) {
+                        if (!planetoid_.grid.inBounds(wx, wy)) continue;
+                        const ParticleHandle h = planetoid_.grid.at(wx, wy);
+                        if (!h) continue;
+                        auto* p = particles_.get(h);
+                        if (!p || isSolid(p->material) || isGas(p->material)) continue;
+                        const float rx = (wx + 0.5f) - cx, ry = (wy + 0.5f) - cy;
+                        const float dist = std::hypot(rx, ry);
+                        if (dist < 0.5f) continue;
+                        const float invMass = 1.0f / std::sqrt(std::max(0.25f, p->mass));
+                        const float falloff = 1.0f / std::max(1.0f, dist * 0.25f);
+                        const float f = (pAccel * invMass * falloff) / dist;
+                        accelerateParticle(*p, rx * f * pushSign, ry * f * pushSign);
+                    }
+                }
+            }
+        }
+    }
+    if (wokeAny) scheduleDirty_ = true;
+}
+
 void Simulation::updateMaterial(ParticleHandle handle, Particle& particle) {
     if (isSolid(particle.material)) return;
-    if (natural_ && particle.owner<0) {
-        advanceDebris(handle,particle);
-        return;
-    }
     if (isGas(particle.material)) {
         updateGas(handle, particle);
         return;
     }
+    if (particle.material == Material::Bomb) {
+        const int bx = particle.x(), by = particle.y();
+        bool trigger = particle.temperature >= 300.0f;
+        if (!trigger) {
+            for (Cell d : {Cell{1,0}, Cell{-1,0}, Cell{0,1}, Cell{0,-1}}) {
+                const int nx = bx + d.x, ny = by + d.y;
+                if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                const auto* q = particles_.get(planetoid_.grid.at(nx, ny));
+                if (q && !isGas(q->material) && q->material != Material::Bomb) {
+                    trigger = true;
+                    break;
+                }
+            }
+        }
+        if (trigger) {
+            detonateBomb(handle, particle);
+            return;
+        }
+    }
+    if (particle.material == Material::Nova && updateNova(handle, particle)) return;
+    if (natural_ && particle.owner<0) {
+        advanceDebris(handle,particle);
+        return;
+    }
     auto gravity = materialGravity(particle.x(), particle.y(), planetoid_,particle.material);
+    // Smooth ballistic coasting for powders & liquids accelerated by wind or blasts.
+    if (particle.vx != 0.0f || particle.vy != 0.0f) {
+        planetoid_.grid.layer(particle.owner).disturb(particle.local.x, particle.local.y);
+        particle.vx *= 0.90f;
+        particle.vy *= 0.90f;
+        if (gravity.strength > 0.0f && gravity.distance >= 1.0f &&
+            particle.vx * particle.vx + particle.vy * particle.vy > 0.09f) {
+            const float gPull = 0.055f * std::min(gravity.strength, 1.5f);
+            particle.vx += gravity.x * gPull;
+            particle.vy += gravity.y * gPull;
+        }
+        particle.carryX += particle.vx;
+        particle.carryY += particle.vy;
+        const int stepX = std::clamp(int(particle.carryX), -3, 3);
+        const int stepY = std::clamp(int(particle.carryY), -3, 3);
+        particle.carryX -= float(stepX);
+        particle.carryY -= float(stepY);
+        const int steps = std::max(std::abs(stepX), std::abs(stepY));
+        bool blocked = false;
+        int curX = 0, curY = 0;
+        for (int s = 1; s <= steps; ++s) {
+            const int tx = (stepX * s + (stepX > 0 ? steps / 2 : -steps / 2)) / steps;
+            const int ty = (stepY * s + (stepY > 0 ? steps / 2 : -steps / 2)) / steps;
+            const int dx = tx - curX, dy = ty - curY;
+            curX = tx; curY = ty;
+            if (dx == 0 && dy == 0) continue;
+            const int wx = particle.x() + dx, wy = particle.y() + dy;
+            if (!planetoid_.grid.inBounds(wx, wy)) { blocked = true; break; }
+            const ParticleHandle target = planetoid_.grid.at(wx, wy);
+            if (!target) {
+                if (!tryMove(handle, particle, dx, dy)) { blocked = true; break; }
+            } else if (auto* q = particles_.get(target); q && isGas(q->material)) {
+                if (!swapParticles(handle, target)) { blocked = true; break; }
+            } else {
+                blocked = true;
+                break;
+            }
+        }
+        if (blocked) {
+            // Landed against non-gas matter: hand off cleanly to normal powder/liquid physics.
+            particle.vx = particle.vy = particle.carryX = particle.carryY = 0.0f;
+        } else {
+            const float vMag = std::hypot(particle.vx, particle.vy);
+            if (vMag < 0.08f) {
+                particle.vx = particle.vy = particle.carryX = particle.carryY = 0.0f;
+            } else if (vMag >= 0.22f) {
+                return;
+            }
+        }
+    }
     if (gravity.strength == 0) return;
     // Track support through grains as well as liquid. A passing grain
     // cannot support a drop until it is itself supported. Keep counting
@@ -334,6 +653,10 @@ void Simulation::step() {
 #endif
     }
     timed(TimingCategory::Radiation,[&]{ advanceRadiation(); });
+    timed(TimingCategory::Pressure,[&]{
+        pressure_.step(particles_);
+        applyPressureToMatter();
+    });
     const auto center = planetoid_.gravityCenter;
     if (natural_) {
         if (discoveryPending_ || settings_ != previousSettings_ ||
@@ -465,16 +788,18 @@ void Simulation::step() {
     ++tickCount_;
     if (tickCount_ % 120 == 0 && particles_.activeHandles().size() > particleCount()) {
         particles_.compactActiveList();
-        std::size_t write = 0;
+        std::vector<ParticleHandle> compactedHandles;
+        compactedHandles.reserve(scheduled_.size());
         std::vector<std::pair<std::size_t, std::size_t>> compacted;
         compacted.reserve(scheduledChunks_.size());
         for (auto [begin, end] : scheduledChunks_) {
-            const std::size_t chunkBegin = write;
+            const std::size_t chunkBegin = compactedHandles.size();
             for (std::size_t i = begin; i < end; ++i)
-                if (particles_.get(scheduled_[i])) scheduled_[write++] = scheduled_[i];
-            if (write > chunkBegin) compacted.emplace_back(chunkBegin, write);
+                if (particles_.get(scheduled_[i])) compactedHandles.push_back(scheduled_[i]);
+            if (compactedHandles.size() > chunkBegin)
+                compacted.emplace_back(chunkBegin, compactedHandles.size());
         }
-        scheduled_.resize(write);
+        scheduled_.swap(compactedHandles);
         scheduledChunks_.swap(compacted);
     }
     if(profilingEnabled_) {

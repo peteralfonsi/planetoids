@@ -2,7 +2,7 @@
 #include "WorldPixels.hpp"
 
 namespace ui {
-enum class View { Normal = 7, Chunks = 0, Gravity = 1, Temperature = 6 };
+enum class View { Normal = 7, Chunks = 0, Gravity = 1, Pressure = 2, Temperature = 6 };
 
 inline void drawChunks(const sim::Simulation& world, PixelWindow window, float zoom) {
     const auto& grid = world.planetoid().grid;
@@ -125,6 +125,45 @@ inline void drawGravity(const sim::Simulation& world, PixelWindow view, float zo
                           tool.sign > 0 ? Color{113,255,170,255} : Color{255,103,155,255});
 }
 
+inline void drawPressure(const sim::Simulation& world, PixelWindow view, float zoom) {
+    constexpr int cellSize = sim::PressureGrid::CellSize;
+    constexpr int chunkWorld = sim::PressureGrid::ChunkWorldSize;
+    const int x0 = view.left, y0 = view.top;
+    const int x1 = view.left + view.width * view.stride;
+    const int y1 = view.top + view.height * view.stride;
+    const float px = 1.0f / zoom;
+    world.pressure().eachActiveChunk([&](int cx, int cy, const auto& cells) {
+        if (cx >= x1 || cy >= y1 || cx + chunkWorld <= x0 || cy + chunkWorld <= y0) return;
+        for (int ly = 0; ly < sim::PressureGrid::ChunkCells; ++ly) {
+            const int wy = cy + ly * cellSize;
+            for (int lx = 0; lx < sim::PressureGrid::ChunkCells; ++lx) {
+                const int wx = cx + lx * cellSize;
+                const auto& c = cells[static_cast<std::size_t>((ly << 3) | lx)];
+                const float magP = std::abs(c.p);
+                const float speed = std::hypot(c.vx, c.vy);
+                if (magP > 0.04f) {
+                    const float t = std::clamp(std::log1p(magP * 0.45f) / 3.2f, 0.0f, 1.0f);
+                    const Color col = c.p > 0
+                        ? Color{255, static_cast<unsigned char>(90 + 135 * t), static_cast<unsigned char>(35 + 45 * t),
+                                static_cast<unsigned char>(36 + 150 * t)}
+                        : Color{static_cast<unsigned char>(40 + 55 * t), static_cast<unsigned char>(135 + 90 * t), 255,
+                                static_cast<unsigned char>(36 + 150 * t)};
+                    DrawRectangle(wx, wy, cellSize, cellSize, col);
+                } else if (c.gas > 0) {
+                    DrawRectangle(wx, wy, cellSize, cellSize, Color{120, 140, 175, 18});
+                }
+                if (speed > 0.12f) {
+                    const float len = std::min(float(cellSize) * 0.9f, (2.0f + speed * 1.4f));
+                    const float mx = wx + cellSize * 0.5f, my = wy + cellSize * 0.5f;
+                    const float dx = (c.vx / speed) * len, dy = (c.vy / speed) * len;
+                    const Color arrowCol = Fade(WHITE, std::clamp(0.25f + speed * 0.25f, 0.25f, 0.85f));
+                    DrawLineEx({mx - dx * 0.4f, my - dy * 0.4f}, {mx + dx * 0.6f, my + dy * 0.6f}, std::max(0.8f, px), arrowCol);
+                }
+            }
+        }
+    });
+}
+
 struct ViewSelector {
     View current = View::Normal;
     double changed = -1;
@@ -133,6 +172,7 @@ struct ViewSelector {
         if (IsKeyPressed(KEY_ZERO)) next = current == View::Chunks ? View::Normal : View::Chunks;
         if (IsKeyPressed(KEY_ONE) || IsKeyPressed(KEY_G))
             next = current == View::Gravity ? View::Normal : View::Gravity;
+        if (IsKeyPressed(KEY_TWO)) next = current == View::Pressure ? View::Normal : View::Pressure;
         if (IsKeyPressed(KEY_SIX)) next = View::Temperature;
         if (IsKeyPressed(KEY_SEVEN)) next = View::Normal;
         if (next != current) {
@@ -145,6 +185,7 @@ struct ViewSelector {
         DrawRectangle(14, height - 90, Sidebar - 28, 30, Fade(Accent, flash * 0.55f));
         label(current == View::Chunks ? "0   Chunk view" :
               current == View::Gravity ? "1   Gravity view" :
+              current == View::Pressure ? "2   Pressure view" :
               current == View::Temperature ? "6   Temperature view" : "7   Normal view",
               24, height - 86, flash > 0 ? WHITE : Accent);
     }

@@ -7,16 +7,16 @@ int main() {
     if(!pm.warning || pm.text!="27.5 pm" || nm.warning || nm.text!="1 nm") return 8;
     sim::Simulation world(256,256); world.clearSpace();
     ui::Palette palette;
-    // Radioactive (tab 3, below Gases) contains separate PHOTON (top) and BREMS (bottom) tiles.
-    palette.input({30,175},1280,800,true);
+    // Radioactive (tab 4, below Explosives) contains separate PHOTON (top) and BREMS (bottom) tiles.
+    palette.input({30,190},1280,800,true);
     if(!palette.photonTool() || palette.configurationHit({260,760},1280,800)!=2 ||
        palette.configurationHit({260,786},1280,800)!=3) return 9;
     palette.input({260,786},1280,800,true);
     if(palette.photonTool() || palette.paintMaterial()!=sim::Material::Bremsstrahlite) return 10;
     palette.input({260,760},1280,800,true);
     if(!palette.photonTool()) return 11;
-    // Tools (tab 5) uses the same 2-row column-major layout (SET TEMP = index 8, METEORS = index 9).
-    palette.input({30,235},1280,800,true);
+    // Tools (tab 6) uses the same 2-row column-major layout (SET TEMP = index 8, METEORS = index 9).
+    palette.input({30,242},1280,800,true);
     if(palette.configurationHit({240+4*96+20,760},1280,800)!=1 ||
        palette.configurationHit({240+4*96+20,786},1280,800)!=4) return 20;
     ui::ToolEditor editor;

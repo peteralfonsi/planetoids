@@ -42,8 +42,21 @@ bool Simulation::tryPowderFallback(ParticleHandle handle, Particle& particle) {
     const int fastOx = fastLayer ? fastLayer->offset.x : 0;
     const int fastOy = fastLayer ? fastLayer->offset.y : 0;
     const auto cellEmpty = [&](int x, int y) {
-        if (fastLayer) return fastLayer->materialAt(x - fastOx, y - fastOy) == Material{};
-        return grid.at(x, y) == 0;
+        if (fastLayer) {
+            const Material m = fastLayer->materialAt(x - fastOx, y - fastOy);
+            return m == Material{} || isGas(m);
+        }
+        const auto h = grid.at(x, y);
+        if (!h) return true;
+        const auto* p = particles_.get(h);
+        return p && isGas(p->material);
+    };
+    const auto moveInto = [&](int dx, int dy) {
+        const auto target = grid.at(px + dx, py + dy);
+        if (!target) return tryMove(handle, particle, dx, dy);
+        const auto* q = particles_.get(target);
+        if (q && isGas(q->material)) return swapParticles(handle, target);
+        return false;
     };
     // Skip the slope estimate for buried grains.
     if (std::none_of(NeighborOffsets.begin(), NeighborOffsets.end(), [&](auto offset) {
@@ -87,7 +100,7 @@ bool Simulation::tryPowderFallback(ParticleHandle handle, Particle& particle) {
             const bool overhang = sand && drop > 0.5f && contacts(particle.x(), particle.y()) <= 1 &&
                                   contacts(x, y) - (!dx || !dy) >= 2;
             if ((overhang || groove(x, y, dx, dy, drop)) &&
-                tryMove(handle, particle, dx, dy)) {
+                moveInto(dx, dy)) {
                 particle.motionX = particle.motionY = 0;
                 return true;
             }
@@ -161,7 +174,7 @@ bool Simulation::tryPowderFallback(ParticleHandle handle, Particle& particle) {
     }
 
     if (bestDx == 0 && bestDy == 0) return false;
-    if (!tryMove(handle, particle, bestDx, bestDy)) return false;
+    if (!moveInto(bestDx, bestDy)) return false;
     particle.motionX = particle.motionY = 0.0f;
     return true;
 }

@@ -47,15 +47,15 @@ struct Timings {
         smooth(present,(end-drawn)*1000);
     }
     void display(int x) const {
-        DrawRectangle(x,12,254,444,Color{15,20,31,239});
+        DrawRectangle(x,12,254,466,Color{15,20,31,239});
         label("FRAME TIME / ms",x+12,18,Accent,19);
-        const char* names[]={"Simulation total","Powder","Liquid","Gas","Free debris", "Conduction", "Phase changes", "Radiation",
+        const char* names[]={"Simulation total","Powder","Liquid","Gas","Pressure","Free debris", "Conduction", "Phase changes", "Radiation",
             "N-body gravity","Sources / merging","Grid transport","Ownership","Sleep / schedule","Other",
             "World pixels","Upload","Draw + input","Present + wait"};
         const double values[]={simulation,categories[0],categories[1],categories[2],categories[3],categories[4],
-            categories[5],categories[6],categories[7],categories[8],categories[9],categories[10],categories[11],categories[12],pixels,upload,draw,present};
-        for(int i=0;i<18;++i) {
-            const int y=45+i*22+(i>=14?8:0);
+            categories[5],categories[6],categories[7],categories[8],categories[9],categories[10],categories[11],categories[12],categories[13],pixels,upload,draw,present};
+        for(int i=0;i<19;++i) {
+            const int y=45+i*22+(i>=15?8:0);
             label(names[i],x+12,y,i==0?Accent:TextMain,18);
             label(TextFormat("%.2f",values[i]),x+189,y,TextMuted,18);
         }
@@ -230,6 +230,8 @@ constexpr DebugSetting Controls[] = {
      &sim::SimulationSettings::heatInterval, &sim::Simulation::setHeatInterval, 1},
     {"Impact heating", "scale", 50000,
      &sim::SimulationSettings::impactHeating, &sim::Simulation::setImpactHeating},
+    {"Pressure coupling", "%", 500,
+     &sim::SimulationSettings::pressureCoupling, &sim::Simulation::setPressureCoupling},
     {"Mass response", "tick", 240,
      &sim::SimulationSettings::massResponse, &sim::Simulation::setMassResponse, 1},
     {"Merger delay", "tick", 240,
@@ -440,7 +442,7 @@ void sidebar(const sim::Simulation& world, int radius, int h, bool paused, int b
     if (pointInRect(GetMousePosition(), controls)) {
         const char* lines[] = {"Left / right: paint / erase", "Shift-click: inspect pixel or gravicenter",
             "Shift + drag / Arrows: pan   Wheel: zoom", "[ ] / Shift + wheel: size   B: shape",
-            "Space: pause    .: single step", "0 / 1 / 6 / 7: chunks / gravity / temp / normal",
+            "Space: pause    .: single step", "0/1/2/6/7: chunks/gravity/pressure/temp/normal",
             "S: settings   P: timings   C: clear   N: names", "In S: Up/Down select, Left/Right adjust",
             "Shift + right: erase connected   L: rad   E: border",
             "Shift-click SET TEMP / PHOTON / BREMS / METEORS"};
@@ -568,7 +570,7 @@ void drawStarfield(Texture2D clouds,const Camera2D& camera,int width,int height)
 
 int main() {
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
-    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.17.3");
+    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.18.9");
     SetExitKey(KEY_NULL);
     SetWindowMinSize(670, 604);
     SetTargetFPS(60);
@@ -612,6 +614,8 @@ int main() {
     bool painting = false, erasing = false;
     bool meteorDragging=false, meteorLaunched=false;
     Vector2 meteorStart{};
+    bool windDragging=false;
+    Vector2 windPrevCursor{}, windDir{};
     float wheelRemainder = 0;
 
     sim::Simulation simulation(WorldSide, WorldSide);
@@ -659,7 +663,7 @@ int main() {
 
         const Vector2 mouse = GetMousePosition();
         const bool shift = shiftDown();
-        const bool overTimings=showTimings && pointInRect(mouse,{float(screenWidth-266),12,254,422});
+        const bool overTimings=showTimings && pointInRect(mouse,{float(screenWidth-266),12,254,466});
         const bool overWorld = !overTimings && mouse.x >= Sidebar && mouse.x < screenWidth &&
                                mouse.y >= 0 && mouse.y < screenHeight - Strip;
         const bool leftPress = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
@@ -815,11 +819,56 @@ int main() {
                 if(Brush::contains(x,y,brushRadius,brush.shape))
                     simulation.addHeat(cx+x,cy+y,palette.thermalSign()*brushRadius*.25f);
         };
-        if(paused && !modal && held && palette.thermalSign()) {
+        float windSpeed=0.f;
+        if(held && palette.windTool()) {
+            if(!windDragging) {
+                windDragging=true;
+                windPrevCursor=cursor;
+                windDir={0.f,0.f};
+            } else {
+                const float dx=cursor.x-windPrevCursor.x, dy=cursor.y-windPrevCursor.y;
+                const float mag=std::hypot(dx,dy);
+                if(mag>0.25f) {
+                    windDir={dx/mag,dy/mag};
+                    windSpeed=std::clamp(mag*0.45f,1.5f,7.0f);
+                } else if(std::hypot(windDir.x,windDir.y)>0.5f) {
+                    windSpeed=1.5f;
+                }
+                windPrevCursor=cursor;
+            }
+        } else {
+            windDragging=false;
+            windDir={0.f,0.f};
+        }
+        const auto applyPressureTools=[&] {
+            if(!held) return;
+            const int pSign=palette.pressureSign();
+            const bool isWind=palette.windTool() && windSpeed>0.f;
+            if(!pSign && !isWind) return;
+            const int cx=int(std::floor(cursor.x)), cy=int(std::floor(cursor.y));
+            auto stamp=[&](int wx,int wy) {
+                if(pSign) simulation.addPressure(wx,wy,pSign*22.0f);
+                if(isWind) simulation.addVelocity(wx,wy,windDir.x*windSpeed,windDir.y*windSpeed);
+            };
+            if(brushRadius<=sim::PressureGrid::CellSize) {
+                stamp(cx,cy);
+                return;
+            }
+            const int low=-(brushRadius-1)/2, high=brushRadius/2;
+            const int gx0=(cx+low)>>3, gx1=(cx+high)>>3;
+            const int gy0=(cy+low)>>3, gy1=(cy+high)>>3;
+            for(int gy=gy0;gy<=gy1;++gy) for(int gx=gx0;gx<=gx1;++gx) {
+                const int wx=gx*sim::PressureGrid::CellSize+sim::PressureGrid::CellSize/2;
+                const int wy=gy*sim::PressureGrid::CellSize+sim::PressureGrid::CellSize/2;
+                if(Brush::contains(wx-cx,wy-cy,brushRadius,brush.shape)) stamp(wx,wy);
+            }
+        };
+        if(paused && !modal && held && (palette.thermalSign() || palette.pressureSign() || palette.windTool())) {
             pausedHeatTime+=frameTime;
             while(pausedHeatTime>=FixedStep) {
                 applyThermal();
-                simulation.updatePhases();
+                applyPressureTools();
+                if(palette.thermalSign()) simulation.updatePhases();
                 pausedHeatTime-=FixedStep;
             }
         } else pausedHeatTime=0;
@@ -835,6 +884,7 @@ int main() {
         };
         if (!modal && IsKeyPressed(KEY_PERIOD) && paused) {
             applyThermal();
+            applyPressureTools();
             simulation.step();
             recordTick();
             ++steps;
@@ -843,6 +893,7 @@ int main() {
             accumulator += frameTime;
             while (accumulator >= FixedStep) {
                 applyThermal();
+                applyPressureTools();
                 simulation.step();
                 recordTick();
                 accumulator -= FixedStep;
@@ -970,6 +1021,7 @@ int main() {
         }
         if (views.current == View::Chunks) drawChunks(simulation, window, camera.zoom);
         if (views.current == View::Gravity) drawGravity(simulation, window, camera.zoom, interpolate, debugPanel.trails);
+        if (views.current == View::Pressure) drawPressure(simulation, window, camera.zoom);
         EndMode2D();
         if (debugPanel.border) {
             BeginScissorMode(Sidebar, 0, screenWidth - Sidebar, screenHeight - Strip);
@@ -1046,6 +1098,15 @@ int main() {
                     if (held && views.current != View::Gravity)
                         DrawCircleLinesV(screen, simulation.field().tool.range() * camera.zoom, Fade(tint, 0.45f));
                 }
+                if (palette.pressureSign() && !erasing) {
+                    const Color tint = palette.pressureSign() > 0 ? Color{255,165,95,255} : Color{110,210,255,255};
+                    DrawLineEx({screen.x-4,screen.y}, {screen.x+4,screen.y}, 2, tint);
+                    if (palette.pressureSign() > 0) DrawLineEx({screen.x,screen.y-4}, {screen.x,screen.y+4}, 2, tint);
+                }
+                if (palette.windTool() && !erasing && windSpeed > 0.f) {
+                    const Vector2 tip{screen.x + windDir.x * 12.f, screen.y + windDir.y * 12.f};
+                    DrawLineEx(screen, tip, 2.f, Color{185,235,255,240});
+                }
                 const bool allowed=Brush::allowedAtZoom(float(screenWidth-Sidebar),camera.zoom,palette.isToolCategory(),erasing);
                 if(!allowed && !palette.isToolCategory()) {
                     const char* hint="ZOOM IN TO PLACE";
@@ -1054,7 +1115,7 @@ int main() {
                     DrawRectangle(hx-4,hy-2,width(hint,17)+8,21,Color{12,17,29,220});
                     label(hint,hx,hy,TextMuted,17);
                 }
-                if (allowed && (erasing || (!sign && !palette.pushing() && !palette.stopping() && !palette.planetTool() && !palette.meteorTool() && !palette.thermalSign() && !shift && painting))) {
+                if (allowed && (erasing || (!sign && !palette.pushing() && !palette.stopping() && !palette.planetTool() && !palette.meteorTool() && !palette.thermalSign() && !palette.pressureSign() && !palette.windTool() && !shift && painting))) {
                     brush.stroke(simulation, palette.paintMaterial(), erasing, cellX, cellY, brushRadius, palette.mixing(),palette.paintOrigin(),palette.photonTool(),
                                  palette.setTemperatureTool(),palette.targetTemperature(),palette.photonWeight());
                     if(!erasing && paused && palette.setTemperatureTool()) simulation.updatePhases();
@@ -1090,10 +1151,15 @@ int main() {
                 if(!hovered) suffix+=TextFormat("  (%d, %d)",wx,wy);
             } else if(hovered) prefix=TextFormat("%s  %.1f C  (%d, %d)",name,hovered->temperature,wx,wy);
             else prefix=TextFormat("%s  (%d, %d)",name,wx,wy);
+            if(views.current==View::Pressure) {
+                const auto press=simulation.pressure().sample(wx,wy);
+                const float speed=std::hypot(press.vx,press.vy);
+                suffix+=TextFormat("  |  P %+.2f  |v| %.2f",press.p,speed);
+            }
             const int prefixWidth=width(prefix.c_str(),18),waveWidth=width(wave.c_str(),18);
             const int totalWidth=prefixWidth+waveWidth+width(suffix.c_str(),18);
             const int left=screenWidth-totalWidth-18;
-            const int top=showTimings ? 442 : 8;
+            const int top=showTimings ? 472 : 8;
             DrawRectangle(left-6,top,totalWidth+12,24,Color{12,17,29,220});
             label(prefix.c_str(),left,top+3,TextMain,18);
             if(!wave.empty()) label(wave.c_str(),left+prefixWidth,top+3,

@@ -1,6 +1,72 @@
 # Planetoids changelog
 
-## 0.17 Gases and pressure
+## 0.18 Pressure and explosions
+
+### 0.18.9
+
+- Add **`NOVA`** (element 41, Explosives): a shimmering indigo-violet two-stage explosive that arms on contact with non-gases (or heat ≥ 400 °C), chain-arming neighboring `NOVA` pixels.
+  - **Stage 1 (Implosion):** Pinches down over ~45 ticks with intense negative pressure and inward suction while brightening toward cyan-white.
+  - **Stage 2 (Plasma Rebound):** Rebounds into a massive positive shockwave, heating nearby terrain, erupting in purple `PLASMA` and hot `FIRE`, and releasing a visible flash of blue-violet photons.
+- Add `NOVA` calm/implosion/rebound/photon tests to `tests/pressure.cpp`.
+
+### 0.18.8
+
+- Fix two blast-coasting bugs in `src/Simulation.cpp` that could leave water stuck in steep shapes with horizontal flow disabled after bombing a shallow sea:
+  1. Stopped `applyPressureToMatter()` from zeroing `blockedTicks` on immovable bedrock pixels (only actual movement clears `blockedTicks`).
+  2. Fixed an infinite coasting loop in `updateMaterial()` where gravity inside the coasting block continuously pumped `vx/vy` back above the early-return threshold after hitting rock/water, preventing particles from ever handing off back to normal `blockedTicks` and `tryTangentialSearch()` surface flow.
+- Add a 10-seed shallow-sea bombing regression test in `tests/pressure.cpp` verifying zero Water pixels remain permanently stuck with `blockedTicks == 0`.
+
+### 0.18.7
+
+- Fix a schedule-compaction corruption bug in `Simulation::step()` (`tickCount_ % 120 == 0`): `scheduledChunks_` had been shuffled out of order before compacting `scheduled_` in-place, causing later chunks to overwrite earlier chunks' handles (leaving entire awake chunks of gas, water, or soil frozen until a chunk sleep transition rebuilt `scheduled_`, while duplicating other chunks). Compaction now writes into a separate buffer before swapping.
+- Add a deterministic multi-seed regression test in `tests/pressure.cpp` covering erasure/bombing across `tickCount % 120 == 0` with multiple awake chunks.
+
+### 0.18.6
+
+- Allow liquids (`src/Flow.cpp`) and powders (`src/Powder.cpp`) to displace gas pixels during lateral surface flow and slope repose instead of treating gas as a solid obstacle — fixing unnatural vertical water shelves next to steam clouds and craters.
+- Mark the particle schedule dirty when `updateSources()` reindexes or transfers particles between grids (`src/SelfGravity.cpp`), and mark `PLASMA` as animated in `ChunkRenderer.hpp`.
+- Add a 120-tick ocean-bomb gas-freeze check (`sleepingGas == 0` and no open-air gas stuck for 12+ ticks) and a water-under-steam leveling test to `tests/pressure.cpp`.
+
+### 0.18.5
+
+- Make pressure-to-matter coupling smooth and flowy: lowered the coupling onset threshold (`|v| ≥ 0.55`, `|p| ≥ 16`) with a continuous ramp from zero, and switched blasted/wind-pushed powders and liquids to smooth ballistic momentum coasting (`p.vx, p.vy` with gravity curvature and gentle drag) instead of abrupt per-tick jumps and stops.
+- Keep chunks containing active gas (`src/Gas.cpp`) or coasting powders/liquids (`src/Simulation.cpp`) awake so steam, fire, plasma, and airborne ejecta never freeze in mid-air waiting for a neighboring chunk event.
+- Add smooth-coasting and ocean-bomb sleeping-gas checks to `tests/pressure.cpp`.
+
+### 0.18.4
+
+- Separate indestructible walls (`Adamantite` / `Grail`) from movable powders and liquids in `PressureGrid` so pressure injected by `PRESS +` / `PRESS -` / `WIND` or explosives survives inside non-solid terrain (with attenuation) instead of being zeroed out, enabling subsurface pressure gradients and stronger outward cratering.
+- Fix a chunk-waking bug in `applyPressureToMatter()` and `detonateBomb()` where `WorldGrid::disturb(..., owner)` excluded the particle's own layer, which could leave blasted soil or gas asleep in mid-air until another event woke the chunk.
+- Boost `BOMB` blast strength, direct heat release to nearby terrain, and `FIRE` yield (~60% of detonating pixels), and move `BOMB` into a new **Explosives** palette category underneath **Gases**.
+- Add airless-world bombing (heating, ejecta, and fallback with zero stuck-in-air soil) and subsurface `+PRESS` blast tests to `tests/pressure.cpp`.
+
+### 0.18.3
+
+- Couple strong pressure/airflow blasts to powders and liquids (`applyPressureToMatter()`), waking impacted chunks and launching exposed surface matter into craters and ejecta while keeping calm scenes at zero cost. Added an adjustable **Pressure coupling** (`0–500%`, default `100%`) slider in Settings.
+- Add **`BOMB`** (element 39, Powders): a whitish-yellow explosive powder that detonates on contact with non-gases (and chain-detonates neighboring Bomb pixels), releasing a strong pressure wave and a burst of hot Fire.
+- Add **`PLASMA`** (element 40, Gases): a bright purple high-energy gas that forms when `FIRE` exceeds `7000 °C` and vanishes cleanly when its noisy countdown expires.
+- Increase `FIRE`'s specific heat (`1.2 → 35.0`) and conductivity (`0.08 → 0.45`) so fire packs real thermal mass and heats/boils/melts adjacent matter.
+- Add pressure-to-matter coupling, Bomb detonation, Plasma lifecycle, and Fire heat-capacity checks to `tests/pressure.cpp`.
+
+### 0.18.2
+
+- Exclude gases from grid-contact impact heating (`src/Thermal.cpp`) and from solid-body contact edge counting (`src/SelfGravity.cpp`), and let non-gas moving bodies displace gas cleanly (`src/Translation.cpp`). Fast meteors no longer superheat an entire inner-radius swathe of atmosphere, and slower impactors retain their velocity through thick atmospheres to release full impact heat on solid contact.
+- Boost gas Brownian motion outside inner gravity radii (`3×`, up to 3-cell glides) to combat atmospheric shell banding, and further outside all gravity radii (`5×`, up to 4-cell glides) for rapid dispersal in open space.
+- Add atmosphere-impact and free-space dispersal regression tests to `tests/gases.cpp`.
+
+### 0.18.1
+
+- Show the hovered coarse cell's pressure (`P`) and airflow speed (`|v|`) in the top-right hover readout while in Pressure view (`2`).
+- Add **`PRESS +`**, **`PRESS -`**, and **`WIND`** tools to the **Tools** palette for injecting positive pressure, negative pressure (suction), and directional airflow velocity by dragging (also usable while paused).
+
+### 0.18.0
+
+- Add a sparse 8×8-cell coarse pressure and velocity grid (`src/PressureGrid.*`), aligned to 64×64 world chunks so empty vacuum chunks allocate zero storage and cost zero CPU.
+- Implement vacuum-native pressure wave propagation: waves persist and travel through gas, reflect off solid/liquid walls, and vent cleanly into open vacuum (auto-releasing quiet chunks).
+- Couple coarse airflow velocity `(vx, vy)` to gas particle motion and inject positive pressure pulses when liquids boil into gas (Water → Steam) to drive rising plumes.
+- Add **Pressure view** (hotkey `2`) showing positive/negative pressure heatmaps and airflow vectors, plus a **Pressure** row in the `P` frame timings panel and unit tests in `tests/pressure.cpp`.
+
+## 0.17 Gases
 
 ### 0.17.3
 
@@ -76,7 +142,7 @@
 - Add a toggleable thin white world border (enabled by default), toggled with `E` or the Border switch in Settings.
 - Change the Settings hotkey from `D` to `S`, and move Planetoids to the first entry in the Scenarios list.
 
-## 0.15 Impact heating
+## 0.15 Impact Heating and Meteors
 
 ### 0.15.4
 

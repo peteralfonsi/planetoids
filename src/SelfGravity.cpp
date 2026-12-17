@@ -214,8 +214,24 @@ void Simulation::updateSources() {
     for (auto& g : grids) if (g.natural()) old[g.body] = &g;
     tracking_ = false;
 
+    // Track which existing bodies have a non-gas core so detached gas clouds
+    // cannot steal their identity or yank their gravicenter away from the core.
+    std::unordered_set<std::uint64_t> hasCore;
+    if (!old.empty()) {
+        for (auto h : particles_.activeHandles()) {
+            const auto* p = particles_.get(h);
+            if (p && !isGas(p->material) && !isSolid(p->material) && old.contains(p->body))
+                hasCore.insert(p->body);
+        }
+    }
+
     // Every new body ID, including a detached fragment, needs this check.
     auto accreting = [&](const Moment& b) {
+        bool pureGas = true;
+        for (auto h : b.members) {
+            const auto* p = particles_.get(h);
+            if (p && !isGas(p->material)) { pureGas = false; break; }
+        }
         for (const auto& g : grids) {
             // Check every established host. The `old` map is consumed while
             // concentrations are matched, so using it here would make the
@@ -225,7 +241,8 @@ void Simulation::updateSources() {
             const double candidateMass = b.mass/100.;
             const double d = std::hypot(b.center().x-g.origin().x,
                 b.center().y-g.origin().y);
-            if (candidateMass < g.mass() && d < g.inner()) return true;
+            const float limit = pureGas ? g.outer() : g.inner();
+            if (candidateMass < g.mass() && d < limit) return true;
         }
         return false;
     };
@@ -251,7 +268,8 @@ void Simulation::updateSources() {
         std::vector<ParticleHandle> fresh;
         for (auto h : b.members) {
             auto* p = particles_.get(h);
-            if (old.contains(p->body)) parts[p->body].include(h,*p);
+            if (old.contains(p->body) && (!isGas(p->material) || !hasCore.contains(p->body)))
+                parts[p->body].include(h,*p);
             else fresh.push_back(h);
         }
         if (parts.empty()) {
@@ -389,9 +407,10 @@ void Simulation::updateSources() {
     if (targets.size()>1) for (const auto& t : targets) {
         for (auto h : t.matter.members) {
             const auto& p = *particles_.get(h);
+            if (isGas(p.material)) continue;
             for (Cell step : {Cell{1,0},Cell{0,1}}) {
                 auto* q = particles_.get(world.at(p.x()+step.x,p.y()+step.y));
-                if (q && q->body && q->body!=t.id)
+                if (q && !isGas(q->material) && q->body && q->body!=t.id)
                     ++contacts[std::minmax(t.id,q->body)];
             }
         }
@@ -657,6 +676,7 @@ void Simulation::advanceSources() {
     if (changed) {
         world.reindex();
         refreshOwners();
+        scheduleDirty_ = true;
     }
 }
 

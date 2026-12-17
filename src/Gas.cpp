@@ -28,6 +28,10 @@ void Simulation::initGasState(Particle& particle) {
         const int life = 45 + static_cast<int>(rng_() % 65);
         particle.countdown = life;
         particle.aux0 = life;
+    } else if (particle.material == Material::Plasma) {
+        const int life = 35 + static_cast<int>(rng_() % 55);
+        particle.countdown = life;
+        particle.aux0 = life;
     } else if (particle.material == Material::Smoke) {
         const int life = 180 + static_cast<int>(rng_() % 240);
         particle.countdown = life;
@@ -39,10 +43,18 @@ void Simulation::initGasState(Particle& particle) {
 }
 
 void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
-    // Handle timed gas transformations (Fire -> Smoke, Smoke -> 95% CO2 / 5% Soot).
-    if (particle.material == Material::Fire || particle.material == Material::Smoke) {
+    // Keep chunks containing active gas awake so gas never freezes in mid-air
+    // or stalls Fire/Smoke/Plasma countdowns.
+    planetoid_.grid.layer(particle.owner).disturb(particle.local.x, particle.local.y);
+    // Handle timed gas transformations (Fire -> Smoke, Smoke -> 95% CO2 / 5% Soot, Plasma -> vanish).
+    if (particle.material == Material::Fire || particle.material == Material::Smoke || particle.material == Material::Plasma) {
         if (particle.countdown <= 0) initGasState(particle);
         if (--particle.countdown <= 0) {
+            if (particle.material == Material::Plasma) {
+                eraseAt(particle.x(), particle.y());
+                ++visualRevision_;
+                return;
+            }
             const Material next = (particle.material == Material::Fire)
                 ? Material::Smoke
                 : ((rng_() % 100 < 95) ? Material::CO2 : Material::Soot);
@@ -56,7 +68,7 @@ void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
             planetoid_.grid.disturb(particle.x(), particle.y(), particle.owner);
             ++visualRevision_;
             if (!isGas(next)) return;
-        } else if (particle.material == Material::Fire) {
+        } else if (particle.material == Material::Fire || particle.material == Material::Plasma) {
             ++visualRevision_;
         }
     }
@@ -79,14 +91,45 @@ void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
     if (gMag > 0.0f && gravity.distance >= 1.0f) {
         float pull = gMag * std::clamp(dens * 1.15f, 0.018f, 0.17f);
         pull /= (1.0f + heat / 360.0f);
-        if (particle.material == Material::Fire)
+        if (particle.material == Material::Fire || particle.material == Material::Plasma)
             radial = pull - 0.36f * std::min(gMag, 1.3f);
         else
             radial = pull;
     }
 
+    bool inInner = false;
+    const auto& grids = planetoid_.field.grids;
+    if (particle.owner >= 0 && particle.owner < int(grids.size())) {
+        const auto& g = grids[particle.owner];
+        const auto o = g.origin();
+        const float ox = float(px) - o.x, oy = float(py) - o.y;
+        const float r = g.inner();
+        inInner = ox * ox + oy * oy <= r * r;
+    }
+    if (!inInner) {
+        for (const auto& g : grids) {
+            const auto o = g.origin();
+            const float ox = float(px) - o.x, oy = float(py) - o.y;
+            const float r = g.inner();
+            if (ox * ox + oy * oy <= r * r) { inInner = true; break; }
+        }
+    }
+
     const Vec2 iso = kUnitCircle[noise & (CircleDirs - 1)];
-    const float wiggle = 1.05f + std::clamp(heat / 320.0f, 0.0f, 0.55f);
+    float wiggle = 1.05f + std::clamp(heat / 320.0f, 0.0f, 0.55f);
+    int maxStep = 2;
+    float maxMotion = 2.5f;
+    if (!inInner) {
+        if (gMag > 0.0f) {
+            wiggle *= 3.0f;
+            maxStep = 3;
+            maxMotion = 4.5f;
+        } else {
+            wiggle *= 5.0f;
+            maxStep = 4;
+            maxMotion = 6.5f;
+        }
+    }
 
     auto& ownLayer = planetoid_.grid.layer(particle.owner);
     auto gridAt = [&](int x, int y) -> ParticleHandle {
@@ -114,6 +157,7 @@ void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
 
     // Keep radial motion overdamped (so dropped gas drifts down gently) while
     // preserving tangential streaming momentum so atmospheres wrap smoothly.
+    const auto press = pressure_.sample(px, py);
     float vx = particle.motionX, vy = particle.motionY;
     if (gMag > 0.0f && gravity.distance >= 1.0f) {
         const float vRad = vx * gravity.x + vy * gravity.y;
@@ -126,13 +170,20 @@ void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
         vx = vx * 0.25f + iso.x * wiggle;
         vy = vy * 0.25f + iso.y * wiggle;
     }
-    particle.motionX = std::clamp(vx, -2.2f, 2.2f);
-    particle.motionY = std::clamp(vy, -2.2f, 2.2f);
+    vx += press.vx * 0.75f;
+    vy += press.vy * 0.75f;
+    particle.motionX = std::clamp(vx, -maxMotion, maxMotion);
+    particle.motionY = std::clamp(vy, -maxMotion, maxMotion);
 
-    const int stepX = (std::abs(particle.motionX) >= 0.52f)
-        ? ((particle.motionX > 0.0f ? 1 : -1) * (std::abs(particle.motionX) >= 1.45f ? 2 : 1)) : 0;
-    const int stepY = (std::abs(particle.motionY) >= 0.52f)
-        ? ((particle.motionY > 0.0f ? 1 : -1) * (std::abs(particle.motionY) >= 1.45f ? 2 : 1)) : 0;
+    auto quantize = [&](float m) -> int {
+        const float a = std::abs(m);
+        if (a < 0.52f) return 0;
+        const int s = m > 0.0f ? 1 : -1;
+        if (a < 1.45f) return s;
+        return s * std::min(maxStep, int(std::floor(a + 0.5f)));
+    };
+    const int stepX = quantize(particle.motionX);
+    const int stepY = quantize(particle.motionY);
     const int dx = (stepX > 0) - (stepX < 0);
     const int dy = (stepY > 0) - (stepY < 0);
     if (dx == 0 && dy == 0) return;
@@ -142,13 +193,22 @@ void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
 
     const ParticleHandle target = gridAt(nx, ny);
     if (!target) {
-        // Allow a 2-cell glide when moving fast tangentially through open space.
-        if ((std::abs(stepX) > 1 || std::abs(stepY) > 1) &&
-            planetoid_.grid.inBounds(px + stepX, py + stepY) && !gridAt(px + stepX, py + stepY) &&
-            tryMove(handle, particle, stepX, stepY)) {
-            particle.motionX -= static_cast<float>(stepX) * 0.65f;
-            particle.motionY -= static_cast<float>(stepY) * 0.65f;
-            return;
+        // Multi-cell glide through unobstructed open space (never tunneling through walls).
+        const int dist = std::max(std::abs(stepX), std::abs(stepY));
+        if (dist > 1) {
+            int bestX = dx, bestY = dy;
+            for (int k = 2; k <= dist; ++k) {
+                const int cx = (stepX * k + (stepX > 0 ? dist / 2 : -dist / 2)) / dist;
+                const int cy = (stepY * k + (stepY > 0 ? dist / 2 : -dist / 2)) / dist;
+                if (!planetoid_.grid.inBounds(px + cx, py + cy) || gridAt(px + cx, py + cy)) break;
+                bestX = cx;
+                bestY = cy;
+            }
+            if ((bestX != dx || bestY != dy) && tryMove(handle, particle, bestX, bestY)) {
+                particle.motionX -= static_cast<float>(bestX) * 0.65f;
+                particle.motionY -= static_cast<float>(bestY) * 0.65f;
+                return;
+            }
         }
         if (tryMove(handle, particle, dx, dy)) {
             particle.motionX -= static_cast<float>(dx) * 0.70f;

@@ -29,7 +29,7 @@ enum class Material : std::int16_t {
     Ice=18, Carbon=19, Glass=20, Obsidian=21, Lava=22, Bremsstrahlite=23,
     Iridium=25, Osmium=26, Lead=27, Sulfur=28, Cryolite=29,
     Steam=30, Oxygen=31, Nitrogen=32, Hydrogen=33, CO2=34, Helium=35,
-    Fire=36, Smoke=37, Soot=38,
+    Fire=36, Smoke=37, Soot=38, Bomb=39, Plasma=40, Nova=41,
     FrozenOil=-1, MoltenIron=-2, MoltenGold=-3, MoltenGlass=-4,
     MoltenPumice=-5, MoltenQuartz=-6, MoltenAnar=-7, MoltenCarbon=-8,
     MoltenSlurry=-9, MoltenClay=-10, MoltenGrail=-11,
@@ -39,7 +39,7 @@ enum class Material : std::int16_t {
 // Photon uses the next element number but lives in the radiation layer,
 // not the material grid. Reserve the ID so later materials cannot reuse it.
 inline constexpr int PhotonElementId = 24;
-inline constexpr int MaterialCount = 39;
+inline constexpr int MaterialCount = 42;
 inline constexpr int materialId(Material m) { return static_cast<int>(m); }
 inline constexpr bool repelledByGravity(Material m) { return m==Material::Anar || m==Material::MoltenAnar; }
 
@@ -51,7 +51,7 @@ inline constexpr bool isGas(Material material) {
     switch (material) {
         case Material::Steam: case Material::Oxygen: case Material::Nitrogen:
         case Material::Hydrogen: case Material::CO2: case Material::Helium:
-        case Material::Fire: case Material::Smoke:
+        case Material::Fire: case Material::Smoke: case Material::Plasma:
             return true;
         default: return false;
     }
@@ -129,6 +129,9 @@ inline constexpr MaterialProperties properties(Material material) {
         case Material::Oxygen: return {0.115f, 0.30f, 0.0f, 0.0f, 0.0f};
         case Material::CO2: return {0.16f, 0.35f, 0.0f, 0.0f, 0.0f};
         case Material::Soot: return {0.85f, 0.80f, 0.04f, 32.0f, 0.02f};
+        case Material::Bomb: return {1.50f, 0.72f, 0.25f, 30.0f};
+        case Material::Nova: return {1.50f, 0.75f, 0.25f, 30.0f};
+        case Material::Plasma: return {0.015f, 0.55f, 0.0f, 0.0f, 0.0f};
     }
     return {1.0f, 0.5f, 0.3f};
 }
@@ -176,9 +179,12 @@ inline constexpr ThermalProperties thermalProperties(Material m) {
         case Material::Hydrogen: return {.18f,14.3f,10001,-274,{},{},20.f};
         case Material::CO2: return {.016f,.84f,10001,-274,{},{},20.f};
         case Material::Helium: return {.15f,5.19f,10001,-274,{},{},20.f};
-        case Material::Fire: return {.08f,1.2f,10001,-274,{},{},900.f};
+        case Material::Fire: return {.45f,35.0f,7000.f,-274,Material::Plasma,{},900.f};
         case Material::Smoke: return {.03f,1.0f,10001,-274,{},{},180.f};
         case Material::Soot: return {.5f,.71f,3550,-274,Material::MoltenCarbon,{},20.f};
+        case Material::Bomb: return {.4f,1.0f,10001,-274,{},{},20.f};
+        case Material::Nova: return {.5f,1.0f,10001,-274,{},{},20.f};
+        case Material::Plasma: return {.80f,60.0f,10001,-274,{},{},8000.f};
         case Material::Oil: return {.15f,1.9f,10001,-30,{},Material::FrozenOil};
         case Material::Iron: return {80.f,.45f,1538,-274,Material::MoltenIron};
         case Material::Gold: return {317.f,.129f,1064,-274,Material::MoltenGold};
@@ -216,6 +222,7 @@ inline constexpr OpticalProperties opticalProperties(Material m) {
         case Material::Steam: return {.85f,.08f};
         case Material::Smoke: return {.55f,.15f};
         case Material::Fire: return {.90f,.02f};
+        case Material::Plasma: return {.92f,.02f};
         case Material::Oxygen: case Material::Nitrogen: case Material::Hydrogen:
         case Material::CO2: case Material::Helium: return {.97f,.01f};
         default: return {0.f,0.f};
@@ -234,6 +241,7 @@ struct SimulationSettings {
     double heatConductivityScale = .05;
     int heatInterval = 5;
     int impactHeating = 1500; // game energy per reduced mass and (cell/tick)^2
+    int pressureCoupling = 100; // % strength of blast pressure/airflow pushing powders and liquids
     int massResponse = 72;
     int mergerDelay = 60;
     int mergeRadiusPercent = 100;

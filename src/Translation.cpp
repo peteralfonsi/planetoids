@@ -90,7 +90,7 @@ bool Simulation::tryTranslation(int id, int dx, int dy) {
             for (auto c : contacts) {
                 const int x=c.x+g.local->offset.x, y=c.y+g.local->offset.y;
                 const auto* hit = particles_.get(world.at(x+dx,y+dy));
-                if (hit && (hit->owner<0 || isSolid(hit->material))) return false;
+                if (hit && (hit->owner<0 || isSolid(hit->material) || isGas(hit->material))) return false;
                 if (!isLiquid(particles_.get(g.local->at(c.x,c.y))->material) &&
                     (!hit || !field().grids[hit->owner].natural())) return false;
             }
@@ -176,7 +176,7 @@ void Simulation::translateContact(int id, int dx, int dy) {
         auto* p = particles_.get(h);
         const auto target = world.at(x+mx,y+my);
         if (!target) world.move(*p,h,x+mx,y+my);
-        else if (h == g.anchor) {
+        else if (h == g.anchor || (!isGas(p->material) && isGas(particles_.get(target)->material))) {
             const int owner = particles_.get(target)->owner;
             swapParticles(h,target);
             if (owner != id) {

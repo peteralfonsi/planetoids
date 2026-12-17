@@ -38,13 +38,14 @@ bool Simulation::heatGridContacts() {
                     const int col=std::countr_zero(hits);
                     auto* p=particles_.get(r.cells[row*ChunkGrid::ChunkSize+col]);
                     // Natural-grid ownership alone can include unbound dust;
-                    // require actual membership of the source body.
-                    if(!p || (a.natural() && p->body!=a.body)) continue;
+                    // require actual membership of the source body, and never
+                    // apply solid-body impact heating to gases.
+                    if(!p || isGas(p->material) || (a.natural() && p->body!=a.body)) continue;
                     for(Cell d : {Cell{1,0},Cell{-1,0},Cell{0,1},Cell{0,-1}}) {
                         const float closing=relative.x*d.x+relative.y*d.y;
                         if(closing<=0) continue;
                         auto* q=particles_.get(b.local->at(bx+col+d.x,y+d.y));
-                        if(!q || (b.natural() && q->body!=b.body)) continue;
+                        if(!q || isGas(q->material) || (b.natural() && q->body!=b.body)) continue;
                         // Available relative kinetic energy is 1/2 μv²,
                         // where μ=ma*mb/(ma+mb). The adjustable factor
                         // converts game velocities to intentionally modest heat.
@@ -242,6 +243,7 @@ void Simulation::updatePhases() {
         if (result == Material::Lava) { p.phaseOrigin = original; p.coolingTicks = 0; foundLava = true; }
         else if (original == Material::Lava) { p.phaseOrigin = {}; p.coolingTicks = 0; }
         p.material = result;
+        if (isGas(result)) initGasState(p);
         p.motionX = p.motionY = 0;
         p.blockedTicks = 0;
         p.failedSurface = p.failedSort = 0;
@@ -251,6 +253,8 @@ void Simulation::updatePhases() {
         planetoid_.grid.disturb(p.x(), p.y(), p.owner);
         planetoid_.grid.invalidateSearches();
         if (isSolid(original) && !isSolid(result)) { scheduled_.push_back(h); scheduleDirty_ = true; }
+        if (!isGas(original) && isGas(result) && pressure_.sample(p.x(), p.y()).p < 8.0f)
+            pressure_.addPressure(p.x(), p.y(), 0.35f);
         ++thermalRevision_;
     }
     hasLava_ = foundLava;

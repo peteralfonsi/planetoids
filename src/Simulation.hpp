@@ -2,6 +2,7 @@
 
 #include "ParticlePool.hpp"
 #include "Planetoid.hpp"
+#include "PressureGrid.hpp"
 #include "Types.hpp"
 
 #include <cstdint>
@@ -12,7 +13,7 @@
 namespace sim {
 
 enum class TimingCategory : std::size_t {
-    Powder, Liquid, Gas, Debris, Conduction, PhaseChanges, Radiation, NBody,
+    Powder, Liquid, Gas, Pressure, Debris, Conduction, PhaseChanges, Radiation, NBody,
     Sources, Transport, Ownership, Scheduling, Other, Count
 };
 struct SimulationTimings {
@@ -45,6 +46,9 @@ public:
     void step();
     bool spawnPhoton(int x,int y,double vx,double vy,double wavelength,double weight=1);
     const std::vector<Photon>& photons() const { return photons_; }
+    const PressureGrid& pressure() const { return pressure_; }
+    void addPressure(int x, int y, float delta) { pressure_.addPressure(x, y, delta); }
+    void addVelocity(int x, int y, float dvx, float dvy) { pressure_.addVelocity(x, y, dvx, dvy); }
     const Photon* photonAt(int x,int y) const;
     std::size_t photonCountAt(int x,int y) const;
     std::uint64_t radiationTick() const { return radiationTick_; }
@@ -67,6 +71,7 @@ public:
     void conductHeat();
     void setHeatInterval(int ticks) { settings_.heatInterval=std::clamp(ticks,1,60); }
     void setImpactHeating(int value) { settings_.impactHeating=std::clamp(value,0,50000); }
+    void setPressureCoupling(int value) { settings_.pressureCoupling=std::clamp(value,0,500); }
     void updatePhases();
     std::uint64_t thermalRevision() const { return thermalRevision_; }
     std::uint64_t visualRevision() const { return visualRevision_; }
@@ -141,6 +146,7 @@ public:
 
 private:
     Planetoid planetoid_;
+    PressureGrid pressure_;
     std::vector<Photon> photons_;
     std::vector<ParticleHandle> radioactiveHandles_;
     double bremsstrahliteWeight_=1.;
@@ -181,6 +187,9 @@ private:
     void updateSources();
     void updateDrift();
     bool heatGridContacts();
+    void applyPressureToMatter();
+    void detonateBomb(ParticleHandle handle, Particle& particle);
+    bool updateNova(ParticleHandle handle, Particle& particle);
     void orbitalKick();
     void advanceDebris(ParticleHandle h, Particle& p);
     struct DebrisStep { ParticleHandle handle; int dx,dy,projection; };

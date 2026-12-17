@@ -81,6 +81,22 @@ inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsign
         }
         case sim::Material::Smoke: return rgba(96+v/2,99+v/2,108+v/2,98);
         case sim::Material::Soot: return rgb(32+v/2,30+v/2,35+v/2);
+        case sim::Material::Bomb: return rgb(242+v/2,236+v/2,174+v/2);
+        case sim::Material::Nova: {
+            if (fireLife < 0.99f) {
+                // Armed implosion pinch: brightens rapidly from violet to blinding cyan-white.
+                const float u = std::clamp(1.f - fireLife, 0.f, 1.f);
+                return rgb(int(std::lround(145.f + 110.f * u)),
+                           int(std::lround(105.f + 150.f * u)),
+                           255);
+            }
+            const bool glint = ((x + frame * 7U) % 41U) < 2U;
+            return glint ? rgb(225, 235, 255) : rgb(94 + v, 72 + v, 188 + v);
+        }
+        case sim::Material::Plasma: {
+            const int pulse = ((int((x + frame * 13U) % 19U) - 9) * 3);
+            return rgba(std::clamp(196+v/2+pulse,0,255), std::clamp(74+v/2+pulse/2,0,255), 255, 205);
+        }
         case sim::Material::MoltenIridium: return rgb(220+v,155+v,172+v);
         case sim::Material::MoltenOsmium: return rgb(214+v,166+v,149+v);
         case sim::Material::MoltenLead: return rgb(194+v,105+v,87+v);
@@ -147,8 +163,8 @@ inline PhotonWavelengthLabel photonWavelengthLabel(double nm) {
     return {text,warning};
 }
 
-enum Category { Powders, Liquids, Gases, Radioactive, Special, Tools };
-constexpr const char* Categories[] = {"Powders", "Liquids", "Gases", "Radioactive", "Special", "Tools"};
+enum Category { Powders, Liquids, Gases, Explosives, Radioactive, Special, Tools };
+constexpr const char* Categories[] = {"Powders", "Liquids", "Gases", "Explosives", "Radioactive", "Special", "Tools"};
 struct Element {
     sim::Material material;
     Category category;
@@ -187,7 +203,10 @@ constexpr Element Elements[] = {
     {sim::Material::Helium, Gases, "HELIUM"},
     {sim::Material::Fire, Gases, "FIRE"},
     {sim::Material::Smoke, Gases, "SMOKE"},
+    {sim::Material::Plasma, Gases, "PLASMA"},
     {sim::Material::Soot, Powders, "SOOT"},
+    {sim::Material::Bomb, Explosives, "BOMB"},
+    {sim::Material::Nova, Explosives, "NOVA"},
 };
 
 inline const char* materialName(sim::Material m) {
@@ -214,7 +233,7 @@ inline const char* materialName(sim::Material m) {
 }
 
 class Palette {
-    static constexpr const char* ToolNames[] = {"HEAT", "COOL", "MIX", "PGRV  +", "NGRV  -", "PUSH", "STOP", "PLANET", "SET TEMP", "METEORS"};
+    static constexpr const char* ToolNames[] = {"HEAT", "COOL", "MIX", "PGRV  +", "NGRV  -", "PUSH", "STOP", "PLANET", "SET TEMP", "METEORS", "PRESS +", "PRESS -", "WIND"};
     int category = Powders;
     std::array<int, std::size(Categories)> selected{};
     std::array<Texture2D, std::size(Elements)> tiles{};
@@ -236,7 +255,7 @@ class Palette {
         return other;
     }
     unsigned lastFrame = 0;
-    static Rectangle tab(int i) { return {14, float(76 + i * 30), Sidebar - 28, 28}; }
+    static Rectangle tab(int i) { return {14, float(74 + i * 26), Sidebar - 28, 24}; }
     Rectangle tile(int index, int height) const {
         const int col = index / TileRows;
         const int row = index % TileRows;
@@ -291,6 +310,11 @@ public:
     bool planetTool() const { return category == Tools && selected[Tools] == 7; }
     bool meteorTool() const { return category == Tools && selected[Tools] == 9; }
     bool stopping() const { return category == Tools && selected[Tools] == 6; }
+    int pressureSign() const {
+        if (category != Tools) return 0;
+        return selected[Tools] == 10 ? 1 : selected[Tools] == 11 ? -1 : 0;
+    }
+    bool windTool() const { return category == Tools && selected[Tools] == 12; }
     int gravitySign() const {
         if (category != Tools) return 0;
         return selected[Tools] == 3 ? 1 : selected[Tools] == 4 ? -1 : 0;
@@ -356,7 +380,7 @@ public:
         DrawLine(Sidebar - 1, 0, Sidebar - 1, h, PanelEdge);
         DrawLine(Sidebar, h - Strip, w, h - Strip, PanelEdge);
         label("PLANETOIDS", 16, 14, TextMain, 26);
-        label("0.17.3", 148, 19, Accent, 18);
+        label("0.18.9", 148, 19, Accent, 18);
         label("PALETTE", 16, 51, TextMuted);
         for (int i = 0; i < int(selected.size()); ++i) {
             auto rect = tab(i);
@@ -364,8 +388,8 @@ public:
             DrawRectangleRec(rect, active ? Color{37, 67, 94, 255} : PanelEdge);
             if (active) DrawRectangle(14, int(rect.y), 3, int(rect.height), Accent);
             if (CheckCollisionPointRec(mouse, rect)) DrawRectangleLinesEx(rect, 1, Accent);
-            label(Categories[i], 29, int(rect.y) + 5, active ? Accent : TextMain);
-            label(">", Sidebar - 37, int(rect.y) + 5, active ? Accent : TextMuted);
+            label(Categories[i], 29, int(rect.y) + 3, active ? Accent : TextMain);
+            label(">", Sidebar - 37, int(rect.y) + 3, active ? Accent : TextMuted);
         }
         BeginScissorMode(Sidebar, h - Strip, std::max(0,w - Sidebar - PhaseWidth), Strip);
         if (category == Tools) {
@@ -373,7 +397,12 @@ public:
                 const auto r = tile(i, h);
                 const bool active = selected[Tools] == i;
                 DrawRectangleRec(r, active ? Color{37, 67, 94, 255} : PanelEdge);
-                const Color tint = i == 3 ? Color{113,255,170,255} : i == 4 ? Color{255,129,171,255} : TextMain;
+                const Color tint = i == 3 ? Color{113,255,170,255}
+                                 : i == 4 ? Color{255,129,171,255}
+                                 : i == 10 ? Color{255,165,95,255}
+                                 : i == 11 ? Color{110,210,255,255}
+                                 : i == 12 ? Color{185,235,255,255}
+                                 : TextMain;
                 const int fs = fitFont(ToolNames[i], Tile - 4);
                 label(ToolNames[i], int(r.x) + (Tile - width(ToolNames[i], fs)) / 2,
                       int(r.y) + (TileHeight - fs) / 2, tint, fs);
@@ -394,7 +423,7 @@ public:
         for (int i = 0; i < int(tiles.size()); ++i) {
             const auto& e = Elements[i];
             if (e.category != category) continue;
-            if ((e.material == sim::Material::Adamantite || e.material == sim::Material::Quartz || e.material == sim::Material::Glass || e.material == sim::Material::Obsidian || e.material == sim::Material::Iridium || e.material == sim::Material::Osmium) && frame != lastFrame) refresh(i, frame);
+            if ((e.material == sim::Material::Adamantite || e.material == sim::Material::Quartz || e.material == sim::Material::Glass || e.material == sim::Material::Obsidian || e.material == sim::Material::Iridium || e.material == sim::Material::Osmium || e.material == sim::Material::Nova) && frame != lastFrame) refresh(i, frame);
             const Rectangle r = tile(slot++, h);
             const int x = int(r.x), y = int(r.y);
             DrawTextureEx(tiles[i], {r.x, r.y}, 0, 2, WHITE);
