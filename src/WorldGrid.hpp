@@ -35,13 +35,40 @@ public:
     bool unchanged(int x,int y,int reach,std::uint64_t since,bool vacancyOnly=false) const;
     void translated(int id);
     void wakeField(Cell center,float radius);
+    const ChunkGrid* singleLayer(int x, int y, int reach, int owner) const {
+        const int x0 = std::max(0, x - reach) >> 6;
+        const int x1 = std::min(width() - 1, x + reach) >> 6;
+        const int y0 = std::max(0, y - reach) >> 6;
+        const int y1 = std::min(height() - 1, y + reach) >> 6;
+        if (owner < 0) {
+            if (field_.grids.empty()) return &free;
+            for (int by = y0; by <= y1; ++by) {
+                const int row = by * columns_;
+                for (int bx = x0; bx <= x1; ++bx)
+                    if (!buckets_[row + bx].empty()) return nullptr;
+            }
+            return &free;
+        }
+        const bool hasFree = free.occupiedCount() != 0;
+        for (int by = y0; by <= y1; ++by) {
+            const int row = by * columns_;
+            for (int bx = x0; bx <= x1; ++bx) {
+                if (hasFree && free.chunkOccupied(bx << 6, by << 6)) return nullptr;
+                const auto& b = buckets_[row + bx];
+                if (b.size() != 1 || b[0] != owner) return nullptr;
+            }
+        }
+        return field_.grids[owner].local.get();
+    }
     ParticleHandle at(int x, int y) const {
         if (!inBounds(x,y)) return 0;
-        if (auto h = free.at(x,y)) return h;
+        if (free.occupiedCount()) {
+            if (auto h = free.at(x,y)) return h;
+        }
         if (!field_.grids.empty()) {
-            for (int id : buckets_[(y/64)*columns_ + x/64]) {
+            for (int id : buckets_[(y >> 6) * columns_ + (x >> 6)]) {
                 const auto& g = field_.grids[id];
-                if (auto h = g.at(x-g.center.x,y-g.center.y)) return h;
+                if (auto h = g.at(x - g.center.x, y - g.center.y)) return h;
             }
         }
         return 0;

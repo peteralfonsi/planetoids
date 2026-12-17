@@ -65,26 +65,6 @@ bool ParticlePool::destroy(ParticleHandle handle) {
     return true;
 }
 
-Particle* ParticlePool::get(ParticleHandle handle) {
-    if (handle == 0) return nullptr;
-    const std::uint32_t slotIndex = handleSlot(handle);
-    if (slotIndex >= slots_.size()) return nullptr;
-
-    Particle& particle = slots_[slotIndex];
-    if (!particle.alive || particle.generation != handleGeneration(handle)) return nullptr;
-    return &particle;
-}
-
-const Particle* ParticlePool::get(ParticleHandle handle) const {
-    if (handle == 0) return nullptr;
-    const std::uint32_t slotIndex = handleSlot(handle);
-    if (slotIndex >= slots_.size()) return nullptr;
-
-    const Particle& particle = slots_[slotIndex];
-    if (!particle.alive || particle.generation != handleGeneration(handle)) return nullptr;
-    return &particle;
-}
-
 void ParticlePool::compactActiveList() {
     std::size_t writeIndex = 0;
     for (ParticleHandle handle : activeHandles_) {

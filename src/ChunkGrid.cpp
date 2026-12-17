@@ -14,10 +14,6 @@ ChunkGrid::ChunkGrid(int width, int height)
     if (width <= 0 || height <= 0) throw std::invalid_argument("ChunkGrid dimensions must be positive");
 }
 
-bool ChunkGrid::inBounds(int x, int y) const {
-    return x >= 0 && y >= 0 && x < width_ && y < height_;
-}
-
 std::size_t ChunkGrid::chunkIndex(int x, int y) const {
     const int chunkX = x / ChunkSize;
     const int chunkY = y / ChunkSize;
@@ -51,26 +47,39 @@ ChunkGrid::Chunk* ChunkGrid::ensureChunk(int x, int y) {
     return chunk.get();
 }
 
-ParticleHandle ChunkGrid::at(int x, int y) const {
-    const Chunk* chunk = getChunk(x, y);
-    if (!chunk) return 0;
-    return chunk->cells[static_cast<std::size_t>(cellIndex(x, y))];
-}
-
 // A positive result proves that all eight neighbors are occupied by
 // the same density in this layer (including mixed rock seams). At chunk edges use the normal lookup.
 bool ChunkGrid::surrounded(int x, int y, Material material) const {
-    const int i = x%ChunkSize, j = y%ChunkSize;
-    if (i<=0 || i==ChunkSize-1 || j<=0 || j==ChunkSize-1) return false;
-    const auto* c = getChunk(x,y);
+    const int i = x & 63, j = y & 63;
+    if (i <= 0 || i == ChunkSize - 1 || j <= 0 || j == ChunkSize - 1) return false;
+    const auto* c = getChunk(x, y);
     if (!c) return false;
-    auto compatible=[material](Material m) {
-        return m==material || (m!=Material{} && !isSolid(m) &&
-               properties(m).density==properties(material).density);
+    const std::uint64_t mask = 7ULL << (i - 1);
+    if ((c->rows[j - 1] & mask) != mask || (c->rows[j] & mask) != mask || (c->rows[j + 1] & mask) != mask)
+        return false;
+    auto compatible = [material](Material m) {
+        return m == material || (m != Material{} && !isSolid(m) &&
+               properties(m).density == properties(material).density);
     };
-    for (int row=j-1; row<=j+1; ++row) {
-        const auto* m = &c->materials[row*ChunkSize+i];
+    for (int row = j - 1; row <= j + 1; ++row) {
+        const auto* m = &c->materials[row * ChunkSize + i];
         if (!compatible(m[-1]) || !compatible(m[0]) || !compatible(m[1])) return false;
+    }
+    return true;
+}
+
+// A positive result proves that all eight neighbors in this layer are either
+// empty or the exact same material, so density sorting cannot find any swap.
+bool ChunkGrid::uniformNeighborhood(int x, int y, Material material) const {
+    const int i = x & 63, j = y & 63;
+    if (i <= 0 || i == ChunkSize - 1 || j <= 0 || j == ChunkSize - 1) return false;
+    const auto* c = getChunk(x, y);
+    if (!c) return false;
+    for (int row = j - 1; row <= j + 1; ++row) {
+        const auto* m = &c->materials[row * ChunkSize + i];
+        if ((m[-1] != Material{} && m[-1] != material) ||
+            (m[0] != Material{} && m[0] != material) ||
+            (m[1] != Material{} && m[1] != material)) return false;
     }
     return true;
 }
@@ -86,6 +95,7 @@ bool ChunkGrid::insert(int x, int y, ParticleHandle handle, Material material) {
     chunk->rows[y % ChunkSize] |= 1ULL << (x % ChunkSize);
     chunk->materials[cellIndex(x,y)] = material;
     ++chunk->occupied;
+    ++totalOccupied_;
     chunk->emptyTicks = 0;
     chunk->cells[static_cast<std::size_t>(cellIndex(x, y))] = handle;
     return true;
@@ -106,6 +116,7 @@ bool ChunkGrid::erase(int x, int y, ParticleHandle expectedHandle) {
     chunk->rows[y % ChunkSize] &= ~(1ULL << (x % ChunkSize));
     chunk->materials[cellIndex(x,y)] = {};
     --chunk->occupied;
+    --totalOccupied_;
     cell = 0;
     return true;
 }
@@ -206,9 +217,6 @@ std::uint64_t ChunkGrid::rowBits(int x, int y) const {
     return result;
 }
 
-bool ChunkGrid::allocated(int x, int y) const {
-    return getChunk(x, y) != nullptr;
-}
 
 bool ChunkGrid::sleeping(int x, int y) const {
     const auto* chunk = getChunk(x, y);
@@ -260,8 +268,5 @@ bool ChunkGrid::updateSleep(int reach, bool wakeAll) {
     return rebuild;
 }
 
-std::size_t ChunkGrid::allocatedChunkCount() const {
-    return allocated_.size();
-}
 
 } // namespace sim

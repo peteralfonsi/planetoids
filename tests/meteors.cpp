@@ -11,15 +11,29 @@ using namespace sim;
 int main() {
     Simulation s(1024,1024);
     s.clearSpace(); s.setSeed(42); s.setRadiationEnabled(false); s.setDriftPercent(0);
-    CHECK(!s.meteorEdge({512,512}) && s.meteorEdge({50,500}) && !s.meteorEdge({-1,500}));
-    CHECK(s.spawnMeteorShower({512,512},{1,0},3)==0);
-    CHECK(s.spawnMeteorShower({50,500},{0,0},3)==0);
-    CHECK(s.spawnMeteorShower({50,500},{1,.3f},3)==3);
+    CHECK(s.spawnMeteorShower({-1,500},{1,0},3)==0);
+    CHECK(s.spawnMeteorShower({512,512},{0,0},3)==0);
+    const Vec2 showerStart{512,512};
+    const Vec2 rawDir{1,.3f};
+    const float dirLen=std::hypot(rawDir.x,rawDir.y);
+    const Vec2 dir{rawDir.x/dirLen,rawDir.y/dirLen};
+    const Vec2 tan{-dir.y,dir.x};
+    CHECK(s.spawnMeteorShower(showerStart,rawDir,3)==3);
     CHECK(s.field().grids.size()==3);
+    std::set<std::string> meteorNames;
     for(const auto& g:s.field().grids) {
         CHECK(g.natural() && g.naturalMass>=1000 && g.speedLimit==3);
+        CHECK(g.name.size()==8 && g.name.rfind("Meteor ",0)==0 && g.name[7]>='A' && g.name[7]<='Z');
+        CHECK(g.alternateName==g.name);
+        CHECK(meteorNames.insert(g.name).second);
         const float speed=std::hypot(g.impulse.x,g.impulse.y);
-        CHECK(speed>=.249f && speed<=3.001f && std::abs(g.impulse.y/g.impulse.x-.3f)<.001f);
+        CHECK(speed>=.499f && speed<=3.001f);
+        const float forward=(g.impulse.x*dir.x+g.impulse.y*dir.y)/speed;
+        const float lateral=(g.impulse.x*tan.x+g.impulse.y*tan.y)/speed;
+        const float cross=(g.center.x-showerStart.x)*tan.x+(g.center.y-showerStart.y)*tan.y;
+        CHECK(forward>.98f);
+        if(std::abs(cross)<10) CHECK(std::abs(lateral)<.01f);
+        else CHECK(cross*lateral>0 && std::abs(lateral)>.03f && std::abs(lateral)<.2f);
         std::map<Material,int> materials;
         for(auto h:s.particles().activeHandles()) {
             const auto* p=s.particles().get(h);
@@ -29,8 +43,10 @@ int main() {
         for(auto [m,n]:materials) { (void)m; count+=n; largest=std::max(largest,n); }
         CHECK(largest>count/2);
         for(const auto& other:s.field().grids) if(&g!=&other)
-            CHECK(std::hypot(g.center.x-other.center.x,g.center.y-other.center.y)>=60);
+            CHECK(std::hypot(g.center.x-other.center.x,g.center.y-other.center.y)>=110);
     }
+    // Random letter names are not assigned strictly in A, B, C order.
+    CHECK(!(s.field().grids[0].name=="Meteor A" && s.field().grids[1].name=="Meteor B" && s.field().grids[2].name=="Meteor C"));
     const auto body=s.field().grids.front().body;
     auto& fast=s.planetoid().field.grids.front();
     fast.impulse={2.4f,.6f};

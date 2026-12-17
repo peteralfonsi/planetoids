@@ -7,14 +7,18 @@ int main() {
     if(!pm.warning || pm.text!="27.5 pm" || nm.warning || nm.text!="1 nm") return 8;
     sim::Simulation world(256,256); world.clearSpace();
     ui::Palette palette;
-    // Radiation contains separate PHOTON and BREMS tiles, each with its own editor.
-    palette.input({30,220},1280,800,true);
-    if(!palette.photonTool() || palette.configurationHit({250,775},1280,800)!=2 ||
-       palette.configurationHit({400,775},1280,800)!=3) return 9;
-    palette.input({400,775},1280,800,true);
+    // Radioactive (above Special) contains separate PHOTON (top) and BREMS (bottom) tiles.
+    palette.input({30,160},1280,800,true);
+    if(!palette.photonTool() || palette.configurationHit({260,760},1280,800)!=2 ||
+       palette.configurationHit({260,786},1280,800)!=3) return 9;
+    palette.input({260,786},1280,800,true);
     if(palette.photonTool() || palette.paintMaterial()!=sim::Material::Bremsstrahlite) return 10;
-    palette.input({250,775},1280,800,true);
+    palette.input({260,760},1280,800,true);
     if(!palette.photonTool()) return 11;
+    // Tools uses the same 2-row column-major layout (SET TEMP = index 8, METEORS = index 9).
+    palette.input({30,228},1280,800,true);
+    if(palette.configurationHit({240+4*96+20,760},1280,800)!=1 ||
+       palette.configurationHit({240+4*96+20,786},1280,800)!=4) return 20;
     ui::ToolEditor editor;
     editor.kind=1; editor.draft[0]="-273.15";
     if(!editor.apply(palette,world) || std::abs(palette.targetTemperature()-sim::MinTemperature)>.001f) return 1;

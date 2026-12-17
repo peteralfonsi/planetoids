@@ -51,6 +51,7 @@ public:
     Vec2 framePull{};
     // Valid only during the material pass, after all grids have moved.
     float exclusiveRadius = 0;
+    std::vector<int> nearby;
     bool exclusive(float x,float y) const {
         return std::max(std::abs(x-center.x),std::abs(y-center.y)) < exclusiveRadius;
     }
@@ -108,7 +109,9 @@ public:
         const float offset = anchor ? 0.5f : 0.0f;
         return {center.x + offset, center.y + offset};
     }
-    ParticleHandle at(int dx, int dy) const;
+    ParticleHandle at(int dx, int dy) const {
+        return local->at(center.x - local->offset.x + dx, center.y - local->offset.y + dy);
+    }
 
 };
 
@@ -119,6 +122,7 @@ struct GravityField {
     bool fallbackEnabled = true;
     FieldSample sample(float x, float y, Vec2 fallback, int frame = -1, bool includeTool = true,
                        std::uint64_t excludeGroup = 0, const GravityGrid* approach = nullptr) const;
+    float potential(float x, float y, Vec2 fallback, int frame = -1, bool includeTool = true) const;
     int owner(int x, int y, int previous = -1) const;
 };
 }

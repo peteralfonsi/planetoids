@@ -136,7 +136,6 @@ public:
             if(g.natural() && !g.renamed) g.name.swap(g.alternateName);
     }
     bool placePlanetoid(int x, int y);
-    bool meteorEdge(Vec2 point) const;
     int spawnMeteorShower(Vec2 start, Vec2 direction, int count);
     void seedPlanetoids(std::uint32_t seed=0);
 
@@ -147,7 +146,6 @@ private:
     double bremsstrahliteWeight_=1.;
     void emitRadioactive();
     void consumeEmission(ParticleHandle h);
-    std::unordered_multimap<std::uint64_t,std::size_t> photonCells_;
     std::uint64_t radiationTick_ = 0;
     std::mt19937 radiationRng_{0x5835a1U};
     void emitRadiation();
@@ -155,8 +153,10 @@ private:
     SimulationTimings timings_{};
     double thermalMilliseconds_ = 0, phaseMilliseconds_ = 0;
     std::uint64_t thermalRevision_ = 0;
+    std::uint64_t lastPhaseRevision_ = 0;
     std::uint64_t visualRevision_ = 0;
     bool thermalActive_ = false;
+    bool hasLava_ = false;
     void conductHeatScheduled();
     void prepareThermalCoefficients(int interval);
     static constexpr int ThermalOffset=15;
@@ -196,6 +196,8 @@ private:
     SimulationSettings settings_;
     std::mt19937 rng_;
     std::vector<ParticleHandle> scheduled_;
+    std::vector<std::pair<std::size_t, std::size_t>> scheduledChunks_;
+    bool scheduleDirty_ = false;
     Vec2 previousCenter_{};
     SimulationSettings previousSettings_{};
     std::uint64_t tickCount_ = 0;

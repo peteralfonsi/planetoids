@@ -27,10 +27,6 @@ GravityGrid::GravityGrid(Rail path)
     }
 }
 
-ParticleHandle GravityGrid::at(int dx, int dy) const {
-    return local->at(center.x-local->offset.x+dx,center.y-local->offset.y+dy);
-}
-
 // Linear falloff to zero. Integrating the same force gives a continuous
 // height for density and slope comparisons across overlapping fields.
 FieldSample GravityField::sample(float x, float y, Vec2 fallback, int frame, bool includeTool,
@@ -41,8 +37,9 @@ FieldSample GravityField::sample(float x, float y, Vec2 fallback, int frame, boo
     FieldSample s;
     float strongest = 0;
     auto add = [&](float dx, float dy, float range, float amplitude) {
-        const float d = std::sqrt(dx * dx + dy * dy);
-        if (range && d >= range) return;
+        const float d2 = dx * dx + dy * dy;
+        if (range && d2 >= range * range) return;
+        const float d = std::sqrt(d2);
         // The inner particle field uses F(r)=A(1-r/R), a game rule.
         // Its potential is U(r)=-A(R-r)²/(2R), so -dU/dr=F.
         const float force = range ? amplitude * (1 - d / range) : amplitude;
@@ -60,6 +57,16 @@ FieldSample GravityField::sample(float x, float y, Vec2 fallback, int frame, boo
     const auto* local = frame>=0 ? &grids[frame] : nullptr;
     if (local && local->exclusive(x,y) && !excludeGroup && !approach) {
         add(local->origin().x-x,local->origin().y-y,local->rail.range,local->rail.strength);
+    } else if (local && !local->nearby.empty() && !excludeGroup && !approach) {
+        for (int id : local->nearby) {
+            const auto& grid = grids[id];
+            const float scale = local!=&grid ? local->tidalScale : 1.f;
+            const float prior = float(grid.blendLeft)/GravityGrid::BlendTicks;
+            if (prior) for (const auto& f : grid.priorFields)
+                add(grid.center.x+f.offset.x-x, grid.center.y+f.offset.y-y,
+                    f.range, f.strength*scale*prior);
+            add(grid.origin().x - x, grid.origin().y - y, grid.rail.range, grid.rail.strength*scale*(1-prior));
+        }
     } else for (const auto& grid : grids) {
         if (excludeGroup && grid.contactGroup==excludeGroup) continue;
         if (approach) {
@@ -100,6 +107,53 @@ FieldSample GravityField::sample(float x, float y, Vec2 fallback, int frame, boo
         s.y /= s.strength;
     } else s.x = s.y = s.strength = 0;
     return s;
+}
+
+float GravityField::potential(float x, float y, Vec2 fallback, int frame, bool includeTool) const {
+#ifdef SIM_PROFILE
+    profile::Scope scope(profile::Field);
+#endif
+    float pot = 0;
+    auto add = [&](float dx, float dy, float range, float amplitude) {
+        const float d2 = dx * dx + dy * dy;
+        if (range && d2 >= range * range) return;
+        const float d = std::sqrt(d2);
+        const float force = range ? amplitude * (1 - d / range) : amplitude;
+        pot += range ? -0.5f * force * (range - d) : d;
+    };
+    if (grids.empty() && fallbackEnabled) add(fallback.x - x, fallback.y - y, 0, 1);
+    const auto* local = frame >= 0 ? &grids[frame] : nullptr;
+    if (local && local->exclusive(x, y)) {
+        add(local->origin().x - x, local->origin().y - y, local->rail.range, local->rail.strength);
+    } else if (local && !local->nearby.empty()) {
+        for (int id : local->nearby) {
+            const auto& grid = grids[id];
+            const float scale = local != &grid ? local->tidalScale : 1.f;
+            const float prior = float(grid.blendLeft) / GravityGrid::BlendTicks;
+            if (prior) for (const auto& f : grid.priorFields)
+                add(grid.center.x + f.offset.x - x, grid.center.y + f.offset.y - y,
+                    f.range, f.strength * scale * prior);
+            add(grid.origin().x - x, grid.origin().y - y, grid.rail.range, grid.rail.strength * scale * (1 - prior));
+        }
+    } else for (const auto& grid : grids) {
+        const float scale = local && local != &grid ? local->tidalScale : 1.f;
+        const float prior = local ? float(grid.blendLeft) / GravityGrid::BlendTicks : 0.f;
+        if (prior) for (const auto& f : grid.priorFields)
+            add(grid.center.x + f.offset.x - x, grid.center.y + f.offset.y - y,
+                f.range, f.strength * scale * prior);
+        add(grid.origin().x - x, grid.origin().y - y, grid.rail.range, grid.rail.strength * scale * (1 - prior));
+    }
+    if (includeTool && tool.sign) {
+        const float dx = tool.cell.x + 0.5f - x, dy = tool.cell.y + 0.5f - y;
+        add(dx == 0 && dy == 0 && tool.sign < 0 ? -1.0f : dx, dy,
+            tool.range(), tool.sign * (1.5f + 0.32f * tool.radius));
+    }
+    if (frame >= 0 && grids[frame].natural()) {
+        const auto& g = grids[frame];
+        const auto f = g.framePull;
+        if (f.x || f.y) pot += f.x * (x - g.center.x) + f.y * (y - g.center.y);
+    }
+    return pot;
 }
 
 int GravityField::owner(int x, int y, int previous) const {

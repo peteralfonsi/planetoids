@@ -9,11 +9,13 @@
 
 namespace ui {
 constexpr int Sidebar = 228;
-constexpr int Strip = 38;
-constexpr int Tile = 136;
-constexpr int TileHeight = 24;
-constexpr int TileFont = 24;
-constexpr int Pitch = Tile + 12;
+constexpr int Strip = 54;
+constexpr int Tile = 88;
+constexpr int TileHeight = 20;
+constexpr int TileFont = 18;
+constexpr int TileRows = 2;
+constexpr int TileRowGap = 6;
+constexpr int Pitch = Tile + 8;
 constexpr Color Panel{21, 25, 36, 255};
 constexpr Color PanelEdge{49, 58, 76, 255};
 constexpr Color TextMain{236, 241, 250, 255};
@@ -122,8 +124,8 @@ inline PhotonWavelengthLabel photonWavelengthLabel(double nm) {
     return {text,warning};
 }
 
-enum Category { Powders, Liquids, Special, Tools, Radiation };
-constexpr const char* Categories[] = {"Powders", "Liquids", "Special", "Tools", "Radiation"};
+enum Category { Powders, Liquids, Radioactive, Special, Tools };
+constexpr const char* Categories[] = {"Powders", "Liquids", "Radioactive", "Special", "Tools"};
 struct Element {
     sim::Material material;
     Category category;
@@ -148,7 +150,7 @@ constexpr Element Elements[] = {
     {sim::Material::Glass, Powders, "GLASS"},
     {sim::Material::Obsidian, Powders, "OBSIDIAN"},
     {sim::Material::Lava, Liquids, "LAVA"},
-    {sim::Material::Bremsstrahlite, Radiation, "BREMS"},
+    {sim::Material::Bremsstrahlite, Radioactive, "BREMS"},
     {sim::Material::Iridium, Powders, "IRIDIUM"},
     {sim::Material::Osmium, Powders, "OSMIUM"},
     {sim::Material::Lead, Powders, "LEAD"},
@@ -190,8 +192,8 @@ class Palette {
     float targetTemperature_=20.f;
     double photonWeight_=1.;
     int meteorCount_=3;
-    static constexpr int PhaseWidth=164;
-    static Rectangle phaseBox(int i,int w,int h) { return {float(w-PhaseWidth+6),float(h-Strip+3+i*16),float(PhaseWidth-12),15}; }
+    static constexpr int PhaseWidth=112;
+    static Rectangle phaseBox(int i,int w,int h) { return {float(w-PhaseWidth+8),float(h-Strip+9+i*20),float(PhaseWidth-16),16}; }
     sim::Material variant(sim::Material base) const {
         if(!phase) return base;
         const auto t=sim::thermalProperties(base);
@@ -204,7 +206,17 @@ class Palette {
     unsigned lastFrame = 0;
     static Rectangle tab(int i) { return {14, float(78 + i * 34), Sidebar - 28, 32}; }
     Rectangle tile(int index, int height) const {
-        return {float(Sidebar + 16 + index * Pitch - scroll), float(height - Strip + (Strip - TileHeight) / 2), Tile, TileHeight};
+        const int col = index / TileRows;
+        const int row = index % TileRows;
+        constexpr int pad = (Strip - TileRows * TileHeight - (TileRows - 1) * TileRowGap) / 2;
+        return {float(Sidebar + 12 + col * Pitch - scroll),
+                float(height - Strip + pad + row * (TileHeight + TileRowGap)),
+                float(Tile), float(TileHeight)};
+    }
+    static int fitFont(const char* text, int maxWidth) {
+        int size = TileFont;
+        while (size > 12 && width(text, size) > maxWidth) --size;
+        return size;
     }
     void refresh(int i, unsigned frame) {
         std::array<Color, Tile / 2 * (TileHeight / 2)> data;
@@ -214,7 +226,7 @@ class Palette {
 public:
     Palette() {
         for(int i=0;i<int(std::size(Elements));++i)
-            if(Elements[i].material==sim::Material::Bremsstrahlite) selected[Radiation]=i;
+            if(Elements[i].material==sim::Material::Bremsstrahlite) selected[Radioactive]=i;
     }
     static bool categoryHit(Vector2 mouse) {
         for(int i=0;i<int(std::size(Categories));++i)
@@ -223,7 +235,7 @@ public:
     }
     int thermalSign() const { return category==Tools ? (selected[Tools]==0 ? 1 : selected[Tools]==1 ? -1 : 0) : 0; }
     bool isToolCategory() const { return category==Tools; }
-    bool photonTool() const { return category==Radiation && radiationSlot==0; }
+    bool photonTool() const { return category==Radioactive && radiationSlot==0; }
     bool setTemperatureTool() const { return category==Tools && selected[Tools]==8; }
     float targetTemperature() const { return targetTemperature_; }
     void setTargetTemperature(float t) { targetTemperature_=std::clamp(t,sim::MinTemperature,sim::MaxTemperature); }
@@ -235,8 +247,8 @@ public:
         if(mouse.x>=w-PhaseWidth || mouse.y<h-Strip || mouse.x<Sidebar) return 0;
         if(category==Tools && CheckCollisionPointRec(mouse,tile(8,h))) return 1;
         if(category==Tools && CheckCollisionPointRec(mouse,tile(9,h))) return 4;
-        if(category==Radiation && CheckCollisionPointRec(mouse,tile(0,h))) return 2;
-        if(category==Radiation && CheckCollisionPointRec(mouse,tile(1,h))) return 3;
+        if(category==Radioactive && CheckCollisionPointRec(mouse,tile(0,h))) return 2;
+        if(category==Radioactive && CheckCollisionPointRec(mouse,tile(1,h))) return 3;
         return 0;
     }
     bool pushing() const { return category == Tools && selected[Tools] == 5; }
@@ -278,25 +290,26 @@ public:
             }
             return;
         }
-        int count = category == Tools ? int(std::size(ToolNames)) : category == Radiation ? 1 : 0;
+        int count = category == Tools ? int(std::size(ToolNames)) : category == Radioactive ? 1 : 0;
         for (auto e : Elements) if (e.category == category) ++count;
-        const int overflow = std::max(0, count * Pitch - 12 + 32 - (w - Sidebar - PhaseWidth));
+        const int columns = (count + TileRows - 1) / TileRows;
+        const int overflow = std::max(0, columns * Pitch - (Pitch - Tile) + 24 - (w - Sidebar - PhaseWidth));
         scroll = std::min(scroll, overflow);
         if (mouse.y < h - Strip || mouse.x < Sidebar) return;
         if (overflow) {
             const auto wheel = GetMouseWheelMoveV();
             scroll = std::clamp(scroll - int(std::round((wheel.x + wheel.y) * 52)), 0, overflow);
         }
-        if(category==Radiation && click && CheckCollisionPointRec(mouse,tile(0,h))) radiationSlot=0;
+        if(category==Radioactive && click && CheckCollisionPointRec(mouse,tile(0,h))) radiationSlot=0;
         if (category == Tools) {
             for (int i = 0; i < count; ++i)
                 if (click && CheckCollisionPointRec(mouse, tile(i, h))) selected[Tools] = i;
             return;
         }
-        int slot = category==Radiation ? 1 : 0;
+        int slot = category==Radioactive ? 1 : 0;
         for (int i = 0; i < int(tiles.size()); ++i) {
             if (Elements[i].category != category) continue;
-            if (click && CheckCollisionPointRec(mouse, tile(slot, h))) { selected[category] = i; if(category==Radiation) radiationSlot=1; }
+            if (click && CheckCollisionPointRec(mouse, tile(slot, h))) { selected[category] = i; if(category==Radioactive) radiationSlot=1; }
             ++slot;
         }
     }
@@ -307,7 +320,7 @@ public:
         DrawLine(Sidebar - 1, 0, Sidebar - 1, h, PanelEdge);
         DrawLine(Sidebar, h - Strip, w, h - Strip, PanelEdge);
         label("PLANETOIDS", 16, 14, TextMain, 26);
-        label("0.15.3", 148, 19, Accent, 18);
+        label("0.16.5", 148, 19, Accent, 18);
         label("PALETTE", 16, 51, TextMuted);
         for (int i = 0; i < int(selected.size()); ++i) {
             auto rect = tab(i);
@@ -325,21 +338,23 @@ public:
                 const bool active = selected[Tools] == i;
                 DrawRectangleRec(r, active ? Color{37, 67, 94, 255} : PanelEdge);
                 const Color tint = i == 3 ? Color{113,255,170,255} : i == 4 ? Color{255,129,171,255} : TextMain;
-                label(ToolNames[i], int(r.x) + (Tile - width(ToolNames[i], TileFont)) / 2,
-                      int(r.y), tint, TileFont);
-                if (active) DrawRectangleLinesEx({r.x - 4, r.y - 4, Tile + 8, TileHeight + 8}, 2, Accent);
+                const int fs = fitFont(ToolNames[i], Tile - 4);
+                label(ToolNames[i], int(r.x) + (Tile - width(ToolNames[i], fs)) / 2,
+                      int(r.y) + (TileHeight - fs) / 2, tint, fs);
+                if (active) DrawRectangleLinesEx({r.x - 2, r.y - 2, Tile + 4, TileHeight + 4}, 2, Accent);
                 else if (CheckCollisionPointRec(mouse, r)) DrawRectangleLinesEx(r, 1, Accent);
             }
         }
-        if(category==Radiation) {
+        if(category==Radioactive) {
             const auto r=tile(0,h);
             DrawRectangleRec(r,Color{86,50,135,255});
             const char* caption=TextFormat("PHOTON %d",sim::PhotonElementId);
-            label(caption,int(r.x)+(Tile-width(caption,TileFont))/2,int(r.y),WHITE,TileFont);
-            if(radiationSlot==0) DrawRectangleLinesEx({r.x-4,r.y-4,Tile+8,TileHeight+8},2,Accent);
+            const int fs=fitFont(caption,Tile-4);
+            label(caption,int(r.x)+(Tile-width(caption,fs))/2,int(r.y)+(TileHeight-fs)/2,WHITE,fs);
+            if(radiationSlot==0) DrawRectangleLinesEx({r.x-2,r.y-2,Tile+4,TileHeight+4},2,Accent);
             else if(CheckCollisionPointRec(mouse,r)) DrawRectangleLinesEx(r,1,Accent);
         }
-        int slot = category==Radiation ? 1 : 0;
+        int slot = category==Radioactive ? 1 : 0;
         for (int i = 0; i < int(tiles.size()); ++i) {
             const auto& e = Elements[i];
             if (e.category != category) continue;
@@ -351,11 +366,12 @@ public:
             const Color c = grain(shown, 1, 0);
             const bool dark = (c.r * 3 + c.g * 6 + c.b) < 1300;
             const char* text = shown==e.material ? TextFormat("%s %d",e.name,int(e.material)) : materialName(shown);
-            const int left = x + (Tile - width(text, TileFont)) / 2;
-            const int top = y + (TileHeight - TileFont) / 2;
-            if (dark) label(text, left + 1, top + 1, BLACK, TileFont);
-            label(text, left, top, dark ? WHITE : Color{14, 17, 24, 255}, TileFont);
-            if (i == selected[category] && (category!=Radiation || radiationSlot==1)) DrawRectangleLinesEx({r.x - 4, r.y - 4, Tile + 8, TileHeight + 8}, 2, Accent);
+            const int fs = fitFont(text, Tile - 4);
+            const int left = x + (Tile - width(text, fs)) / 2;
+            const int top = y + (TileHeight - fs) / 2;
+            if (dark) label(text, left + 1, top + 1, BLACK, fs);
+            label(text, left, top, dark ? WHITE : Color{14, 17, 24, 255}, fs);
+            if (i == selected[category] && (category!=Radioactive || radiationSlot==1)) DrawRectangleLinesEx({r.x - 2, r.y - 2, Tile + 4, TileHeight + 4}, 2, Accent);
             else if (CheckCollisionPointRec(mouse, r)) DrawRectangleLinesEx(r, 2, WHITE);
         }
         lastFrame = frame;

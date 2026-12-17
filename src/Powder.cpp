@@ -37,15 +37,27 @@ bool Simulation::tryPowderFallback(ParticleHandle handle, Particle& particle) {
     profile::Scope scope(profile::Powder);
 #endif
     const auto& grid = planetoid_.grid;
+    const int px = particle.x(), py = particle.y();
+    const ChunkGrid* fastLayer = grid.singleLayer(px, py, 4, particle.owner);
+    const int fastOx = fastLayer ? fastLayer->offset.x : 0;
+    const int fastOy = fastLayer ? fastLayer->offset.y : 0;
+    const auto cellEmpty = [&](int x, int y) {
+        if (fastLayer) return fastLayer->materialAt(x - fastOx, y - fastOy) == Material{};
+        return grid.at(x, y) == 0;
+    };
     // Skip the slope estimate for buried grains.
     if (std::none_of(NeighborOffsets.begin(), NeighborOffsets.end(), [&](auto offset) {
-        return !grid.at(particle.x() + offset[0], particle.y() + offset[1]);
+        return cellEmpty(px + offset[0], py + offset[1]);
     })) return false;
 
-    const auto g = materialGravity(particle.x(), particle.y(), planetoid_,particle.material);
+    const auto g = materialGravity(px, py, planetoid_, particle.material);
     const float hereRadius = g.potential;
     const float angle = properties(particle.material).reposeDegrees;
     const auto solid = [&](int x, int y) {
+        if (fastLayer) {
+            const Material m = fastLayer->materialAt(x - fastOx, y - fastOy);
+            return m != Material{} && !isLiquid(m);
+        }
         const auto* p = particles_.get(grid.at(x, y));
         return p && !isLiquid(p->material);
     };
@@ -69,9 +81,9 @@ bool Simulation::tryPowderFallback(ParticleHandle handle, Particle& particle) {
     };
     if (particle.blockedTicks && (sand || particle.material == Material::Clay)) {
         for (auto [dx, dy] : NeighborOffsets) {
-            const int x = particle.x() + dx, y = particle.y() + dy;
-            if (!grid.inBounds(x, y) || grid.at(x, y)) continue;
-            const float drop = hereRadius - materialGravity(x, y, planetoid_,particle.material).potential;
+            const int x = px + dx, y = py + dy;
+            if (!grid.inBounds(x, y) || !cellEmpty(x, y)) continue;
+            const float drop = hereRadius - materialPotential(x, y, planetoid_, particle.material);
             const bool overhang = sand && drop > 0.5f && contacts(particle.x(), particle.y()) <= 1 &&
                                   contacts(x, y) - (!dx || !dy) >= 2;
             if ((overhang || groove(x, y, dx, dy, drop)) &&
@@ -108,12 +120,12 @@ bool Simulation::tryPowderFallback(ParticleHandle handle, Particle& particle) {
     for (std::size_t i = 0; i < NeighborOffsets.size(); ++i) {
         const int dx = NeighborOffsets[i][0];
         const int dy = NeighborOffsets[i][1];
-        const int nx = static_cast<int>(particle.x()) + dx;
-        const int ny = static_cast<int>(particle.y()) + dy;
-        if (!grid.inBounds(nx, ny) || grid.at(nx, ny)) continue;
+        const int nx = px + dx;
+        const int ny = py + dy;
+        if (!grid.inBounds(nx, ny) || !cellEmpty(nx, ny)) continue;
 
         const float stepLength = std::sqrt(static_cast<float>(dx * dx + dy * dy));
-        const float radialGain = hereRadius - materialGravity(nx, ny, planetoid_,particle.material).potential;
+        const float radialGain = hereRadius - materialPotential(nx, ny, planetoid_, particle.material);
         const float normalizedGain = radialGain / stepLength;
         // A shallow slope includes nearly level grid steps. Allow those
         // only towards the downhill side, never directly up the pile.
@@ -132,9 +144,9 @@ bool Simulation::tryPowderFallback(ParticleHandle handle, Particle& particle) {
             // of tolerance to follow a curved surface on the square grid.
             const float exitLimit = hereRadius + (dx && dy ? 0.45f : 0.0f);
             if (std::none_of(NeighborOffsets.begin(), NeighborOffsets.end(), [&](auto d) {
-                const int px = nx + d[0], py = ny + d[1];
-                return grid.inBounds(px, py) && !grid.at(px, py) &&
-                       materialGravity(px, py, planetoid_,particle.material).potential < exitLimit;
+                const int cx = nx + d[0], cy = ny + d[1];
+                return grid.inBounds(cx, cy) && cellEmpty(cx, cy) &&
+                       materialPotential(cx, cy, planetoid_, particle.material) < exitLimit;
             })) continue;
         }
 

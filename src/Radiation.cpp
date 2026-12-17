@@ -7,7 +7,6 @@ namespace sim {
 namespace {
 constexpr double hcOverK = 1.438776877e7; // nm K
 constexpr double meanX = 2.701178; // pi^4 / (30 zeta(3)): mean photon energy / kT
-std::uint64_t key(int x,int y) { return (std::uint64_t(std::uint32_t(x))<<32) | std::uint32_t(y); }
 double capacity(const Particle& p) { return heatCapacity(p); }
 }
 
@@ -15,29 +14,29 @@ bool Simulation::spawnPhoton(int x,int y,double vx,double vy,double wavelength,d
     if(!planetoid_.grid.inBounds(x,y) || photons_.size()>=MaxPhotonPixels ||
        !std::isfinite(vx) || !std::isfinite(vy) || !std::isfinite(wavelength) || !std::isfinite(weight) ||
        wavelength<=0 || weight<=0 || (vx==0 && vy==0)) return false;
-    photonCells_.emplace(key(x,y),photons_.size());
     photons_.push_back({x+.5,y+.5,vx,vy,wavelength,weight,{float(x+.5),float(y+.5),radiationTick_},{}});
     return true;
 }
 
 const Photon* Simulation::photonAt(int x,int y) const {
-    const auto it=photonCells_.find(key(x,y));
-    return it==photonCells_.end() ? nullptr : &photons_[it->second];
+    for(const auto& p:photons_)
+        if(int(std::floor(p.x))==x && int(std::floor(p.y))==y) return &p;
+    return nullptr;
 }
-std::size_t Simulation::photonCountAt(int x,int y) const { return photonCells_.count(key(x,y)); }
+std::size_t Simulation::photonCountAt(int x,int y) const {
+    std::size_t n=0;
+    for(const auto& p:photons_)
+        if(int(std::floor(p.x))==x && int(std::floor(p.y))==y) ++n;
+    return n;
+}
 bool Simulation::erasePhotonAt(int x,int y) {
-    const auto it=photonCells_.find(key(x,y));
-    if(it==photonCells_.end()) return false;
-    const std::size_t i=it->second, last=photons_.size()-1;
-    photonCells_.erase(it);
-    if(i!=last) {
-        photons_[i]=std::move(photons_.back());
-        const auto& q=photons_[i];
-        auto [first,end]=photonCells_.equal_range(key(int(std::floor(q.x)),int(std::floor(q.y))));
-        for(;first!=end;++first) if(first->second==last) { first->second=i; break; }
+    for(std::size_t i=0;i<photons_.size();++i) {
+        if(int(std::floor(photons_[i].x))!=x || int(std::floor(photons_[i].y))!=y) continue;
+        if(i+1<photons_.size()) photons_[i]=std::move(photons_.back());
+        photons_.pop_back();
+        return true;
     }
-    photons_.pop_back();
-    return true;
+    return false;
 }
 
 void Simulation::emitRadiation() {
@@ -45,6 +44,7 @@ void Simulation::emitRadiation() {
     std::uniform_real_distribution<double> uniform(0.,1.);
     const double sigma=settings_.radiationStrength*1e-19;
     const double referencePacketEnergy=settings_.packetEnergyMilli*.001;
+    const double chanceScale=sigma/(referencePacketEnergy*std::pow(1.0/RadiationReferenceKelvin,1.5));
     // Planck's photon-number spectrum is x^2/(exp(x)-1), x=hc/(lambda*k*T).
     // Expand 1/(exp(x)-1) as sum(exp(-n*x)); its components are gamma(3,1/n)
     // with weights proportional to 1/n^3. https://www.cv.nrao.edu/~sransom/web/Ch2.html
@@ -60,18 +60,13 @@ void Simulation::emitRadiation() {
         const auto handle=handles[(start+offset)%handles.size()];
         auto* p=particles_.get(handle); if(!p) continue;
         if(p->material==Material::Bremsstrahlite && p->countdown==0) continue;
+        if(planetoid_.grid.layer(p->owner).cardinallyEnclosed(p->local.x,p->local.y)) continue;
         const double kelvin=std::max(0.,double(p->temperature)-MinTemperature);
         if(kelvin<=0) continue;
         const double t2=kelvin*kelvin;
-        // Mean energy per individual photon scales as T. Scaling a pixel's
-        // mean energy as T^(3/2) therefore makes photons represented by that
-        // pixel proportional to sqrt(T), before the one-pixel/tick limit.
-        const double temperatureRatio=kelvin/RadiationReferenceKelvin;
-        const double packetEnergy=referencePacketEnergy*temperatureRatio*std::sqrt(temperatureRatio);
-        // Stefan-Boltzmann energy per cell per tick; sigma is an adjustable game unit.
-        const double expected=sigma*t2*t2;
-        const double chance=std::min(1.,expected/packetEnergy);
+        const double chance=std::min(1.,chanceScale*t2*std::sqrt(kelvin));
         if(chance<=0 || uniform(radiationRng_)>=chance) continue;
+        const double expected=sigma*t2*t2;
         Cell open[4]; int count=0;
         for(Cell d : {Cell{1,0},Cell{-1,0},Cell{0,1},Cell{0,-1}}) {
             const int x=p->x()+d.x,y=p->y()+d.y;
@@ -150,7 +145,6 @@ void Simulation::advanceRadiation() {
     ++radiationTick_;
     emitRadioactive();
     emitRadiation();
-    photonCells_.clear();
     std::uniform_real_distribution<double> uniform(0.,1.);
     for(std::size_t i=0;i<photons_.size();) {
         auto& p=photons_[i];
@@ -218,7 +212,5 @@ void Simulation::advanceRadiation() {
             ++i;
         }
     }
-    for(std::size_t i=0;i<photons_.size();++i)
-        photonCells_.emplace(key(int(std::floor(photons_[i].x)),int(std::floor(photons_[i].y))),i);
 }
 }

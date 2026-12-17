@@ -231,7 +231,7 @@ struct DebugPanel {
     }
     Rectangle restore() const { return {panel().x + 22, panel().y + 440, 380, 36}; }
     bool trails = true;
-    bool stars = true, names = true, infrared = false;
+    bool stars = true, names = true, infrared = false, border = true;
     Rectangle toggle(int i) const { return {panel().x + 22 + (i%4)*96, panel().y + 38+(i/4)*30, 92, 28}; }
     Rectangle list() const { return {panel().x + 12, panel().y + 102, 398, visible}; }
     Rectangle row(int i) const { return {panel().x + 22, list().y + i * pitch - scroll, 380, 64}; }
@@ -279,6 +279,7 @@ struct DebugPanel {
                 names = true;
                 world.setRandomNames(true);
                 infrared=false;
+                border = true;
                 return;
             }
             if (pointInRect(mouse, toggle(0))) blobs = !blobs;
@@ -286,6 +287,7 @@ struct DebugPanel {
             if (pointInRect(mouse, toggle(2))) stars = !stars;
             if (pointInRect(mouse, toggle(3))) names = !names;
             if (pointInRect(mouse,toggle(4))) world.setRandomNames(!world.randomNames());
+            if (pointInRect(mouse, toggle(7))) border = !border;
             if (!pointInRect(mouse, list())) return;
             for (int i = 0; i < ControlCount; ++i) {
                 if (!pointInRect(mouse, row(i))) continue;
@@ -355,12 +357,12 @@ struct DebugPanel {
         EndScissorMode();
         DrawRectangle(x + 411, int(list().y), 4, visible, PanelEdge);
         DrawRectangleRec(thumb(), scrollGrab >= 0 || pointInRect(GetMousePosition(), scrollbar()) ? WHITE : Accent);
-        for (int i=0;i<7;++i) {
+        for (int i=0;i<8;++i) {
             const auto box=toggle(i);
-            const bool on=i==0 ? blobs : i==1 ? trails : i==2 ? stars : i==3 ? names : i==4 ? world.randomNames() : i==5 ? world.settings().radiationEnabled : infrared;
+            const bool on=i==0 ? blobs : i==1 ? trails : i==2 ? stars : i==3 ? names : i==4 ? world.randomNames() : i==5 ? world.settings().radiationEnabled : i==6 ? infrared : border;
             DrawRectangleRec(box, PanelEdge);
             if (pointInRect(GetMousePosition(), box)) DrawRectangleLinesEx(box, 1, Accent);
-            const char* title=i==0?"Blobs":i==1?"Trails":i==2?"Stars":i==3?"Names":i==4?"Rand names":i==5?"Radiate":"Show IR";
+            const char* title=i==0?"Blobs":i==1?"Trails":i==2?"Stars":i==3?"Names":i==4?"Rand names":i==5?"Radiate":i==6?"Show IR":"Border";
             label(title, int(box.x)+3, int(box.y)+6,TextMain,13);
             label(on ? "ON" : "OFF",int(box.x)+68,int(box.y)+6,on ? Accent : TextMuted,13);
         }
@@ -390,11 +392,11 @@ void sidebar(const sim::Simulation& world, int radius, int h, bool paused, int b
     label("CONTROLS  ?", 24, 443, TextMuted, 18);
     if (pointInRect(GetMousePosition(), controls)) {
         const char* lines[] = {"Left / right: paint / erase", "Shift-click: inspect pixel or gravicenter",
-            "Shift + drag: pan    Wheel: zoom", "[ ] / Shift + wheel: size   B: shape",
+            "Shift + drag / Arrows: pan   Wheel: zoom", "[ ] / Shift + wheel: size   B: shape",
             "Space: pause    .: single step", "0 / 1 / 6 / 7: chunks / gravity / temp / normal",
-            "D: settings    P: timings    C: clear   N: names", "In D: Up/Down select, Left/Right adjust",
-            "Shift + right: erase connected   L: radiation",
-            "Shift-click SET TEMP / PHOTON / BREMS to configure"};
+            "S: settings   P: timings   C: clear   N: names", "In S: Up/Down select, Left/Right adjust",
+            "Shift + right: erase connected   L: rad   E: border",
+            "Shift-click SET TEMP / PHOTON / BREMS / METEORS"};
         const int boxW=440, boxH=231;
         const int x=std::clamp(int(GetMousePosition().x+12),Sidebar,GetScreenWidth()-boxW-6);
         const int y=std::clamp(int(GetMousePosition().y+12),8,h-boxH-Strip-6);
@@ -409,27 +411,27 @@ void sidebar(const sim::Simulation& world, int radius, int h, bool paused, int b
 struct ScenarioMenu {
     bool open = false;
     int scroll=0;
-    static constexpr const char* names[] = {"ACCRETION", "ORBIT", "FLYBY", "SAND + WATER", "FOUR MATERIALS", "PLANETOIDS"};
+    static constexpr const char* names[] = {"PLANETOIDS", "ACCRETION", "ORBIT", "FLYBY", "SAND + WATER", "FOUR MATERIALS"};
     Rectangle button(int h) const { return {14,float(h-128),Sidebar-28,30}; }
     void load(int index, sim::Simulation& world, Camera2D& camera, int w, int h) {
         switch(index) {
-            case 0: world.seedAccretion(); break;
-            case 1: world.seedOrbit(); break;
-            case 2: world.seedFlyby(); break;
-            case 3: world.seedDemo(false); break;
-            case 4: world.seedDemo(true); break;
-            case 5: {
+            case 0: {
                 std::random_device rd;
                 const auto seed=(std::uint32_t(rd())<<16U)^std::uint32_t(rd())^std::uint32_t(GetTime()*1000000);
                 world.seedPlanetoids(seed);
                 break;
             }
+            case 1: world.seedAccretion(); break;
+            case 2: world.seedOrbit(); break;
+            case 3: world.seedFlyby(); break;
+            case 4: world.seedDemo(false); break;
+            case 5: world.seedDemo(true); break;
         }
         camera.target={world.planetoid().grid.width()*.5f,world.planetoid().grid.height()*.5f};
         const float vw=float(w-Sidebar), vh=float(h-Strip);
-        float fitW=index==5?5960.f:index==2?900.f:520.f;
-        float fitH=index==5?3820.f:index==2?560.f:520.f;
-        if(index==5) for(const auto& g:world.field().grids) {
+        float fitW=index==0?5960.f:index==3?900.f:520.f;
+        float fitH=index==0?3820.f:index==3?560.f:520.f;
+        if(index==0) for(const auto& g:world.field().grids) {
             fitW=std::max(fitW,2*(std::abs(g.center.x-camera.target.x)+180));
             fitH=std::max(fitH,2*(std::abs(g.center.y-camera.target.y)+180));
         }
@@ -445,8 +447,9 @@ struct ScenarioMenu {
         const auto wheel=GetMouseWheelMoveV();
         scroll=std::clamp(scroll-int((wheel.x+wheel.y)*52),0,std::max(0,Sidebar+912-w));
         if(!click) return false;
+        const float tileY=float(h-Strip+(Strip-24)/2);
         for(int i=0;i<int(std::size(names));++i) {
-            Rectangle tile{float(Sidebar+16+i*148-scroll),float(h-31),140,24};
+            Rectangle tile{float(Sidebar+16+i*148-scroll),tileY,140,24};
             if(CheckCollisionPointRec(mouse,tile)) { load(i,world,camera,w,h); return true; }
         }
         return false;
@@ -458,8 +461,9 @@ struct ScenarioMenu {
         if(!open) return;
         DrawRectangle(Sidebar,h-Strip,w-Sidebar,Strip,Panel);
         BeginScissorMode(Sidebar,h-Strip,w-Sidebar,Strip);
+        const float tileY=float(h-Strip+(Strip-24)/2);
         for(int i=0;i<int(std::size(names));++i) {
-            Rectangle tile{float(Sidebar+16+i*148-scroll),float(h-31),140,24};
+            Rectangle tile{float(Sidebar+16+i*148-scroll),tileY,140,24};
             const bool hot=CheckCollisionPointRec(GetMousePosition(),tile);
             DrawRectangleRec(tile,hot?Color{37,67,94,255}:PanelEdge);
             label(names[i],int(tile.x)+6,int(tile.y)+3,hot?Accent:TextMain,17);
@@ -517,7 +521,7 @@ void drawStarfield(Texture2D clouds,const Camera2D& camera,int width,int height)
 
 int main() {
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
-    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.15.3");
+    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.16.5");
     SetExitKey(KEY_NULL);
     SetWindowMinSize(670, 604);
     SetTargetFPS(60);
@@ -587,7 +591,7 @@ int main() {
     camera.offset = {Sidebar + (GetScreenWidth() - Sidebar) * 0.5f, (GetScreenHeight() - Strip) * 0.5f};
     camera.rotation = 0.0f;
     camera.zoom = 1.35f;
-    scenarios.load(5,simulation,camera,GetScreenWidth(),GetScreenHeight());
+    scenarios.load(0,simulation,camera,GetScreenWidth(),GetScreenHeight());
 
     Vector2 previousMouse = GetMousePosition();
     bool draggingCamera = false;
@@ -640,14 +644,14 @@ int main() {
         } else {
             // The debug panel is modal and always pauses simulation. Closing it
             // leaves the simulation paused so changed parameters can be inspected.
-            if (IsKeyPressed(KEY_D) && !debugMenuOpen) {
+            if (IsKeyPressed(KEY_S) && !debugMenuOpen) {
                 debugMenuOpen = true;
                 painting = erasing = false;
                 paused = true;
                 draggingCamera = false;
                 debugPanel.dragging = false;
                 debugPanel.scrollGrab = -1;
-            } else if (debugMenuOpen && (IsKeyPressed(KEY_D) || IsKeyPressed(KEY_ESCAPE))) {
+            } else if (debugMenuOpen && (IsKeyPressed(KEY_S) || IsKeyPressed(KEY_ESCAPE))) {
                 debugMenuOpen = false;
                 debugPanel.dragging = false;
                 debugPanel.scrollGrab = -1;
@@ -656,6 +660,7 @@ int main() {
             if (!debugMenuOpen) {
                 views.input();
                 if(IsKeyPressed(KEY_N)) debugPanel.names=!debugPanel.names;
+                if(IsKeyPressed(KEY_E)) debugPanel.border=!debugPanel.border;
                 if(scenarios.input(mouse,leftPress,simulation,camera,screenWidth,screenHeight)) {
                     painting=erasing=draggingCamera=false;
                     brush.reset();
@@ -701,6 +706,13 @@ int main() {
             camera.target.x -= delta.x / camera.zoom;
             camera.target.y -= delta.y / camera.zoom;
         }
+        if (!modal) {
+            const float pan = 520.f * frameTime / camera.zoom;
+            if (IsKeyDown(KEY_LEFT)) camera.target.x -= pan;
+            if (IsKeyDown(KEY_RIGHT)) camera.target.x += pan;
+            if (IsKeyDown(KEY_UP)) camera.target.y -= pan;
+            if (IsKeyDown(KEY_DOWN)) camera.target.y += pan;
+        }
 
         const float wheel = GetMouseWheelMove();
         if (!modal && overWorld && shift && wheel != 0) {
@@ -727,17 +739,25 @@ int main() {
         simulation.pushTool({cursor.x,cursor.y}, held && palette.pushing() ? brushRadius : 0);
         if(leftPress && held && palette.meteorTool()) {
             meteorStart=cursor;
-            meteorDragging=simulation.meteorEdge({cursor.x,cursor.y});
+            meteorDragging=true;
             meteorLaunched=false;
         }
-        if(held && palette.meteorTool() && meteorDragging && !meteorLaunched) {
+        if(meteorDragging && palette.meteorTool() && !modal && !shift && !erasing) {
+            const bool down=IsMouseButtonDown(MOUSE_BUTTON_LEFT);
             const Vector2 delta{cursor.x-meteorStart.x,cursor.y-meteorStart.y};
-            if(std::hypot(delta.x,delta.y)*camera.zoom>=8.f) {
-                simulation.spawnMeteorShower({meteorStart.x,meteorStart.y},{delta.x,delta.y},palette.meteorCount());
+            const float screenDist=std::hypot(delta.x,delta.y)*camera.zoom;
+            if(!meteorLaunched && ((down && screenDist>=8.f) || (!down && screenDist>=3.f))) {
+                const Vector2 origin{
+                    std::clamp(meteorStart.x,0.f,float(grid.width()-1)),
+                    std::clamp(meteorStart.y,0.f,float(grid.height()-1))
+                };
+                simulation.spawnMeteorShower({origin.x,origin.y},{delta.x,delta.y},palette.meteorCount());
                 meteorLaunched=true;
             }
+            if(!down) meteorDragging=false;
+        } else {
+            meteorDragging=false;
         }
-        if(!held || !palette.meteorTool()) meteorDragging=false;
         if (held && palette.stopping()) simulation.stopTool({cursor.x,cursor.y},brushRadius);
         if(leftPress && held && palette.planetTool()) simulation.placePlanetoid(int(cursor.x),int(cursor.y));
         const auto applyThermal=[&] {
@@ -903,6 +923,13 @@ int main() {
         if (views.current == View::Chunks) drawChunks(simulation, window, camera.zoom);
         if (views.current == View::Gravity) drawGravity(simulation, window, camera.zoom, interpolate, debugPanel.trails);
         EndMode2D();
+        if (debugPanel.border) {
+            BeginScissorMode(Sidebar, 0, screenWidth - Sidebar, screenHeight - Strip);
+            const auto tl = GetWorldToScreen2D({0.f, 0.f}, camera);
+            const auto br = GetWorldToScreen2D({float(grid.width()), float(grid.height())}, camera);
+            DrawRectangleLinesEx({tl.x, tl.y, br.x - tl.x, br.y - tl.y}, 1.f, Fade(WHITE, 0.85f));
+            EndScissorMode();
+        }
         if(debugPanel.names) {
             BeginScissorMode(Sidebar,0,screenWidth-Sidebar,screenHeight-Strip);
             for(const auto& g:simulation.field().grids) {
@@ -964,13 +991,6 @@ int main() {
                 const bool allowed=Brush::allowedAtZoom(float(screenWidth-Sidebar),camera.zoom,palette.isToolCategory(),erasing);
                 if(!allowed && !palette.isToolCategory()) {
                     const char* hint="ZOOM IN TO PLACE";
-                    const int hx=std::clamp(int(mouse.x)+12,Sidebar,screenWidth-width(hint,17)-8);
-                    const int hy=std::clamp(int(mouse.y)+12,0,screenHeight-Strip-22);
-                    DrawRectangle(hx-4,hy-2,width(hint,17)+8,21,Color{12,17,29,220});
-                    label(hint,hx,hy,TextMuted,17);
-                }
-                if(palette.meteorTool() && !simulation.meteorEdge({world.x,world.y}) && !meteorDragging) {
-                    const char* hint="SWIPE NEAR WORLD EDGE";
                     const int hx=std::clamp(int(mouse.x)+12,Sidebar,screenWidth-width(hint,17)-8);
                     const int hy=std::clamp(int(mouse.y)+12,0,screenHeight-Strip-22);
                     DrawRectangle(hx-4,hy-2,width(hint,17)+8,21,Color{12,17,29,220});

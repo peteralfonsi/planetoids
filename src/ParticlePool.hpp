@@ -73,11 +73,27 @@ public:
     ParticleHandle create(Material material, int x, int y, std::uint32_t visualSeed);
     bool destroy(ParticleHandle handle);
 
-    Particle* get(ParticleHandle handle);
-    const Particle* get(ParticleHandle handle) const;
+    Particle* get(ParticleHandle handle) {
+        if (handle == 0) return nullptr;
+        const std::uint32_t slotIndex = handleSlot(handle);
+        if (slotIndex >= slots_.size()) return nullptr;
+        Particle& particle = slots_[slotIndex];
+        if (!particle.alive || particle.generation != handleGeneration(handle)) return nullptr;
+        return &particle;
+    }
+    const Particle* get(ParticleHandle handle) const {
+        if (handle == 0) return nullptr;
+        const std::uint32_t slotIndex = handleSlot(handle);
+        if (slotIndex >= slots_.size()) return nullptr;
+        const Particle& particle = slots_[slotIndex];
+        if (!particle.alive || particle.generation != handleGeneration(handle)) return nullptr;
+        return &particle;
+    }
 
     std::vector<ParticleHandle>& activeHandles() { return activeHandles_; }
     const std::vector<ParticleHandle>& activeHandles() const { return activeHandles_; }
+    std::vector<Particle>& slots() { return slots_; }
+    const std::vector<Particle>& slots() const { return slots_; }
 
     std::size_t liveCount() const { return liveCount_; }
     std::size_t slotCount() const { return slots_.size(); }

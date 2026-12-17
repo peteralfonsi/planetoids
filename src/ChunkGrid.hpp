@@ -28,7 +28,7 @@ public:
         bool asleep;
         std::uint64_t id, version;
         const std::array<std::uint64_t, ChunkSize>& rows;
-        const std::vector<ParticleHandle>& cells;
+        const std::array<ParticleHandle, ChunkCellCount>& cells;
         template<class F> void each(F visit) const {
             for (int j = 0; j < ChunkSize; ++j)
                 for (auto bits = rows[j]; bits; bits &= bits - 1) {
@@ -49,23 +49,56 @@ public:
     std::uint64_t rowBits(int x, int y) const;
     void replace(int x, int y, ParticleHandle h, Material material);
     bool surrounded(int x, int y, Material material) const;
+    bool uniformNeighborhood(int x, int y, Material material) const;
+    bool cardinallyEnclosed(int x, int y) const {
+        const int i = x & 63, j = y & 63;
+        if (i <= 0 || i == ChunkSize - 1 || j <= 0 || j == ChunkSize - 1) return false;
+        if (!inBounds(x, y)) return false;
+        const Chunk* c = chunks_[static_cast<std::size_t>((y >> 6) * chunksWide_ + (x >> 6))].get();
+        if (!c) return false;
+        const std::uint64_t mid = 1ULL << i;
+        const std::uint64_t horiz = 5ULL << (i - 1);
+        return (c->rows[j - 1] & mid) && (c->rows[j + 1] & mid) && ((c->rows[j] & horiz) == horiz);
+    }
 
     int width() const { return width_; }
     int height() const { return height_; }
 
-    bool inBounds(int x, int y) const;
-    ParticleHandle at(int x, int y) const;
+    bool inBounds(int x, int y) const {
+        return static_cast<unsigned>(x) < static_cast<unsigned>(width_) &&
+               static_cast<unsigned>(y) < static_cast<unsigned>(height_);
+    }
+    ParticleHandle at(int x, int y) const {
+        if (!inBounds(x, y)) return 0;
+        const Chunk* chunk = chunks_[static_cast<std::size_t>((y >> 6) * chunksWide_ + (x >> 6))].get();
+        if (!chunk) return 0;
+        return chunk->cells[static_cast<std::size_t>(((y & 63) << 6) | (x & 63))];
+    }
+    Material materialAt(int x, int y) const {
+        if (!inBounds(x, y)) return Material{};
+        const Chunk* chunk = chunks_[static_cast<std::size_t>((y >> 6) * chunksWide_ + (x >> 6))].get();
+        if (!chunk) return Material{};
+        return chunk->materials[static_cast<std::size_t>(((y & 63) << 6) | (x & 63))];
+    }
     bool insert(int x, int y, ParticleHandle handle, Material material = {});
     bool erase(int x, int y, ParticleHandle expectedHandle = 0);
     bool move(int fromX, int fromY, int toX, int toY, ParticleHandle handle);
     bool swapCells(int ax, int ay, ParticleHandle a, int bx, int by, ParticleHandle b);
 
     bool updateSleep(int reach, bool wakeAll);
-    bool allocated(int x, int y) const;
+    bool allocated(int x, int y) const {
+        return inBounds(x, y) && chunks_[static_cast<std::size_t>((y >> 6) * chunksWide_ + (x >> 6))] != nullptr;
+    }
+    bool chunkOccupied(int x, int y) const {
+        if (!inBounds(x, y)) return false;
+        const Chunk* c = chunks_[static_cast<std::size_t>((y >> 6) * chunksWide_ + (x >> 6))].get();
+        return c && c->occupied > 0;
+    }
     bool sleeping(int x, int y) const;
     std::size_t sleepingCount() const;
     std::uint64_t revision() const { return revision_; }
-    std::size_t allocatedChunkCount() const;
+    std::size_t allocatedChunkCount() const { return allocated_.size(); }
+    int occupiedCount() const { return totalOccupied_; }
 
 private:
     inline static std::atomic_uint64_t nextId{1};
@@ -80,8 +113,7 @@ private:
         int emptyTicks = 0;
         std::vector<ParticleHandle> active;
         bool edgeActivity = false;
-        std::vector<ParticleHandle> cells;
-        Chunk() : cells(ChunkCellCount, 0) {}
+        std::array<ParticleHandle, ChunkCellCount> cells{};
     };
 
     std::uint64_t revision_ = 0;
@@ -91,6 +123,7 @@ private:
     int chunksWide_;
     int chunksHigh_;
     int wakeReach_ = 27;
+    int totalOccupied_ = 0;
     std::vector<std::unique_ptr<Chunk>> chunks_;
     std::vector<std::size_t> allocated_;
 

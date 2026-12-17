@@ -150,6 +150,148 @@ int main(int argc,char** argv) {
         }
         return 0;
     }
+    if (argc>1 && std::string_view(argv[1])=="--radiation-stress") {
+        // 100k-particle planetoid with half heated to 9500 C, radiating until
+        // photons saturate and reach the world boundary.
+        liquids.clearSpace(); liquids.setSeed(165);
+        constexpr Material rocks[]={Material::Iron,Material::Basalt,Material::Granite,Material::Sandstone,Material::Olivine};
+        constexpr int r = 178; // pi * 178^2 ~= 99,538 particles
+        for (int y = -r; y <= r; ++y) for (int x = -r; x <= r; ++x) {
+            if (x * x + y * y > r * r) continue;
+            const auto m = rocks[(std::abs(x / 16) + std::abs(y / 16)) % 5];
+            liquids.spawn(m, 5120 + x, 5120 + y);
+        }
+        for (int i = 0; i < 24; ++i) liquids.step();
+        // First measure ambient thermal/phase cost (thermalActive_ triggered by 1 tiny edit).
+        liquids.setTemperature(5120, 5120, 20.1f);
+        liquids.setProfiling(true);
+        measure("100k ambient", liquids, 0);
+        // Now heat the left half to 9500 C and let radiation + conduction run.
+        for (auto h : liquids.particles().activeHandles()) {
+            const auto* p = liquids.particles().get(h);
+            if (p && p->x() < 5120) liquids.setTemperature(p->x(), p->y(), 9500.f);
+        }
+        liquids.updatePhases();
+        measure("9500C start", liquids, 0);
+        // Step until photons reach the world boundary (~2560 ticks at speed 2)
+        // or 100k photons are active and traversing empty space.
+        for (int i = 0; i < 600; ++i) liquids.step();
+        std::cout << "Live photons at +720: " << liquids.photons().size() << '\n';
+        measure("9500C radiating", liquids, 0);
+        std::cout << "Last tick timings (ms): total=" << liquids.timings().total
+                  << " conduction=" << liquids.timings().ms[size_t(sim::TimingCategory::Conduction)]
+                  << " phases=" << liquids.timings().ms[size_t(sim::TimingCategory::PhaseChanges)]
+                  << " radiation=" << liquids.timings().ms[size_t(sim::TimingCategory::Radiation)]
+                  << " liquid=" << liquids.timings().ms[size_t(sim::TimingCategory::Liquid)]
+                  << " powder=" << liquids.timings().ms[size_t(sim::TimingCategory::Powder)] << '\n';
+        return 0;
+    }
+    if (argc>1 && std::string_view(argv[1])=="--impact-mixed") {
+        // Realistic post-impact scenario: Planetoids world (many grids) + fast
+        // meteor shower slamming into a solid planet, creating interspersed
+        // molten lava/metals and unmelted solid powders.
+        liquids.seedPlanetoids(0x11A57A);
+        // Find the largest natural body and launch a fast 5-meteor shower straight into it.
+        const sim::GravityGrid* target = nullptr;
+        for (const auto& g : liquids.field().grids)
+            if (g.natural() && (!target || g.mass() > target->mass())) target = &g;
+        const sim::Cell tc = target ? target->center : sim::Cell{5120, 5120};
+        liquids.spawnMeteorShower({float(tc.x - 240), float(tc.y)}, {1, 0}, 5);
+        for (auto& g : liquids.planetoid().field.grids)
+            if (g.name.rfind("Meteor ", 0) == 0) g.impulse = {3.0f, 0.0f};
+        for (int i = 0; i < 65; ++i) liquids.step();
+        measure("Planetoids impact", liquids, 0);
+        measure("Planetoids +120", liquids, 0);
+
+        // Stress test: solid planet with a large freshly-melted mixed crater
+        // (interspersed molten lava/iron/lead + unmelted basalt/sand/olivine/iron)
+        // plus 6 distant bodies in the world (like Planetoids scenario).
+        liquids.clearSpace(); liquids.setSeed(77); liquids.setRadiationEnabled(false);
+        for (int y = -88; y <= 88; ++y) for (int x = -88; x <= 88; ++x) {
+            const int r2 = x * x + y * y;
+            if (r2 > 88 * 88) continue;
+            const auto m = r2 < 36 * 36 ? Material::Iron : (r2 < 66 * 66 ? Material::Basalt : Material::Sandstone);
+            liquids.spawn(m, 5120 + x, 5120 + y);
+        }
+        // Add 6 other distant planetoids so field_.grids has 7+ bodies.
+        for (int b = 0; b < 6; ++b) {
+            const float a = b * std::numbers::pi_v<float> / 3.f;
+            const int cx = 5120 + int(1600 * std::cos(a)), cy = 5120 + int(1600 * std::sin(a));
+            for (int y = -28; y <= 28; ++y) for (int x = -28; x <= 28; ++x)
+                if (x * x + y * y <= 28 * 28) liquids.spawn(Material::Granite, cx + x, cy + y);
+        }
+        for (int i = 0; i < 24; ++i) liquids.step();
+        // Heat a large impact hemisphere so ~4,000+ pixels melt into lava/molten metal
+        // interspersed with unmelted higher-melting-point powders!
+        for (auto h : liquids.particles().activeHandles()) {
+            const auto* p = liquids.particles().get(h);
+            if (!p) continue;
+            const int dx = p->x() - (5120 - 52), dy = p->y() - 5120;
+            if (dx * dx + dy * dy <= 62 * 62) {
+                const float t = ((p->x() + p->y()) & 1) ? 1650.f : 1250.f;
+                liquids.setTemperature(p->x(), p->y(), t);
+            }
+        }
+        liquids.updatePhases();
+        measure("Mixed melt crater", liquids, 0);
+        measure("Mixed crater +120", liquids, 0);
+        return 0;
+    }
+    if (argc>1 && std::string_view(argv[1])=="--liquid-scenarios") {
+        // 1. Partial melting of a mostly-solid planet after an energetic meteor impact.
+        liquids.clearSpace(); liquids.setSeed(77); liquids.setRadiationEnabled(false);
+        for (int y=-70;y<=70;++y) for (int x=-70;x<=70;++x) {
+            const int r2=x*x+y*y;
+            if (r2>70*70) continue;
+            const auto m = r2<30*30 ? Material::Iron : (r2<52*52 ? Material::Basalt : Material::Sandstone);
+            liquids.spawn(m,5120+x,5120+y);
+        }
+        for (int i=0;i<36;++i) liquids.step();
+        liquids.spawnMeteorShower({4920,5120},{1,0},3);
+        for (auto& g : liquids.planetoid().field.grids)
+            if (g.name.rfind("Meteor ",0)==0) g.impulse={3.0f,0.0f};
+        for (int i=0;i<50;++i) liquids.step(); // let impact + melt happen
+        measure("Impact melt",liquids,0);
+
+        // 2. Deep-ocean world with a nearby body (combined field).
+        liquids.clearSpace(); liquids.setSeed(88); liquids.setRadiationEnabled(false);
+        for (int y=-92;y<=92;++y) for (int x=-92;x<=92;++x) {
+            const int r2=x*x+y*y;
+            if (r2>92*92) continue;
+            liquids.spawn(r2<28*28 ? Material::Basalt : Material::Water,5120+x,5120+y);
+        }
+        for (int y=-26;y<=26;++y) for (int x=-26;x<=26;++x)
+            if (x*x+y*y<=26*26) liquids.spawn(Material::Granite,5460+x,5120+y);
+        measure("Deep ocean start",liquids,0);
+        measure("Deep ocean late",liquids,180);
+
+        // 3. Large irregular spiral/S of liquid settling into gravicenter(s).
+        liquids.clearSpace(); liquids.setSeed(99); liquids.setRadiationEnabled(false);
+        for (int i=0;i<900;++i) {
+            const float t=float(i)/900.f;
+            const float angle=t*3.2f*std::numbers::pi_v<float>;
+            const float r=24.f+120.f*t;
+            const int cx=5120+int(std::lround(r*std::cos(angle)));
+            const int cy=5120+int(std::lround(r*std::sin(angle)));
+            for (int dy=-6;dy<=6;++dy) for (int dx=-6;dx<=6;++dx)
+                if (dx*dx+dy*dy<=36) liquids.spawn(Material::Water,cx+dx,cy+dy);
+        }
+        measure("Spiral start",liquids,0);
+        measure("Spiral settle",liquids,120);
+
+        // 4. Mixed-density liquid body (water + oil + lava + molten iron).
+        liquids.clearSpace(); liquids.setSeed(101); liquids.setRadiationEnabled(false);
+        for (int y=-76;y<=76;++y) for (int x=-76;x<=76;++x) {
+            if (x*x+y*y>76*76) continue;
+            const int band=((x+y+300)/16)%4;
+            const auto m = band==0 ? Material::Water : band==1 ? Material::Oil
+                         : band==2 ? Material::Lava : Material::MoltenIron;
+            liquids.spawn(m,5120+x,5120+y);
+        }
+        measure("Mixed liquids",liquids,0);
+        measure("Mixed liq late",liquids,120);
+        return 0;
+    }
     if (argc>1 && std::string_view(argv[1])=="--settled") {
         liquids.clearSpace();
         // Two layered planets, overlapping fields, no bulk contact.

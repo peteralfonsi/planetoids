@@ -1,6 +1,57 @@
 # Planetoids changelog
 
+## 0.16 UI and performance
+
+### 0.16.5
+
+- Speed up radiation, heat conduction, and phase changes with zero behavioral changes:
+  - Remove the per-tick `photonCells_` `unordered_multimap` rebuild (which freed and reallocated up to 100k heap nodes every tick solely for hover/erase queries), and cull buried particles via `ChunkGrid::cardinallyEnclosed` before `sqrt` / RNG draws in `emitRadiation`.
+  - Read right/down neighbors directly from chunk cells in `conductHeatScheduled` instead of calling `WorldGrid::at` for every interior interface.
+  - Skip `updatePhases` completely when `thermalRevision_` is unchanged and no lava exists, and scan `ParticlePool::slots()` linearly with a precomputed `ThermalProperties` lookup table when active.
+  - Add `--radiation-stress` (100k-particle half-9,500 °C planetoid) to `planetoid-bench` / `planetoid-profile`.
+
+### 0.16.4
+
+- Cut Planetoids scenario startup tick times by ~31–34% (e.g., 12.0 → 8.2 ms on a 50k-particle world) with zero behavioral changes:
+  - Randomize active particle updates by shuffling chunk order and shuffling particles within each chunk, eliminating cross-planet L1/L2 cache thrashing while keeping scan-order bias zero.
+  - Track `ChunkGrid::occupiedCount()` so empty free-layer chunks waiting for release are skipped immediately, check the particle's own layer first for the cell below, and check `uniformNeighborhood` before `singleLayer`.
+  - Inline the single-source exclusive gravity fast path in `radialSample` and `potentialAt`.
+
+### 0.16.3
+
+- Speed up post-impact mixed powder/liquid craters and multi-planet scenes:
+  - Compute `exclusiveRadius` and a per-grid `nearby` overlapping-sources list individually per body, so one merging meteor no longer disables fast single-source gravity probes across all distant planets.
+  - Pre-filter density-sorting neighbors and powder slope checks via L1-resident chunk materials (`ChunkGrid::materialAt`), eliminate a redundant 8-neighbor scan in `tryDensitySort`, skip guaranteed-noop powder-cover `Sort` searches on molten liquid droplets surrounded by powder, and switch `Powder.cpp` height probes to scalar `materialPotential`.
+  - Add `--impact-mixed` to `planetoid-bench` / `planetoid-profile`.
+
+### 0.16.2
+
+- Replace `std::shuffle(..., rng_)` in the per-tick particle update pass with a faster SplitMix64 Fisher-Yates shuffle, cutting shuffle overhead by ~8× on large scenes while preserving deterministic seeds.
+- Document deferred tradeoff-based performance and liquid-settling ideas in `PERF_IDEAS.md`.
+
+### 0.16.1
+
+- Speed up liquid simulation, density sorting, and gravity probes with zero behavioral changes (19–40% faster across impact-melt, deep-ocean, liquid-spiral, and mixed-liquid benchmarks):
+  - Inline hot `ParticlePool::get`, `ChunkGrid::at` / `inBounds` / `materialAt`, and `GravityGrid::at` lookups, and store chunk cell handles inline instead of behind an extra heap indirection.
+  - Add a scalar `GravityField::potential` path with squared-distance range culling before `sqrt`, and hoist single-source gravity potential inside tangential liquid searches.
+  - Add single-layer chunk fast paths (`WorldGrid::singleLayer` and `ChunkGrid::uniformNeighborhood`) so pure-material neighborhoods skip density sorting and liquid tangential searches read L1-resident chunk materials directly.
+  - Avoid unnecessary stack zero-initialization and full-array copies in `tryTangentialSearch`, and add `--liquid-scenarios` to `planetoid-bench` / `planetoid-profile`.
+
+### 0.16.0
+
+- Shrink palette element boxes (88 × 20 with compact text) and lay them out in 2 column-major rows (top-left, bottom-left, next column…) so many more elements are visible without scrolling.
+- Rename the Radiation category to Radioactive and move it above Special.
+- Add arrow-key camera panning.
+- Add a toggleable thin white world border (enabled by default), toggled with `E` or the Border switch in Settings.
+- Change the Settings hotkey from `D` to `S`, and move Planetoids to the first entry in the Scenarios list.
+
 ## 0.15 Impact heating
+
+### 0.15.4
+
+- Allow the METEORS tool to launch from anywhere in the world, fix quick swipes or edge-adjacent drags sometimes failing to launch, and clamp canvas-edge starts into the world.
+- Space meteors further apart (150 cells) and fan outer meteors slightly outward so mutual gravity tends to pull showers back toward parallel motion rather than immediate mutual capture.
+- Raise the minimum meteor launch speed from 0.25 to 0.5 cells per tick (0.5–3 range) and name meteors with random letters (e.g., Meteor A, Meteor Q) instead of sequential numbers.
 
 ### 0.15.3
 

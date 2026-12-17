@@ -29,9 +29,17 @@ bool Simulation::tryTangentialSearch(ParticleHandle handle, Particle& particle, 
     // Only ordinary surface flow requires air at the starting particle.
     const auto& grid = planetoid_.grid;
     const int x = particle.x(), y = particle.y();
+    const ChunkGrid* fastLayer = grid.singleLayer(x, y, maxDistance + 3, particle.owner);
+    const int fastOx = fastLayer ? fastLayer->offset.x : 0;
+    const int fastOy = fastLayer ? fastLayer->offset.y : 0;
+    const auto gridAt = [&](int px, int py) -> ParticleHandle {
+        if (fastLayer) return fastLayer->at(px - fastOx, py - fastOy);
+        return grid.at(px, py);
+    };
     const auto canDisplaceInto = [&](int px, int py) {
         if (!grid.inBounds(px, py)) return false;
-        const auto h = grid.at(px, py);
+        if (fastLayer && !powder) return fastLayer->materialAt(px - fastOx, py - fastOy) == Material{};
+        const auto h = gridAt(px, py);
         if (!h) return true;
         const auto* p = powder ? particles_.get(h) : nullptr;
         return p && isLiquid(p->material);
@@ -50,27 +58,69 @@ bool Simulation::tryTangentialSearch(ParticleHandle handle, Particle& particle, 
     struct Cell { int x, y; };
     struct Path {
         std::size_t chainSize = 0;
-        std::array<ParticleHandle, MaxLiquidSearchDistance + 1> chainHandles{};
-        std::array<Cell, MaxLiquidSearchDistance + 1> chainCells{};
+        std::array<ParticleHandle, MaxLiquidSearchDistance + 1> chainHandles;
+        std::array<Cell, MaxLiquidSearchDistance + 1> chainCells;
         Cell destination{};
     };
     Path best;
     int bestDistance = maxDistance + 1;
     const auto local = radialSample(x, y, planetoid_);
     const float radius = local.distance;
-    const float height = materialGravity(x,y,planetoid_,particle.material).potential;
+    const bool repelled = repelledByGravity(particle.material);
+    const float height = repelled ? -local.potential : local.potential;
     if (radius < 1 || !local.strength) return false;
+    // Fast inline potential when a single gravity source governs the entire
+    // search neighborhood (no tool, no field blending, exclusive or solo grid).
+    const auto& gfield = planetoid_.field;
+    const int frame = planetoid_.materialFrame;
+    const GravityGrid* soloGrid = nullptr;
+    if (!gfield.tool.sign && frame >= 0) {
+        const auto& fg = gfield.grids[frame];
+        if ((gfield.grids.size() == 1 && !fg.blendLeft) ||
+            std::max(std::abs(x + 0.5f - fg.center.x), std::abs(y + 0.5f - fg.center.y)) + maxDistance + 3 < fg.exclusiveRadius)
+            soloGrid = &fg;
+    }
+    const float soloOx = soloGrid ? soloGrid->origin().x : 0.f;
+    const float soloOy = soloGrid ? soloGrid->origin().y : 0.f;
+    const float soloRange = soloGrid ? float(soloGrid->rail.range) : 0.f;
+    const float soloRange2 = soloRange * soloRange;
+    const float soloStrength = soloGrid ? soloGrid->rail.strength : 0.f;
+    const float soloInvRange = soloRange > 0 ? 1.f / soloRange : 0.f;
+    const Vec2 soloFramePull = (soloGrid && soloGrid->natural()) ? soloGrid->framePull : Vec2{};
+    const float soloCx = soloGrid ? float(soloGrid->center.x) : 0.f;
+    const float soloCy = soloGrid ? float(soloGrid->center.y) : 0.f;
+    const auto fastPotential = [&](int px, int py) -> float {
+        if (soloGrid) {
+            const float sx = px + 0.5f, sy = py + 0.5f;
+            const float dx = soloOx - sx, dy = soloOy - sy;
+            const float d2 = dx * dx + dy * dy;
+            float pot = 0.f;
+            if (!soloRange || d2 < soloRange2) {
+                const float d = std::sqrt(d2);
+                const float force = soloRange ? soloStrength * (1.f - d * soloInvRange) : soloStrength;
+                pot = soloRange ? -0.5f * force * (soloRange - d) : d;
+            }
+            if (soloFramePull.x || soloFramePull.y)
+                pot += soloFramePull.x * (sx - soloCx) + soloFramePull.y * (sy - soloCy);
+            return repelled ? -pot : pot;
+        }
+        return materialPotential(px, py, planetoid_, particle.material);
+    };
     // Follow the local tangent in a combined field. The true potential,
     // not the probe circle, decides whether an exit is downhill.
     const auto center = field().grids.empty() && !field().tool.sign ? planetoid_.gravityCenter
         : Vec2{x + 0.5f + radius * local.x, y + 0.5f + radius * local.y};
+    const MaterialProperties ownProps = properties(particle.material);
+    const auto lighterLiquidAt = [&](int px, int py) {
+        const Material m = fastLayer->materialAt(px - fastOx, py - fastOy);
+        return m != Material{} && isLiquid(m) && properties(m).density < ownProps.density;
+    };
     const auto lighterNeighbor = [&](ParticleHandle h) {
         const auto* other = particles_.get(h);
         if (!other || other->material == Material::Clay || isSolid(other->material) ||
             isLiquid(other->material) != isLiquid(particle.material)) return false;
-        const auto own = properties(particle.material);
         const auto target = properties(other->material);
-        if (target.density >= own.density) return false;
+        if (target.density >= ownProps.density) return false;
         if (!powder) return true;
         // Near the core, gravity turns appreciably across a short exchange.
         // Discount paths that flatten out at the destination so a barely
@@ -78,7 +128,7 @@ bool Simulation::tryTangentialSearch(ParticleHandle handle, Particle& particle, 
         const auto g = materialGravity(other->x(), other->y(), planetoid_,other->material);
         const float exitDrop = g.x * (other->x() - x) + g.y * (other->y() - y);
         return !powderCooling(*other) &&
-               powderExchangeAllowed(own, target, std::lerp(height - g.potential, exitDrop, settings_.powderExitWeight / 100.0f),
+               powderExchangeAllowed(ownProps, target, std::lerp(height - g.potential, exitDrop, settings_.powderExitWeight / 100.0f),
                                      other->x() - x, other->y() - y, settings_.powderFriction);
     };
     // Rotate a continuous probe by a one-cell chord. Rounding only for grid
@@ -113,13 +163,16 @@ bool Simulation::tryTangentialSearch(ParticleHandle handle, Particle& particle, 
             if (std::abs(nx - previous.x) > 1 || std::abs(ny - previous.y) > 1) break;
             const auto prior = previous;
             previous = {nx, ny};
-            const auto next = grid.at(nx, ny);
+            const auto next = gridAt(nx, ny);
             if (next && !(powder && canDisplaceInto(nx, ny))) {
                 const auto* other = particles_.get(next);
                 if (sorting && lighterNeighbor(next) &&
-                    materialGravity(nx,ny,planetoid_,particle.material).potential < height) {
+                    fastPotential(nx,ny) < height) {
                     path.destination = previous;
-                    best = path;
+                    best.chainSize = path.chainSize;
+                    best.destination = path.destination;
+                    std::copy_n(path.chainHandles.data(), path.chainSize, best.chainHandles.data());
+                    std::copy_n(path.chainCells.data(), path.chainSize, best.chainCells.data());
                     bestDistance = distance;
                     break;
                 }
@@ -146,16 +199,18 @@ bool Simulation::tryTangentialSearch(ParticleHandle handle, Particle& particle, 
             // Allow for sub-cell variation as the circular arc crosses pixels.
             const float levelTolerance = powder ? 1.45f : 0.65f;
             float lowest = displacing ? height + levelTolerance : height - (corridor ? 0.25f : 0.01f);
-            bool found = corridor && materialGravity(path.destination.x,path.destination.y,planetoid_,particle.material).potential < lowest;
+            bool found = corridor && fastPotential(path.destination.x,path.destination.y) < lowest;
             for (const auto& offset : NeighborOffsets) {
                 const int ex = nx + offset[0], ey = ny + offset[1];
                 // Overlapping 3x3 probes already rejected these exits.
                 // Entering an empty corridor can only tighten the cutoff.
                 if (probed && std::abs(ex-prior.x)<=1 && std::abs(ey-prior.y)<=1) continue;
                 if (sorting) {
-                    if (!lighterNeighbor(grid.at(ex, ey))) continue;
+                    if (fastLayer && !powder) {
+                        if (!lighterLiquidAt(ex, ey)) continue;
+                    } else if (!lighterNeighbor(gridAt(ex, ey))) continue;
                 } else if (!canDisplaceInto(ex, ey)) continue;
-                const float r = materialGravity(ex,ey,planetoid_,particle.material).potential;
+                const float r = fastPotential(ex,ey);
                 if (r >= lowest) continue;
                 lowest = r;
                 if (!corridor) path.destination = {ex, ey};
@@ -175,7 +230,10 @@ bool Simulation::tryTangentialSearch(ParticleHandle handle, Particle& particle, 
                             break;
                     }
                 }
-                best = path;
+                best.chainSize = path.chainSize;
+                best.destination = path.destination;
+                std::copy_n(path.chainHandles.data(), path.chainSize, best.chainHandles.data());
+                std::copy_n(path.chainCells.data(), path.chainSize, best.chainCells.data());
                 bestDistance = distance;
                 break;
             }

@@ -1,4 +1,4 @@
-# Planetoids 0.15.3
+# Planetoids 0.16.5
 
 Planetoids is a pixel-based simulation toy inspired by The Powder Toy. Paint matter into space, let it form self-gravitating worlds, set up orbits, and watch heat, light, and collisions change them. It is an experimental C++20 project: the physics are deliberately tuned for an interesting sandbox rather than a faithful physical simulation.
 
@@ -38,15 +38,15 @@ Select a category on the left, then an element or tool from the bottom strip. Sc
 | --- | --- |
 | Left drag / right drag | Paint or use the selected tool / erase |
 | Shift + right click | Erase connected particles of the selected particle's material |
-| Shift + drag | Pan the camera |
+| Shift + drag / Arrow keys | Pan the camera |
 | Wheel | Zoom |
 | Shift + wheel, `[` / `]` | Change brush diameter |
 | `B` | Cycle circle, square, and sparse brushes |
 | Space / `.` | Pause or resume / advance one tick while paused |
 | `0` / `1` / `6` / `7` | Chunk / gravity / temperature / normal view |
 | `G` | Toggle gravity view |
-| `D` / `P` | Settings / frame timings |
-| `L` / `N` | Toggle blackbody radiation / planet labels |
+| `S` / `P` | Settings / frame timings |
+| `L` / `N` / `E` | Toggle blackbody radiation / planet labels / world border |
 | `C` | Clear to empty self-gravitating space |
 | Esc | Close the open menu or editor |
 
@@ -56,14 +56,14 @@ Material and photon painting is disabled when the visible world is wider than 5,
 
 ## Matter and tools
 
-The palette contains powders, liquids, special elements, tools, and radiation. Powder behavior varies by density and angle of repose: sand forms slopes, clay can hold steep columns, and slurry spreads more readily. Water and oil flow and separate by density. The selection also includes iron, gold, olivine, basalt, granite, sandstone, pumice, quartz, soil, carbon, glass, obsidian, and their available phase variants. Anar is repelled by gravity. Adamantite is a sparkling obstacle pinned to the world; GRAIL is a configurable gravicenter pinned to its own grid.
+The palette contains powders, liquids, radioactive elements, special elements, and tools. Powder behavior varies by density and angle of repose: sand forms slopes, clay can hold steep columns, and slurry spreads more readily. Water and oil flow and separate by density. The selection also includes iron, gold, olivine, basalt, granite, sandstone, pumice, quartz, soil, carbon, glass, obsidian, and their available phase variants. Anar is repelled by gravity. Adamantite is a sparkling obstacle pinned to the world; GRAIL is a configurable gravicenter pinned to its own grid.
 
 - **HEAT** and **COOL** change the temperature of matter under the brush, including while paused; larger brushes apply heat faster. **SET TEMP** sets a configured temperature directly.
 - **MIX** shuffles neighboring mobile particles. **PGRV** and **NGRV** temporarily add attractive or repulsive gravity while held.
 - **PUSH** applies motion by dragging from a natural gravicenter; brush size affects the strength. **STOP** clears the velocity of centers under the brush. **PLANET** places a randomly generated planetoid, sometimes with a moon when there is space.
-- **METEORS** launches a shower in the swipe direction when the stroke begins within the outer 10% of the world. Shift-click the tile to set the count, which defaults to three. Space or the limit on tracked bodies may reduce the number placed.
+- **METEORS** launches a spaced shower in the swipe direction from anywhere in the world, with outer meteors angled slightly outward. Shift-click the tile to set the count, which defaults to three. Space or the limit on tracked bodies may reduce the number placed.
 
-Meteors are irregular, predominantly iridium, osmium, or lead, with occasional other flecks. Most start around 1,000–2,000 mass and their initial speeds range from 0.25 to 3 cells per tick, skewed toward slower speeds. Rare **cryolite** flecks are also available as a powder: they stay at −273.15 °C and continuously remove heat from touching matter. Cryolite also absorbs photons and discards impact heat without warming.
+Meteors are irregular, predominantly iridium, osmium, or lead, with occasional other flecks. Most start around 1,000–2,000 mass and their initial speeds range from 0.5 to 3 cells per tick, skewed toward slower speeds. Rare **cryolite** flecks are also available as a powder: they stay at −273.15 °C and continuously remove heat from touching matter. Cryolite also absorbs photons and discards impact heat without warming.
 
 ## Gravity and planetoids
 
@@ -85,11 +85,11 @@ Blackbody radiation is enabled by default and can be toggled with `L`. Exposed m
 
 The settings panel displays **Radiate** and **Show IR** toggles, but their click handlers are currently missing. Use `L` to toggle blackbody emission and temperature view to see infrared photons.
 
-**PHOTON** can be painted and configured by shift-clicking its tile. Its hover readout includes wavelength, packet count, and the equivalent temperature rise if its energy were absorbed by one standard water pixel. **BREMS**, in Radiation, emits energetic photons on its own schedule, independently of the blackbody toggle. Its packet count is configurable; each grain eventually becomes inert after 100–300 successful emissions, including blackbody emissions.
+**PHOTON** can be painted and configured by shift-clicking its tile. Its hover readout includes wavelength, packet count, and the equivalent temperature rise if its energy were absorbed by one standard water pixel. **BREMS**, in Radioactive, emits energetic photons on its own schedule, independently of the blackbody toggle. Its packet count is configurable; each grain eventually becomes inert after 100–300 successful emissions, including blackbody emissions.
 
 ## Settings and profiling
 
-Press `D` for settings. The menu includes visual toggles and controls for gravity formation and merging, powder and liquid behavior, conduction, radiation, and impact heating. Gold notches mark default slider values; **Restore to defaults** resets the settings and visual toggles. Opening settings pauses the simulation, and closing it leaves the simulation paused.
+Press `S` for settings. The menu includes visual toggles and controls for gravity formation and merging, powder and liquid behavior, conduction, radiation, and impact heating. Gold notches mark default slider values; **Restore to defaults** resets the settings and visual toggles. Opening settings pauses the simulation, and closing it leaves the simulation paused.
 
 Press `P` for frame timings. The panel separates simulation total into powder, liquid, free debris, conduction, phase changes, radiation, gravity, source management, grid transport, ownership, scheduling, and other work. It also shows pixel preparation, texture upload, drawing, and presentation. Detailed timing itself adds overhead.
 

@@ -3,18 +3,13 @@
 #include <numbers>
 
 namespace sim {
-bool Simulation::meteorEdge(Vec2 p) const {
-    const int w=planetoid_.grid.width(),h=planetoid_.grid.height();
-    return std::isfinite(p.x) && std::isfinite(p.y) && p.x>=0 && p.y>=0 && p.x<w && p.y<h &&
-        (p.x<w*.1f || p.x>=w*.9f || p.y<h*.1f || p.y>=h*.9f);
-}
-
 int Simulation::spawnMeteorShower(Vec2 start,Vec2 direction,int count) {
     const float length=std::hypot(direction.x,direction.y);
-    if(!meteorEdge(start) || !std::isfinite(length) || length<.001f || count<=0) return 0;
+    const int w=planetoid_.grid.width(),h=planetoid_.grid.height();
+    if(!std::isfinite(start.x) || !std::isfinite(start.y) || start.x<0 || start.y<0 || start.x>=w || start.y>=h ||
+       !std::isfinite(length) || length<.001f || count<=0) return 0;
     direction={direction.x/length,direction.y/length};
     const Vec2 tangent{-direction.y,direction.x};
-    const int w=planetoid_.grid.width(),h=planetoid_.grid.height();
     auto& world=planetoid_.grid;
     auto& grids=planetoid_.field.grids;
     // The source discovery algorithm caps the number of natural bodies at 32.
@@ -51,17 +46,18 @@ int Simulation::spawnMeteorShower(Vec2 start,Vec2 direction,int count) {
         Cell center{};
         bool found=false;
         // Alternate along the cross-track line, widening when terrain or the
-        // world edge is in the way. Their parallel paths stay well separated.
+        // world edge is in the way. Wide spacing keeps meteors from
+        // immediately capturing each other into tight orbits en route.
         for(int trial=0;trial<40 && !found;++trial) {
             const int rank=(n+trial+1)/2;
             const int sign=(n+trial)%2 ? 1 : -1;
-            const float shift=float(sign*rank*80);
+            const float shift=float(sign*rank*150);
             center={std::clamp(int(std::lround(start.x+tangent.x*shift)),extent+1,w-extent-2),
                     std::clamp(int(std::lround(start.y+tangent.y*shift)),extent+1,h-extent-2)};
             found=true;
             for(auto c:locations) {
                 const float cross=(c.x-center.x)*tangent.x+(c.y-center.y)*tangent.y;
-                if(std::abs(cross)<60) found=false;
+                if(std::abs(cross)<110) found=false;
             }
             for(const auto& c:candidates) if(world.at(center.x+c.cell.x,center.y+c.cell.y)) { found=false; break; }
         }
@@ -102,13 +98,29 @@ int Simulation::spawnMeteorShower(Vec2 start,Vec2 direction,int count) {
         g.customVelocity=true;
         g.speedLimit=3.f;
         g.hue=(35+137*(g.body-1))%360;
-        g.name="Meteor "+std::to_string(g.body);
+        std::vector<char> unusedLetters;
+        unusedLetters.reserve(26);
+        for(char ch='A';ch<='Z';++ch) {
+            const std::string candidate=std::string("Meteor ")+ch;
+            const bool taken=std::any_of(grids.begin(),grids.end()-1,[&](const auto& existing){
+                return existing.name==candidate || existing.alternateName==candidate;
+            });
+            if(!taken) unusedLetters.push_back(ch);
+        }
+        const char letter=unusedLetters.empty() ? char('A'+rng_()%26)
+                                                : unusedLetters[rng_()%unusedLetters.size()];
+        g.name=std::string("Meteor ")+letter;
         g.alternateName=g.name;
         // Squaring a uniform sample favors gentle speeds while keeping the
-        // full 0.25–3 cell/tick range available.
+        // full 0.5–3 cell/tick range available. Outer meteors fan slightly
+        // outward so mutual gravity pulls them back toward parallel flight.
         const float u=std::uniform_real_distribution<float>(0.f,1.f)(rng_);
-        const float speed=.25f+2.75f*u*u;
-        g.impulse={direction.x*speed,direction.y*speed};
+        const float speed=.5f+2.5f*u*u;
+        const float cross=(center.x-start.x)*tangent.x+(center.y-start.y)*tangent.y;
+        const float fan=std::clamp(cross/150.f,-3.f,3.f)*.06f;
+        const Vec2 launch{direction.x*std::cos(fan)+tangent.x*std::sin(fan),
+                          direction.y*std::cos(fan)+tangent.y*std::sin(fan)};
+        g.impulse={launch.x*speed,launch.y*speed};
         g.velocity={int(std::lround(g.impulse.x*1000)),int(std::lround(g.impulse.y*1000))};
         world.reindex();
         const int owner=int(grids.size())-1;

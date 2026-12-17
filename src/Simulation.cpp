@@ -41,7 +41,8 @@ bool Simulation::spawn(Material material, int x, int y, std::uint32_t seed, Mate
         radioactive->countdown=std::uniform_int_distribution<int>(100,300)(radiationRng_);
         radioactiveHandles_.push_back(handle);
     }
-    if (!isSolid(material)) scheduled_.push_back(handle);
+    if (material == Material::Lava) hasLava_ = true;
+    if (!isSolid(material)) { scheduled_.push_back(handle); scheduleDirty_ = true; }
     if(particles_.get(handle)->temperature!=AmbientTemperature) thermalActive_=true;
     return true;
 }
@@ -104,7 +105,7 @@ bool Simulation::eraseAt(int x, int y) {
 }
 
 void Simulation::clear() {
-    photons_.clear(); photonCells_.clear(); radioactiveHandles_.clear();
+    photons_.clear(); radioactiveHandles_.clear();
     for (ParticleHandle handle : particles_.activeHandles()) {
         if (Particle* particle = particles_.get(handle)) {
             planetoid_.grid.remove(*particle,handle);
@@ -115,7 +116,11 @@ void Simulation::clear() {
     pushedBody_ = 0;
     nextBody_ = 1;
     scheduled_.clear();
+    scheduledChunks_.clear();
+    scheduleDirty_ = false;
     thermalActive_=false;
+    hasLava_=false;
+    lastPhaseRevision_=0;
     setRails({});
     ++tickCount_;
 }
@@ -170,9 +175,14 @@ void Simulation::updateMaterial(ParticleHandle handle, Particle& particle) {
     // Track support through grains as well as liquid. A passing grain
     // cannot support a drop until it is itself supported. Keep counting
     // independently of the slider so live changes preserve contact age.
-    const int nx = particle.x() + static_cast<int>(std::round(gravity.x));
-    const int ny = particle.y() + static_cast<int>(std::round(gravity.y));
-    const auto* below = particles_.get(planetoid_.grid.at(nx, ny));
+    const int gx = static_cast<int>(std::round(gravity.x));
+    const int gy = static_cast<int>(std::round(gravity.y));
+    const int nx = particle.x() + gx;
+    const int ny = particle.y() + gy;
+    auto& ownLayer = planetoid_.grid.layer(particle.owner);
+    ParticleHandle belowHandle = ownLayer.at(particle.local.x + gx, particle.local.y + gy);
+    if (!belowHandle) belowHandle = planetoid_.grid.at(nx, ny);
+    const auto* below = particles_.get(belowHandle);
     const bool braced = particle.material == Material::Clay && (!below || isLiquid(below->material)) &&
                         clayBraced(particle.x(), particle.y(), {gravity.x, gravity.y});
     if (braced || gravity.distance < 1 || (below && isSolid(below->material))) {
@@ -182,9 +192,12 @@ void Simulation::updateMaterial(ParticleHandle handle, Particle& particle) {
     } else if (particle.blockedTicks < MaxDelay) {
         ++particle.blockedTicks;
     }
-    const bool packed = planetoid_.grid.layer(particle.owner).surrounded(
-        particle.local.x,particle.local.y,particle.material);
-    if (!packed && tryDensitySort(handle,particle,gravity.potential)) return;
+    const bool packed = ownLayer.surrounded(particle.local.x, particle.local.y, particle.material);
+    if (!packed) {
+        const bool uniform = ownLayer.uniformNeighborhood(particle.local.x, particle.local.y, particle.material) &&
+                             planetoid_.grid.singleLayer(particle.x(), particle.y(), 1, particle.owner) != nullptr;
+        if (!uniform && tryDensitySort(handle, particle, gravity.potential)) return;
+    }
 
     const MaterialProperties materialProperties = properties(particle.material);
     if (gravity.distance < 1.0f) return;
@@ -341,39 +354,81 @@ void Simulation::step() {
     previousSettings_ = settings_;
     // Include the final neighbor probe and the submerged arc's offset.
     const int reach = std::max(settings_.liquidSearchDistance, 12) + 3;
-    if (planetoid_.grid.updateSleep(reach, wake)) {
+    if (planetoid_.grid.updateSleep(reach, wake) || scheduleDirty_) {
+        scheduleDirty_ = false;
         scheduled_.clear();
+        scheduledChunks_.clear();
         auto collect = [&](const ChunkGrid& layer) {
             layer.regions([&](const ChunkGrid::Region& r) {
                 if (r.asleep) return;
+                const std::size_t begin = scheduled_.size();
                 r.each([&](int, int, ParticleHandle h) {
                     if (!isSolid(particles_.get(h)->material)) scheduled_.push_back(h);
                 });
+                if (scheduled_.size() > begin) scheduledChunks_.emplace_back(begin, scheduled_.size());
             });
         };
         collect(planetoid_.grid.free);
         for (const auto& g : field().grids) collect(*g.local);
     }
-    // Inside this square no other source can contribute to a material
-    // probe or claim a grain. Blending can extend old fields beyond it.
-    auto& sources=planetoid_.field.grids;
-    const bool blending=std::any_of(sources.begin(),sources.end(),[](const auto& g){return g.blendLeft;});
-    if(!blending && sources.size()>1 && !scheduled_.empty()) {
-        for(auto& g:sources) {
-            float radius=g.inner();
-            for(const auto& other:sources) if(&other!=&g) {
-                const int distance=std::max(std::abs(g.center.x-other.center.x),
-                                            std::abs(g.center.y-other.center.y));
-                radius=std::min(radius,float(distance-other.rail.range-1));
+    // Precompute per-grid exclusive radius and nearby overlapping grids so
+    // field probes ignore distant bodies even while another body is blending.
+    auto& sources = planetoid_.field.grids;
+    if (!sources.empty() && !scheduled_.empty()) {
+        const int nSources = int(sources.size());
+        std::vector<int> extent(nSources);
+        for (int i = 0; i < nSources; ++i) {
+            const auto& g = sources[i];
+            int r = g.rail.range + 1;
+            if (g.blendLeft) {
+                for (const auto& f : g.priorFields)
+                    r = std::max(r, std::max(std::abs(f.offset.x), std::abs(f.offset.y)) + f.range + 1);
             }
-            g.exclusiveRadius=radius;
+            extent[i] = r;
+        }
+        const int probePad = std::max(settings_.liquidSearchDistance, 12) + 8;
+        for (int i = 0; i < nSources; ++i) {
+            auto& g = sources[i];
+            g.nearby.clear();
+            float radius = g.blendLeft ? 0.f : (nSources == 1 ? float(g.rail.range) : g.inner());
+            const int ownReach = g.rail.range + probePad;
+            for (int j = 0; j < nSources; ++j) {
+                if (i == j) { g.nearby.push_back(j); continue; }
+                const auto& other = sources[j];
+                const int distance = std::max(std::abs(g.center.x - other.center.x),
+                                              std::abs(g.center.y - other.center.y));
+                if (distance <= ownReach + extent[j]) g.nearby.push_back(j);
+                if (radius > 0.f) radius = std::min(radius, float(distance - extent[j]));
+            }
+            g.exclusiveRadius = radius;
         }
     }
     auto& active = scheduled_;
 #ifdef SIM_PROFILE
     profile::change(profile::Shuffle);
 #endif
-    std::shuffle(active.begin(), active.end(), rng_);
+    // Shuffle chunk order and particles within each chunk using SplitMix64.
+    // Randomizing both levels avoids scan-order bias while keeping each chunk's
+    // cell/material arrays and particle slots hot in L1/L2 cache.
+    std::uint64_t shuffleState = (std::uint64_t(rng_()) << 32) | rng_();
+    auto nextRand32 = [&]() -> std::uint32_t {
+        shuffleState += 0x9e3779b97f4a7c15ULL;
+        std::uint64_t z = shuffleState;
+        z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+        return static_cast<std::uint32_t>((z ^ (z >> 31)) >> 32);
+    };
+    for (std::size_t i = scheduledChunks_.size(); i > 1; --i) {
+        const std::size_t j = (static_cast<std::uint64_t>(nextRand32()) * i) >> 32;
+        std::swap(scheduledChunks_[i - 1], scheduledChunks_[j]);
+    }
+    for (auto [begin, end] : scheduledChunks_) {
+        const std::size_t len = end - begin;
+        for (std::size_t i = len; i > 1; --i) {
+            const std::size_t j = (static_cast<std::uint64_t>(nextRand32()) * i) >> 32;
+            std::swap(active[begin + i - 1], active[begin + j]);
+        }
+    }
 #ifdef SIM_PROFILE
     profile::change(profile::Other);
 #endif
@@ -381,30 +436,40 @@ void Simulation::step() {
     if(profilingEnabled_) timings_.ms[static_cast<std::size_t>(TimingCategory::Scheduling)] +=
         std::chrono::duration<double,std::milli>(Clock::now()-scheduleStart).count();
 
-    // The update list is a snapshot for this tick: each particle is considered
-    // at most once. Randomized ordering avoids scan-order bias; all individual
-    // movement decisions and search directions are deterministic per particle.
-    const std::size_t count = active.size();
-    for (std::size_t i = 0; i < count; ++i) {
-        const ParticleHandle handle = active[i];
-        Particle* particle = particles_.get(handle);
-        if (!particle) continue;
-        planetoid_.materialFrame = particle->owner;
-        if(profilingEnabled_) {
-            const auto category=natural_ && particle->owner<0 ? TimingCategory::Debris :
-                isLiquid(particle->material) ? TimingCategory::Liquid : TimingCategory::Powder;
-            timed(category,[&]{ updateMaterial(handle,*particle); });
-        } else updateMaterial(handle,*particle);
+    // Process one randomized chunk at a time so chunk and pool accesses stay
+    // cache-local across multi-planet scenes.
+    for (auto [begin, end] : scheduledChunks_) {
+        for (std::size_t i = begin; i < end; ++i) {
+            const ParticleHandle handle = active[i];
+            Particle* particle = particles_.get(handle);
+            if (!particle) continue;
+            planetoid_.materialFrame = particle->owner;
+            if(profilingEnabled_) {
+                const auto category=natural_ && particle->owner<0 ? TimingCategory::Debris :
+                    isLiquid(particle->material) ? TimingCategory::Liquid : TimingCategory::Powder;
+                timed(category,[&]{ updateMaterial(handle,*particle); });
+            } else updateMaterial(handle,*particle);
+        }
     }
 
     planetoid_.materialFrame = -1;
     if (!debrisSteps_.empty()) timed(TimingCategory::Debris,[&]{ moveDebris(); });
     if (!active.empty()) timed(TimingCategory::Ownership,[&]{ refreshOwners(true); });
-    for(auto& g:sources) g.exclusiveRadius=0;
+    for(auto& g:sources) { g.exclusiveRadius=0; g.nearby.clear(); }
     ++tickCount_;
     if (tickCount_ % 120 == 0 && particles_.activeHandles().size() > particleCount()) {
         particles_.compactActiveList();
-        std::erase_if(scheduled_, [&](auto h) { return !particles_.get(h); });
+        std::size_t write = 0;
+        std::vector<std::pair<std::size_t, std::size_t>> compacted;
+        compacted.reserve(scheduledChunks_.size());
+        for (auto [begin, end] : scheduledChunks_) {
+            const std::size_t chunkBegin = write;
+            for (std::size_t i = begin; i < end; ++i)
+                if (particles_.get(scheduled_[i])) scheduled_[write++] = scheduled_[i];
+            if (write > chunkBegin) compacted.emplace_back(chunkBegin, write);
+        }
+        scheduled_.resize(write);
+        scheduledChunks_.swap(compacted);
     }
     if(profilingEnabled_) {
         timings_.total=std::chrono::duration<double,std::milli>(Clock::now()-tickStart).count();

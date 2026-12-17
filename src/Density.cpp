@@ -45,18 +45,36 @@ bool Simulation::tryDensitySort(ParticleHandle handle, Particle& particle, float
 
 
     bool touchesLighterLiquid = false, touchesLighterPowder = false;
+    bool allPowderNeighbors = true;
     float bestDrive = 0.0f;
     std::uint32_t bestTie = UINT32_MAX;
     ParticleHandle bestOtherHandle = 0;
 
+    const int px = particle.x(), py = particle.y();
+    const ChunkGrid* fastLayer = planetoid_.grid.singleLayer(px, py, 1, particle.owner);
+    const int fastOx = fastLayer ? fastLayer->offset.x : 0;
+    const int fastOy = fastLayer ? fastLayer->offset.y : 0;
+
     for (std::size_t i = 0; i < NeighborOffsets.size(); ++i) {
-        const int nx = static_cast<int>(particle.x()) + NeighborOffsets[i][0];
-        const int ny = static_cast<int>(particle.y()) + NeighborOffsets[i][1];
-        const ParticleHandle otherHandle = planetoid_.grid.at(nx, ny);
-        if (otherHandle == 0 || otherHandle == handle) continue;
+        const int nx = px + NeighborOffsets[i][0];
+        const int ny = py + NeighborOffsets[i][1];
+        ParticleHandle otherHandle = 0;
+        if (fastLayer) {
+            const Material m = fastLayer->materialAt(nx - fastOx, ny - fastOy);
+            if (m == Material{} || isLiquid(m) || isSolid(m)) allPowderNeighbors = false;
+            if (m == Material{} || m == particle.material || isSolid(m) ||
+                properties(m).density == ownProperties.density) continue;
+            otherHandle = fastLayer->at(nx - fastOx, ny - fastOy);
+            if (otherHandle == 0 || otherHandle == handle) continue;
+        } else {
+            otherHandle = planetoid_.grid.at(nx, ny);
+            if (otherHandle == 0 || otherHandle == handle) { allPowderNeighbors = false; continue; }
+        }
 
         Particle* other = particles_.get(otherHandle);
-        if (!other || other->material == particle.material || isSolid(other->material)) continue;
+        if (!other) { allPowderNeighbors = false; continue; }
+        if (isLiquid(other->material) || isSolid(other->material)) allPowderNeighbors = false;
+        if (other->material == particle.material || isSolid(other->material)) continue;
 
         const MaterialProperties otherProperties = properties(other->material);
         if (ownProperties.density==otherProperties.density) continue;
@@ -83,7 +101,7 @@ bool Simulation::tryDensitySort(ParticleHandle handle, Particle& particle, float
             continue;
         }
         if (!isLiquid(light.material) && densityDifference > 0) touchesLighterPowder = true;
-        const float otherRadius = materialGravity(nx,ny,planetoid_,other->material).potential;
+        const float otherRadius = materialPotential(nx,ny,planetoid_,other->material);
         const float radialDifference = ownRadius - otherRadius;
         const float drive = densityDifference * radialDifference;
         const bool liquids = isLiquid(particle.material) && isLiquid(other->material);
@@ -134,11 +152,9 @@ bool Simulation::tryDensitySort(ParticleHandle handle, Particle& particle, float
 
     // Under a powder cover, a stepped interface can be stable in all
     // eight directions. Probe every other tick once the swap cooldown expires.
-    if (touchesLighterPowder && particle.blockedTicks && tickCount_ % 2 == 0 &&
-        std::all_of(NeighborOffsets.begin(), NeighborOffsets.end(), [&](auto d) {
-            const auto* p = particles_.get(planetoid_.grid.at(particle.x() + d[0], particle.y() + d[1]));
-            return p && !isLiquid(p->material) && !isSolid(p->material);
-        })) return tryTangentialSearch(handle, particle, SearchMode::Sort);
+    if (!isLiquid(particle.material) && touchesLighterPowder && particle.blockedTicks &&
+        tickCount_ % 2 == 0 && allPowderNeighbors)
+        return tryTangentialSearch(handle, particle, SearchMode::Sort);
 
     // A sloping interface can be locally stable even when oil farther along
     // it is deeper than this water. Only the denser side initiates a search.

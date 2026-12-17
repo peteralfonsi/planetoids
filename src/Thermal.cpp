@@ -182,15 +182,27 @@ void Simulation::conductHeatScheduled() {
             hash^=identity*0xc2b2ae3dU;
             hash^=hash>>16; hash*=0x7feb352dU; hash^=hash>>15;
             if(hash%interval != tickCount_%interval) return;
-            r.each([&](int,int,ParticleHandle h) {
-                auto* a=particles_.get(h);
-                if(!a) return;
-                for(Cell d : {Cell{1,0},Cell{0,1}}) {
-                    auto* b=particles_.get(planetoid_.grid.at(a->x()+d.x,a->y()+d.y));
-                    if(!b || b==a || b->temperature==a->temperature) continue;
-                    changed |= exchangeHeat(*a,*b,interval);
+            for (int row = 0; row < ChunkGrid::ChunkSize; ++row) {
+                for (auto bits = r.rows[row]; bits; bits &= bits - 1) {
+                    const int col = std::countr_zero(bits);
+                    const ParticleHandle h = r.cells[row * ChunkGrid::ChunkSize + col];
+                    auto* a = particles_.get(h);
+                    if (!a) continue;
+                    // Check right and down neighbors inside this chunk first,
+                    // falling back to WorldGrid::at only at chunk edges or gaps.
+                    ParticleHandle rightH = (col + 1 < ChunkGrid::ChunkSize)
+                        ? r.cells[row * ChunkGrid::ChunkSize + col + 1] : 0;
+                    if (!rightH) rightH = planetoid_.grid.at(a->x() + 1, a->y());
+                    if (auto* b = particles_.get(rightH); b && b != a && b->temperature != a->temperature)
+                        changed |= exchangeHeat(*a, *b, interval);
+
+                    ParticleHandle downH = (row + 1 < ChunkGrid::ChunkSize)
+                        ? r.cells[(row + 1) * ChunkGrid::ChunkSize + col] : 0;
+                    if (!downH) downH = planetoid_.grid.at(a->x(), a->y() + 1);
+                    if (auto* b = particles_.get(downH); b && b != a && b->temperature != a->temperature)
+                        changed |= exchangeHeat(*a, *b, interval);
                 }
-            });
+            }
         });
     };
     visit(planetoid_.grid.free,0);
@@ -199,34 +211,50 @@ void Simulation::conductHeatScheduled() {
 }
 // Material-specific logic runs once per tick, independently of movement sleep.
 void Simulation::updatePhases() {
-    for(auto h:particles_.activeHandles()) {
-        auto* p=particles_.get(h);
-        if(!p) continue;
-        const auto original=p->material;
-        const auto spec=thermalProperties(original);
-        auto result=original;
-        if(original==Material::Lava) {
-            const auto origin=p->phaseOrigin==Material{} ? Material::Basalt : p->phaseOrigin;
-            const float freeze=thermalProperties(origin).heatPoint;
-            if(p->temperature<freeze+50) ++p->coolingTicks;
-            else p->coolingTicks=0;
-            if(p->temperature<freeze) result=p->coolingTicks<90 ? Material::Obsidian : origin;
-        } else if(spec.heatInto!=Material{} && p->temperature>spec.heatPoint) result=spec.heatInto;
-        else if(spec.coolInto!=Material{} && p->temperature<spec.coolPoint) result=spec.coolInto;
-        if(result==original) continue;
-        if(result==Material::Lava) { p->phaseOrigin=original; p->coolingTicks=0; }
-        else if(original==Material::Lava) { p->phaseOrigin={}; p->coolingTicks=0; }
-        p->material=result;
-        p->motionX=p->motionY=0;
-        p->blockedTicks=0;
-        p->failedSurface=p->failedSort=0;
-        auto& layer=planetoid_.grid.layer(p->owner);
-        layer.replace(p->local.x,p->local.y,h,result);
-        planetoid_.grid.disturb(p->x(),p->y(),p->owner);
+    if (thermalRevision_ == lastPhaseRevision_ && !hasLava_) return;
+    static constexpr auto table = [] {
+        std::array<ThermalProperties, ThermalTypes> t{};
+        for (int i = 0; i < ThermalTypes; ++i)
+            t[i] = thermalProperties(static_cast<Material>(i - ThermalOffset));
+        return t;
+    }();
+    bool foundLava = false;
+    auto& slots = particles_.slots();
+    const std::size_t n = slots.size();
+    for (std::size_t idx = 0; idx < n; ++idx) {
+        auto& p = slots[idx];
+        if (!p.alive) continue;
+        const auto original = p.material;
+        if (original == Material::Lava) foundLava = true;
+        const auto& spec = table[static_cast<std::size_t>(materialId(original) + ThermalOffset)];
+        if (original != Material::Lava && p.temperature <= spec.heatPoint && p.temperature >= spec.coolPoint)
+            continue;
+        auto result = original;
+        if (original == Material::Lava) {
+            const auto origin = p.phaseOrigin == Material{} ? Material::Basalt : p.phaseOrigin;
+            const float freeze = table[static_cast<std::size_t>(materialId(origin) + ThermalOffset)].heatPoint;
+            if (p.temperature < freeze + 50) ++p.coolingTicks;
+            else p.coolingTicks = 0;
+            if (p.temperature < freeze) result = p.coolingTicks < 90 ? Material::Obsidian : origin;
+        } else if (spec.heatInto != Material{} && p.temperature > spec.heatPoint) result = spec.heatInto;
+        else if (spec.coolInto != Material{} && p.temperature < spec.coolPoint) result = spec.coolInto;
+        if (result == original) continue;
+        if (result == Material::Lava) { p.phaseOrigin = original; p.coolingTicks = 0; foundLava = true; }
+        else if (original == Material::Lava) { p.phaseOrigin = {}; p.coolingTicks = 0; }
+        p.material = result;
+        p.motionX = p.motionY = 0;
+        p.blockedTicks = 0;
+        p.failedSurface = p.failedSort = 0;
+        const ParticleHandle h = makeHandle(static_cast<std::uint32_t>(idx), p.generation);
+        auto& layer = planetoid_.grid.layer(p.owner);
+        layer.replace(p.local.x, p.local.y, h, result);
+        planetoid_.grid.disturb(p.x(), p.y(), p.owner);
         planetoid_.grid.invalidateSearches();
-        if(isSolid(original) && !isSolid(result)) scheduled_.push_back(h);
+        if (isSolid(original) && !isSolid(result)) { scheduled_.push_back(h); scheduleDirty_ = true; }
         ++thermalRevision_;
     }
+    hasLava_ = foundLava;
+    lastPhaseRevision_ = thermalRevision_;
 }
 
 }
