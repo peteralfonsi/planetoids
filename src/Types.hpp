@@ -28,6 +28,8 @@ enum class Material : std::int16_t {
     Pumice = 14, Quartz = 15, Anar = 16, Soil = 17,
     Ice=18, Carbon=19, Glass=20, Obsidian=21, Lava=22, Bremsstrahlite=23,
     Iridium=25, Osmium=26, Lead=27, Sulfur=28, Cryolite=29,
+    Steam=30, Oxygen=31, Nitrogen=32, Hydrogen=33, CO2=34, Helium=35,
+    Fire=36, Smoke=37, Soot=38,
     FrozenOil=-1, MoltenIron=-2, MoltenGold=-3, MoltenGlass=-4,
     MoltenPumice=-5, MoltenQuartz=-6, MoltenAnar=-7, MoltenCarbon=-8,
     MoltenSlurry=-9, MoltenClay=-10, MoltenGrail=-11,
@@ -37,12 +39,22 @@ enum class Material : std::int16_t {
 // Photon uses the next element number but lives in the radiation layer,
 // not the material grid. Reserve the ID so later materials cannot reuse it.
 inline constexpr int PhotonElementId = 24;
-inline constexpr int MaterialCount = 30;
+inline constexpr int MaterialCount = 39;
 inline constexpr int materialId(Material m) { return static_cast<int>(m); }
 inline constexpr bool repelledByGravity(Material m) { return m==Material::Anar || m==Material::MoltenAnar; }
 
 inline constexpr bool isSolid(Material material) {
     return material == Material::Adamantite || material == Material::Grail;
+}
+
+inline constexpr bool isGas(Material material) {
+    switch (material) {
+        case Material::Steam: case Material::Oxygen: case Material::Nitrogen:
+        case Material::Hydrogen: case Material::CO2: case Material::Helium:
+        case Material::Fire: case Material::Smoke:
+            return true;
+        default: return false;
+    }
 }
 
 inline constexpr bool isLiquid(Material material) {
@@ -108,6 +120,15 @@ inline constexpr MaterialProperties properties(Material material) {
         case Material::Quartz: return {1.8f,.7f,.28f,30};
         case Material::Anar: return {.35f,.55f,.2f,30};
         case Material::Soil: return {1.45f,.58f,.24f,38};
+        case Material::Hydrogen: return {0.01f, 0.25f, 0.0f, 0.0f, 0.0f};
+        case Material::Helium: return {0.02f, 0.25f, 0.0f, 0.0f, 0.0f};
+        case Material::Fire: return {0.03f, 0.45f, 0.0f, 0.0f, 0.0f};
+        case Material::Steam: return {0.06f, 0.35f, 0.0f, 0.0f, 0.0f};
+        case Material::Smoke: return {0.08f, 0.30f, 0.0f, 0.0f, 0.0f};
+        case Material::Nitrogen: return {0.10f, 0.30f, 0.0f, 0.0f, 0.0f};
+        case Material::Oxygen: return {0.115f, 0.30f, 0.0f, 0.0f, 0.0f};
+        case Material::CO2: return {0.16f, 0.35f, 0.0f, 0.0f, 0.0f};
+        case Material::Soot: return {0.85f, 0.80f, 0.04f, 32.0f, 0.02f};
     }
     return {1.0f, 0.5f, 0.3f};
 }
@@ -148,7 +169,16 @@ inline constexpr ThermalProperties thermalProperties(Material m) {
         case Material::MoltenClay: return {1.f,1.f,10001,1700,{},Material::Clay,1800};
         case Material::MoltenSlurry: return {1.f,1.f,10001,1200,{},Material::Slurry,1300};
         case Material::MoltenGrail: return {10.f,1.f,10001,9000,{},Material::Grail,9100};
-        case Material::Water: return {.6f,4.18f,10001,0,{},Material::Ice};
+        case Material::Water: return {.6f,4.18f,100,0,Material::Steam,Material::Ice};
+        case Material::Steam: return {.025f,2.0f,10001,100,{},Material::Water,120.f};
+        case Material::Oxygen: return {.026f,.92f,10001,-274,{},{},20.f};
+        case Material::Nitrogen: return {.025f,1.04f,10001,-274,{},{},20.f};
+        case Material::Hydrogen: return {.18f,14.3f,10001,-274,{},{},20.f};
+        case Material::CO2: return {.016f,.84f,10001,-274,{},{},20.f};
+        case Material::Helium: return {.15f,5.19f,10001,-274,{},{},20.f};
+        case Material::Fire: return {.08f,1.2f,10001,-274,{},{},900.f};
+        case Material::Smoke: return {.03f,1.0f,10001,-274,{},{},180.f};
+        case Material::Soot: return {.5f,.71f,3550,-274,Material::MoltenCarbon,{},20.f};
         case Material::Oil: return {.15f,1.9f,10001,-30,{},Material::FrozenOil};
         case Material::Iron: return {80.f,.45f,1538,-274,Material::MoltenIron};
         case Material::Gold: return {317.f,.129f,1064,-274,Material::MoltenGold};
@@ -183,6 +213,11 @@ inline constexpr OpticalProperties opticalProperties(Material m) {
         case Material::Glass: case Material::MoltenGlass: return {.9f,.04f};
         case Material::Quartz: return {.8f,.1f};
         case Material::Adamantite: return {0.f,.85f};
+        case Material::Steam: return {.85f,.08f};
+        case Material::Smoke: return {.55f,.15f};
+        case Material::Fire: return {.90f,.02f};
+        case Material::Oxygen: case Material::Nitrogen: case Material::Hydrogen:
+        case Material::CO2: case Material::Helium: return {.97f,.01f};
         default: return {0.f,0.f};
     }
 }

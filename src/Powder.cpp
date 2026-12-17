@@ -56,10 +56,10 @@ bool Simulation::tryPowderFallback(ParticleHandle handle, Particle& particle) {
     const auto solid = [&](int x, int y) {
         if (fastLayer) {
             const Material m = fastLayer->materialAt(x - fastOx, y - fastOy);
-            return m != Material{} && !isLiquid(m);
+            return m != Material{} && !isLiquid(m) && !isGas(m);
         }
         const auto* p = particles_.get(grid.at(x, y));
-        return p && !isLiquid(p->material);
+        return p && !isLiquid(p->material) && !isGas(p->material);
     };
     // Test a groove from either direction. Ignore the grain itself when
     // counting the walls that would remain if it left the cell.

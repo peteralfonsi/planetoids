@@ -6,6 +6,7 @@
 #include <cmath>
 #include <map>
 #include <numbers>
+#include <unordered_set>
 
 
 namespace sim {
@@ -229,6 +230,20 @@ void Simulation::updateSources() {
         return false;
     };
 
+    auto stableCenter = [&](const Moment& m) -> Cell {
+        std::int64_t coreMass = 0, coreX = 0, coreY = 0;
+        for (auto h : m.members) {
+            const auto* p = particles_.get(h);
+            if (!p || isGas(p->material)) continue;
+            const auto w = std::int64_t(std::lround(double(p->mass) * 100.0));
+            coreMass += w;
+            coreX += w * p->x();
+            coreY += w * p->y();
+        }
+        if (coreMass > 0)
+            return {int(std::lround(double(coreX) / coreMass)), int(std::lround(double(coreY) / coreMass))};
+        return m.center();
+    };
     // A split gives the largest surviving fragment the parent's identity.
     // A shared discovery component alone never fuses two established bodies.
     for (const auto& b : bodies) {
@@ -293,17 +308,79 @@ void Simulation::updateSources() {
             } else ++it;
         }
         for (auto& [id,m] : parts) {
-            targets.push_back({std::move(m),{},id});
-            targets.back().center = targets.back().matter.center();
+            const Cell c = stableCenter(m);
+            targets.push_back({std::move(m),c,id});
             old.erase(id);
+        }
+    }
+    // Retain existing gas-heavy light bodies whose diffuse atmosphere fell
+    // below bin connectivity, as long as their core + inner-radius gas still
+    // meets the formation threshold.
+    if (!old.empty()) {
+        std::unordered_set<ParticleHandle> claimed;
+        claimed.reserve(particles_.liveCount());
+        for (const auto& t : targets)
+            for (auto h : t.matter.members) claimed.insert(h);
+        for (auto it = old.begin(); it != old.end(); ) {
+            const auto id = it->first;
+            const auto* g = it->second;
+            const float inner = g->inner();
+            Moment retained;
+            for (auto h : particles_.activeHandles()) {
+                if (claimed.contains(h)) continue;
+                const auto* p = particles_.get(h);
+                if (!p || isSolid(p->material)) continue;
+                const float d = std::hypot(float(p->x() - g->center.x), float(p->y() - g->center.y));
+                if (d >= inner) continue;
+                if (p->body == id || isGas(p->material)) retained.include(h, *p);
+            }
+            if (retained.mass >= std::int64_t(settings_.formationMass) * 100) {
+                for (auto h : retained.members) claimed.insert(h);
+                const Cell c = stableCenter(retained);
+                targets.push_back({std::move(retained), c, id});
+                it = old.erase(it);
+            } else {
+                ++it;
+            }
         }
     }
     std::stable_sort(targets.begin(),targets.end(),[](const Target& a,const Target& b){
         return a.matter.mass > b.matter.mass;
     });
     if (targets.size()>MaxBodies) targets.resize(MaxBodies);
+    std::unordered_set<ParticleHandle> assigned;
+    assigned.reserve(particles_.liveCount());
     for (auto& t : targets)
-        for (auto h : t.matter.members) particles_.get(h)->body = t.id;
+        for (auto h : t.matter.members) {
+            particles_.get(h)->body = t.id;
+            assigned.insert(h);
+        }
+    // Unconditionally count any gas inside a body's inner gravity radius onto
+    // that body's mass without pulling its center of mass off the solid core.
+    if (!targets.empty()) {
+        std::vector<float> innerRadii(targets.size());
+        for (std::size_t i = 0; i < targets.size(); ++i) {
+            const float m = targets[i].matter.mass / 100.f;
+            const float s = std::min(4.f, m / MassPerStrength);
+            const int r = std::clamp(int(std::lround(160 * std::sqrt(s))), 32, settings_.gravityRadius);
+            innerRadii[i] = 0.75f * float(r);
+        }
+        for (auto h : particles_.activeHandles()) {
+            if (assigned.contains(h)) continue;
+            auto* p = particles_.get(h);
+            if (!p || !isGas(p->material)) continue;
+            int best = -1;
+            float bestDist = 1e9f;
+            for (std::size_t i = 0; i < targets.size(); ++i) {
+                const float d = std::hypot(float(p->x() - targets[i].center.x), float(p->y() - targets[i].center.y));
+                if (d < innerRadii[i] && d < bestDist) { bestDist = d; best = int(i); }
+            }
+            if (best >= 0) {
+                targets[best].matter.mass += std::int64_t(std::lround(double(p->mass) * 100.0));
+                p->body = targets[best].id;
+            }
+        }
+    }
 
     // Count actual shared cell edges once. A broad interface must persist
     // through repeated samples before the two fields start converging.

@@ -53,11 +53,13 @@ struct ChunkImage {
         else if(signatureComputed) glowSignature=nextSignature;
         r.each([&](int x, int y, sim::ParticleHandle h) {
             const auto* p = pool.get(h);
-            auto color = temperature ? scale.color(p->temperature) : grain(p->material,p->visualSeed,frame,liquidFrame,p->material==sim::Material::Bremsstrahlite && p->countdown==0);
-            if(showIncandescent && !temperature) color=blackbodyTint(color,p->temperature);
+            const float fireLife = (p->material == sim::Material::Fire && p->aux0 > 0)
+                ? float(p->countdown) / float(p->aux0) : 1.f;
+            auto color = temperature ? scale.color(p->temperature) : grain(p->material,p->visualSeed,frame,liquidFrame,p->material==sim::Material::Bremsstrahlite && p->countdown==0,fireLife);
+            if(showIncandescent && !temperature && p->material!=sim::Material::Fire) color=blackbodyTint(color,p->temperature);
             const int at = (y-r.y+1)*Width + x-r.x+1;
             pixels[at+Side] = color;
-            animated |= p->material == sim::Material::Adamantite || p->material == sim::Material::Quartz || p->material == sim::Material::Glass || p->material == sim::Material::Obsidian || p->material == sim::Material::Iridium || p->material == sim::Material::Osmium;
+            animated |= p->material == sim::Material::Adamantite || p->material == sim::Material::Quartz || p->material == sim::Material::Glass || p->material == sim::Material::Obsidian || p->material == sim::Material::Iridium || p->material == sim::Material::Osmium || p->material == sim::Material::Fire;
             if (!sim::isLiquid(p->material)) return;
             liquid = true;
             liquidAnimated |= (p->visualSeed%5)==0;

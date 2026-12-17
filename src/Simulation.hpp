@@ -12,7 +12,7 @@
 namespace sim {
 
 enum class TimingCategory : std::size_t {
-    Powder, Liquid, Debris, Conduction, PhaseChanges, Radiation, NBody,
+    Powder, Liquid, Gas, Debris, Conduction, PhaseChanges, Radiation, NBody,
     Sources, Transport, Ownership, Scheduling, Other, Count
 };
 struct SimulationTimings {
@@ -211,6 +211,8 @@ private:
     enum class SearchMode { Surface, Sort, Displace };
     bool tryTangentialSearch(ParticleHandle handle, Particle& particle, SearchMode mode = SearchMode::Surface);
     void updateMaterial(ParticleHandle handle, Particle& particle);
+    void updateGas(ParticleHandle handle, Particle& particle);
+    void initGasState(Particle& particle);
 };
 
 } // namespace sim

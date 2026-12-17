@@ -42,6 +42,8 @@ int main() {
         const auto* p=planet.particles().get(h);
         if(p) planet.setTemperature(p->x(),p->y(),-10);
     }
+    // Steam condenses to Water on the first tick, then Water freezes to Ice on the second.
+    planet.step();
     planet.step();
     int frozen=0,ice=0;
     for(auto h:planet.particles().activeHandles()) {

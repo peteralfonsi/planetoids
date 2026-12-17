@@ -1,4 +1,4 @@
-# Planetoids 0.16.5
+# Planetoids 0.17.3
 
 Planetoids is a pixel-based simulation toy inspired by The Powder Toy. Paint matter into space, let it form self-gravitating worlds, set up orbits, and watch heat, light, and collisions change them. It is an experimental C++20 project: the physics are deliberately tuned for an interesting sandbox rather than a faithful physical simulation.
 
@@ -56,7 +56,7 @@ Material and photon painting is disabled when the visible world is wider than 5,
 
 ## Matter and tools
 
-The palette contains powders, liquids, radioactive elements, special elements, and tools. Powder behavior varies by density and angle of repose: sand forms slopes, clay can hold steep columns, and slurry spreads more readily. Water and oil flow and separate by density. The selection also includes iron, gold, olivine, basalt, granite, sandstone, pumice, quartz, soil, carbon, glass, obsidian, and their available phase variants. Anar is repelled by gravity. Adamantite is a sparkling obstacle pinned to the world; GRAIL is a configurable gravicenter pinned to its own grid.
+The palette contains powders, liquids, gases, radioactive elements, special elements, and tools. Powder behavior varies by density and angle of repose: sand forms slopes, clay can hold steep columns, and slurry spreads more readily. Water and oil flow and separate by density. The selection also includes iron, gold, olivine, basalt, granite, sandstone, pumice, quartz, soil, carbon, glass, obsidian, and their available phase variants. Anar is repelled by gravity. Adamantite is a sparkling obstacle pinned to the world; GRAIL is a configurable gravicenter pinned to its own grid.
 
 - **HEAT** and **COOL** change the temperature of matter under the brush, including while paused; larger brushes apply heat faster. **SET TEMP** sets a configured temperature directly.
 - **MIX** shuffles neighboring mobile particles. **PGRV** and **NGRV** temporarily add attractive or repulsive gravity while held.

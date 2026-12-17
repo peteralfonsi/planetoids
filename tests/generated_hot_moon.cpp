@@ -27,15 +27,20 @@ int main() {
     }
     // This generated moon used to fall below formation mass solely by melting.
     if(members.empty() || initialMass<=s.settings().formationMass || oldPhaseMass>=s.settings().formationMass) return 2;
-    for(auto h:members) { const auto* p=s.particles().get(h); s.setTemperature(p->x(),p->y(),9000); }
+    double waterMass=0;
+    for(auto h:members) {
+        const auto* p=s.particles().get(h);
+        if(p->material==Material::Water) waterMass+=s.particleMass(h);
+        s.setTemperature(p->x(),p->y(),9000);
+    }
     for(int t=0;t<160;++t) s.step();
     const auto center=std::find_if(grids.begin(),grids.end(),[&](const auto& g){return g.body==moon;});
-    if(center==grids.end() || std::abs(center->mass()-initialMass)>.2) return 3;
+    if(center==grids.end() || center->mass()<initialMass-waterMass-.2 || center->mass()>initialMass+.2) return 3;
     int miny=99999,maxy=0,molten=0; double mass=0;
     for(auto h:members) {
         const auto* p=s.particles().get(h); if(!p) return 4;
         mass+=s.particleMass(h); molten+=p->material==Material::Lava;
-        miny=std::min(miny,p->y()); maxy=std::max(maxy,p->y());
+        if(!isGas(p->material)) { miny=std::min(miny,p->y()); maxy=std::max(maxy,p->y()); }
     }
     std::cout << "generated moon mass=" << initialMass << " old melted mass=" << oldPhaseMass
               << " now=" << mass << " span=" << maxy-miny << " lava=" << molten << '\n';

@@ -58,7 +58,10 @@ public:
         if (!c) return false;
         const std::uint64_t mid = 1ULL << i;
         const std::uint64_t horiz = 5ULL << (i - 1);
-        return (c->rows[j - 1] & mid) && (c->rows[j + 1] & mid) && ((c->rows[j] & horiz) == horiz);
+        if (!((c->rows[j - 1] & mid) && (c->rows[j + 1] & mid) && ((c->rows[j] & horiz) == horiz)))
+            return false;
+        const auto* m = &c->materials[j * ChunkSize + i];
+        return !isGas(m[-1]) && !isGas(m[1]) && !isGas(m[-ChunkSize]) && !isGas(m[ChunkSize]);
     }
 
     int width() const { return width_; }

@@ -145,6 +145,7 @@ int main() {
     CHECK(s.planetoid().grid.free.at(432,432));
     s.restoreDefaults();
     s.seedAccretion();
+    s.setImpactHeating(0);
     s.planetoid().field.grids[0].name="Dune";
     s.planetoid().field.grids[0].hue=270;
     CHECK(s.field().grids.size()==2);
@@ -170,7 +171,7 @@ int main() {
                         int drops = 0;
                         for (auto h : s.particles().activeHandles()) {
                             const auto* p = s.particles().get(h);
-                            if (!p || p->material!=Material::Water) continue;
+                            if (!p || (p->material!=Material::Water && p->material!=Material::Steam)) continue;
                             sum += p->x();
                             sumY += p->y();
                             sumYY += double(p->y())*p->y();

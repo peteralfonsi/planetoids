@@ -70,7 +70,9 @@ void Simulation::emitRadiation() {
         Cell open[4]; int count=0;
         for(Cell d : {Cell{1,0},Cell{-1,0},Cell{0,1},Cell{0,-1}}) {
             const int x=p->x()+d.x,y=p->y()+d.y;
-            if(planetoid_.grid.inBounds(x,y) && !planetoid_.grid.at(x,y)) open[count++]=d;
+            if(!planetoid_.grid.inBounds(x,y)) continue;
+            const auto nh=planetoid_.grid.at(x,y);
+            if(!nh || isGas(particles_.get(nh)->material)) open[count++]=d;
         }
         if(!count) continue;
         const Cell d=open[radiationRng_()%count];

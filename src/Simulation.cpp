@@ -41,6 +41,7 @@ bool Simulation::spawn(Material material, int x, int y, std::uint32_t seed, Mate
         radioactive->countdown=std::uniform_int_distribution<int>(100,300)(radiationRng_);
         radioactiveHandles_.push_back(handle);
     }
+    if (isGas(material)) initGasState(*particles_.get(handle));
     if (material == Material::Lava) hasLava_ = true;
     if (!isSolid(material)) { scheduled_.push_back(handle); scheduleDirty_ = true; }
     if(particles_.get(handle)->temperature!=AmbientTemperature) thermalActive_=true;
@@ -168,6 +169,10 @@ void Simulation::updateMaterial(ParticleHandle handle, Particle& particle) {
     if (isSolid(particle.material)) return;
     if (natural_ && particle.owner<0) {
         advanceDebris(handle,particle);
+        return;
+    }
+    if (isGas(particle.material)) {
+        updateGas(handle, particle);
         return;
     }
     auto gravity = materialGravity(particle.x(), particle.y(), planetoid_,particle.material);
@@ -446,6 +451,7 @@ void Simulation::step() {
             planetoid_.materialFrame = particle->owner;
             if(profilingEnabled_) {
                 const auto category=natural_ && particle->owner<0 ? TimingCategory::Debris :
+                    isGas(particle->material) ? TimingCategory::Gas :
                     isLiquid(particle->material) ? TimingCategory::Liquid : TimingCategory::Powder;
                 timed(category,[&]{ updateMaterial(handle,*particle); });
             } else updateMaterial(handle,*particle);

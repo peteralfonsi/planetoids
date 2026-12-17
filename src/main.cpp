@@ -47,15 +47,15 @@ struct Timings {
         smooth(present,(end-drawn)*1000);
     }
     void display(int x) const {
-        DrawRectangle(x,12,254,422,Color{15,20,31,239});
+        DrawRectangle(x,12,254,444,Color{15,20,31,239});
         label("FRAME TIME / ms",x+12,18,Accent,19);
-        const char* names[]={"Simulation total","Powder","Liquid","Free debris", "Conduction", "Phase changes", "Radiation",
+        const char* names[]={"Simulation total","Powder","Liquid","Gas","Free debris", "Conduction", "Phase changes", "Radiation",
             "N-body gravity","Sources / merging","Grid transport","Ownership","Sleep / schedule","Other",
             "World pixels","Upload","Draw + input","Present + wait"};
         const double values[]={simulation,categories[0],categories[1],categories[2],categories[3],categories[4],
-            categories[5],categories[6],categories[7],categories[8],categories[9],categories[10],categories[11],pixels,upload,draw,present};
-        for(int i=0;i<17;++i) {
-            const int y=45+i*22+(i>=13?8:0);
+            categories[5],categories[6],categories[7],categories[8],categories[9],categories[10],categories[11],categories[12],pixels,upload,draw,present};
+        for(int i=0;i<18;++i) {
+            const int y=45+i*22+(i>=14?8:0);
             label(names[i],x+12,y,i==0?Accent:TextMain,18);
             label(TextFormat("%.2f",values[i]),x+189,y,TextMuted,18);
         }
@@ -136,6 +136,53 @@ void drawBlackbodyAuras(const sim::Simulation& world,PixelWindow window,float zo
         drawAura(radius,blackbodyAuraOpacity(glow.intensity));
         const float extra=blackbodyAuraExtraOpacity(glow.intensity);
         if(extra>0) drawAura(radius*.6f,extra);
+    }
+}
+
+void drawGasAuras(const sim::Simulation& world,PixelWindow window,float zoom,bool interpolate,unsigned frame,Texture2D aura) {
+    struct GasRegion { float x,y; float r,g,b; int count; bool fire; };
+    const int spacing=std::max(3,int(std::ceil(6.f/zoom)));
+    const float left=window.left,top=window.top;
+    const float right=left+window.width*window.stride,bottom=top+window.height*window.stride;
+    const float margin=std::max(8.f,8.f/zoom);
+    std::unordered_map<std::uint64_t,GasRegion> regions;
+    regions.reserve(2048);
+    for(const auto h:world.particles().activeHandles()) {
+        const auto* p=world.particles().get(h);
+        if(!p || !sim::isGas(p->material)) continue;
+        float x=p->x()+.5f,y=p->y()+.5f;
+        if(x<left-margin || x>right+margin || y<top-margin || y>bottom+margin) continue;
+        if(interpolate && p->owner>=0) {
+            const auto off=world.field().grids[p->owner].displayOffset();
+            x+=off.x; y+=off.y;
+        }
+        const auto key=(std::uint64_t(unsigned(p->x()/spacing))<<32)|unsigned(p->y()/spacing);
+        const bool isFire=p->material==sim::Material::Fire;
+        const float fireLife=(isFire && p->aux0>0) ? float(p->countdown)/float(p->aux0) : 1.f;
+        const Color c=grain(p->material,p->visualSeed,frame,0,false,fireLife);
+        auto [it,inserted]=regions.try_emplace(key,GasRegion{x,y,float(c.r),float(c.g),float(c.b),1,isFire});
+        if(!inserted) {
+            auto& reg=it->second;
+            reg.x+=x; reg.y+=y; reg.r+=c.r; reg.g+=c.g; reg.b+=c.b; ++reg.count;
+            reg.fire |= isFire;
+        }
+    }
+    const std::size_t stride=std::max<std::size_t>(1,(regions.size()+3499)/3500);
+    const float maxCellGas=float(spacing*spacing);
+    std::size_t idx=0;
+    for(const auto& [key,region]:regions) {
+        (void)key;
+        if(idx++ % stride != 0) continue;
+        const float inv=1.f/float(region.count);
+        const float cx=region.x*inv, cy=region.y*inv;
+        const Color avg{static_cast<unsigned char>(region.r*inv),
+                        static_cast<unsigned char>(region.g*inv),
+                        static_cast<unsigned char>(region.b*inv),255};
+        const float density=std::clamp(float(region.count)/std::max(1.f,maxCellGas*0.45f),0.f,1.f);
+        const float radius=std::max(region.fire ? 5.8f : 6.4f, float(spacing)*1.45f);
+        const float opacity=region.fire ? (0.34f + 0.24f*density) : (0.14f + 0.26f*std::sqrt(density));
+        DrawTexturePro(aura,{0,0,float(aura.width),float(aura.height)},
+                       {cx-radius,cy-radius,2*radius,2*radius},{0,0},0,Fade(avg,opacity));
     }
 }
 
@@ -521,7 +568,7 @@ void drawStarfield(Texture2D clouds,const Camera2D& camera,int width,int height)
 
 int main() {
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
-    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.16.5");
+    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.17.3");
     SetExitKey(KEY_NULL);
     SetWindowMinSize(670, 604);
     SetTargetFPS(60);
@@ -851,6 +898,7 @@ int main() {
         BeginMode2D(camera);
         const Color tint = views.current == View::Gravity ? Color{178,185,200,200} : WHITE;
         if(incandescentView) drawBlackbodyAuras(simulation,window,camera.zoom,interpolate,blackbodyAura);
+        if(views.current==View::Normal) drawGasAuras(simulation,window,camera.zoom,interpolate,sparkle,blackbodyAura);
         if (window.stride == 1) renderer.draw(tint);
         else DrawTextureEx(worldTexture, {float(window.left), float(window.top)}, 0, float(window.stride), tint);
         // Far-away single pixels are subpixel-sized; skip this whole pass.
@@ -934,9 +982,19 @@ int main() {
             BeginScissorMode(Sidebar,0,screenWidth-Sidebar,screenHeight-Strip);
             for(const auto& g:simulation.field().grids) {
                 if(!g.natural()) continue;
-                // Sample the silhouette along the label's midline in local cells.
+                // Sample the non-gas silhouette along the label's midline so
+                // wiggling atmospheres don't jitter the label; fall back to
+                // gas only for pure-gas bodies.
                 int edge=std::min(sim::GravityGrid::Mid-1,g.rail.range);
-                while(edge>0 && !g.at(edge,0)) --edge;
+                while(edge>0) {
+                    const auto* p=simulation.particles().get(g.at(edge,0));
+                    if(p && !sim::isGas(p->material)) break;
+                    --edge;
+                }
+                if(edge==0) {
+                    edge=std::min(sim::GravityGrid::Mid-1,g.rail.range);
+                    while(edge>0 && !g.at(edge,0)) --edge;
+                }
                 const auto off=interpolate?g.displayOffset():sim::Vec2{};
                 const auto pos=GetWorldToScreen2D({g.center.x+off.x+edge+1,g.center.y+off.y},camera);
                 const int x=int(pos.x)+8, y=int(pos.y)-9;

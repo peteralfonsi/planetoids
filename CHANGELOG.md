@@ -1,5 +1,36 @@
 # Planetoids changelog
 
+## 0.17 Gases and pressure
+
+### 0.17.3
+
+- Anchor natural gravicenter positions to their non-gas core when solid/liquid matter is present, and retain existing gas-heavy light bodies when their core + inner-radius gas stays above `formationMass` — eliminating core jitter and spurious disappearing/renaming after boiling ocean worlds.
+- Add an O(1) lateral crowding-gradient push and tangential streaming persistence in `src/Gas.cpp` so localized gas blobs wrap rapidly around large planets.
+- Rework gas rendering into translucent low-opacity core pixels paired with density-weighted, color-averaged radial auras (rendering purely as smooth translucent auras when zoomed out).
+- Add core-stability and 25k-planet lateral wrap-around tests to `tests/gases.cpp`.
+
+### 0.17.2
+
+- Switch gas Brownian motion to a 64-direction isotropic unit-circle table with overdamped inertia and gentler `sqrt`-scaled inward gravity, eliminating octagonal/square atmosphere faceting, letting dropped gas drift down like a cloud, and giving taller, airier atmospheres even on heavy worlds.
+- Add 2–3 cell multi-step diffusion through gas neighbors (never tunneling through solids or liquids) and stronger diffusive mixing so new gases (like Nitrogen into Oxygen) intermix and circularize smoothly.
+- Allow solid/liquid surfaces covered by gas atmospheres to emit blackbody radiation normally (photons still interact with gas transmission/scattering/absorption afterward).
+- Add atmosphere packing density, gas-gas diffusion, and emission-through-atmosphere checks to `tests/gases.cpp`.
+
+### 0.17.1
+
+- Keep hot ordinary gases (such as Steam) gravitationally bound instead of giving them vacuum antigravity, preventing boiled steam from forming an artificial ring outside the inner gravity radius.
+- Add tangential flow and livelier diffusion when gases are crowded so large gas clouds (like Oxygen) circularize smoothly into atmospheres instead of clumping like jello.
+- Make gas-gas density stratification probabilistic (~8–22% swap chance plus gentle diffusive mixing) for softer, blurrier atmospheric layers.
+- Make Steam more blueish, anchor planet labels to the non-gas silhouette (falling back to gas only for pure-gas bodies), and unconditionally count gas inside a body's inner gravity radius onto its mass.
+
+### 0.17.0
+
+- Add a **Gases** palette category below Liquids with **Steam**, **Oxygen**, **Nitrogen**, **Hydrogen**, **CO2**, **Helium**, **Fire**, and **Smoke**, plus **Soot** powder.
+- Add O(1) buoyant, diffusive, stratifying gas simulation (`src/Gas.cpp`) with thermal lift for hot gases, free sinking of powders and liquids through gases, and soft radial blur auras in Normal view.
+- Add Water boiling at 100 °C into Steam (and Steam condensing back to Water below 100 °C, conserving mass).
+- Give Fire a noisy per-pixel countdown that shifts its color from yellow → orange → red before turning into Smoke; give Smoke a noisy countdown that decays into 95% CO2 and 5% Soot.
+- Add a **Gas** category to the `P` frame timings breakdown.
+
 ## 0.16 UI and performance
 
 ### 0.16.5

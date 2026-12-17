@@ -30,7 +30,7 @@ inline void label(const char* text, int x, int y, Color color = TextMain, int si
     DrawTextEx(font, text, {float(x), float(y)}, size, 1, color);
 }
 
-inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsigned liquidFrame = 0, bool inert=false) {
+inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsigned liquidFrame = 0, bool inert=false, float fireLife=1.f) {
     unsigned x = seed;
     x ^= x >> 16U;
     x *= 0x7feb352dU;
@@ -41,6 +41,10 @@ inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsign
     auto rgb = [](int r, int g, int b) {
         return Color{static_cast<unsigned char>(r), static_cast<unsigned char>(g),
                      static_cast<unsigned char>(b), 255};
+    };
+    auto rgba = [](int r, int g, int b, int a) {
+        return Color{static_cast<unsigned char>(r), static_cast<unsigned char>(g),
+                     static_cast<unsigned char>(b), static_cast<unsigned char>(a)};
     };
     switch (material) {
         case sim::Material::Iridium: {
@@ -58,6 +62,25 @@ inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsign
         case sim::Material::Lead: return rgb(68+v,75+v,89+v);
         case sim::Material::Sulfur: return rgb(213+v,190+v,59+v/2);
         case sim::Material::Cryolite: return rgb(190+v/2,215+v/2,235+v/2);
+        // Gases render as low-opacity core pixels paired with soft radial auras.
+        case sim::Material::Steam: return rgba(156+v/2,204+v/2,245+v/3,78);
+        case sim::Material::Oxygen: return rgba(96+v/2,210+v/2,228+v/3,64);
+        case sim::Material::Nitrogen: return rgba(154+v/2,166+v/2,214+v/2,64);
+        case sim::Material::Hydrogen: return rgba(236+v/3,160+v/2,224+v/2,64);
+        case sim::Material::CO2: return rgba(138+v/2,152+v/2,134+v/2,74);
+        case sim::Material::Helium: return rgba(242+v/3,228+v/3,156+v/2,64);
+        case sim::Material::Fire: {
+            const float flicker = ((int((x + frame * 11U) % 17U) - 8) * 0.015f);
+            const float t = std::clamp(fireLife + flicker, 0.f, 1.f);
+            if (t > 0.5f) {
+                const float u = (t - 0.5f) * 2.f;
+                return rgba(255, int(std::lround(135.f + 105.f * u)), int(std::lround(24.f + 72.f * u)), 200);
+            }
+            const float u = t * 2.f;
+            return rgba(int(std::lround(202.f + 53.f * u)), int(std::lround(34.f + 101.f * u)), int(std::lround(18.f + 6.f * u)), 175);
+        }
+        case sim::Material::Smoke: return rgba(96+v/2,99+v/2,108+v/2,98);
+        case sim::Material::Soot: return rgb(32+v/2,30+v/2,35+v/2);
         case sim::Material::MoltenIridium: return rgb(220+v,155+v,172+v);
         case sim::Material::MoltenOsmium: return rgb(214+v,166+v,149+v);
         case sim::Material::MoltenLead: return rgb(194+v,105+v,87+v);
@@ -124,8 +147,8 @@ inline PhotonWavelengthLabel photonWavelengthLabel(double nm) {
     return {text,warning};
 }
 
-enum Category { Powders, Liquids, Radioactive, Special, Tools };
-constexpr const char* Categories[] = {"Powders", "Liquids", "Radioactive", "Special", "Tools"};
+enum Category { Powders, Liquids, Gases, Radioactive, Special, Tools };
+constexpr const char* Categories[] = {"Powders", "Liquids", "Gases", "Radioactive", "Special", "Tools"};
 struct Element {
     sim::Material material;
     Category category;
@@ -156,6 +179,15 @@ constexpr Element Elements[] = {
     {sim::Material::Lead, Powders, "LEAD"},
     {sim::Material::Sulfur, Powders, "SULFUR"},
     {sim::Material::Cryolite, Powders, "CRYOLITE"},
+    {sim::Material::Steam, Gases, "STEAM"},
+    {sim::Material::Oxygen, Gases, "OXYGEN"},
+    {sim::Material::Nitrogen, Gases, "NITROGEN"},
+    {sim::Material::Hydrogen, Gases, "HYDROGEN"},
+    {sim::Material::CO2, Gases, "CO2"},
+    {sim::Material::Helium, Gases, "HELIUM"},
+    {sim::Material::Fire, Gases, "FIRE"},
+    {sim::Material::Smoke, Gases, "SMOKE"},
+    {sim::Material::Soot, Powders, "SOOT"},
 };
 
 inline const char* materialName(sim::Material m) {
@@ -204,7 +236,7 @@ class Palette {
         return other;
     }
     unsigned lastFrame = 0;
-    static Rectangle tab(int i) { return {14, float(78 + i * 34), Sidebar - 28, 32}; }
+    static Rectangle tab(int i) { return {14, float(76 + i * 30), Sidebar - 28, 28}; }
     Rectangle tile(int index, int height) const {
         const int col = index / TileRows;
         const int row = index % TileRows;
@@ -220,7 +252,11 @@ class Palette {
     }
     void refresh(int i, unsigned frame) {
         std::array<Color, Tile / 2 * (TileHeight / 2)> data;
-        for (unsigned j = 0; j < data.size(); ++j) data[j] = grain(variant(Elements[i].material), j + 1, frame);
+        for (unsigned j = 0; j < data.size(); ++j) {
+            Color c = grain(variant(Elements[i].material), j + 1, frame);
+            c.a = 255;
+            data[j] = c;
+        }
         UpdateTexture(tiles[i], data.data());
     }
 public:
@@ -320,16 +356,16 @@ public:
         DrawLine(Sidebar - 1, 0, Sidebar - 1, h, PanelEdge);
         DrawLine(Sidebar, h - Strip, w, h - Strip, PanelEdge);
         label("PLANETOIDS", 16, 14, TextMain, 26);
-        label("0.16.5", 148, 19, Accent, 18);
+        label("0.17.3", 148, 19, Accent, 18);
         label("PALETTE", 16, 51, TextMuted);
         for (int i = 0; i < int(selected.size()); ++i) {
             auto rect = tab(i);
             const bool active = i == category;
             DrawRectangleRec(rect, active ? Color{37, 67, 94, 255} : PanelEdge);
-            if (active) DrawRectangle(14, int(rect.y), 3, 32, Accent);
+            if (active) DrawRectangle(14, int(rect.y), 3, int(rect.height), Accent);
             if (CheckCollisionPointRec(mouse, rect)) DrawRectangleLinesEx(rect, 1, Accent);
-            label(Categories[i], 29, int(rect.y) + 7, active ? Accent : TextMain);
-            label(">", Sidebar - 37, int(rect.y) + 7, active ? Accent : TextMuted);
+            label(Categories[i], 29, int(rect.y) + 5, active ? Accent : TextMain);
+            label(">", Sidebar - 37, int(rect.y) + 5, active ? Accent : TextMuted);
         }
         BeginScissorMode(Sidebar, h - Strip, std::max(0,w - Sidebar - PhaseWidth), Strip);
         if (category == Tools) {

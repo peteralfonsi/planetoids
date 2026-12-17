@@ -61,7 +61,7 @@ bool Simulation::tryDensitySort(ParticleHandle handle, Particle& particle, float
         ParticleHandle otherHandle = 0;
         if (fastLayer) {
             const Material m = fastLayer->materialAt(nx - fastOx, ny - fastOy);
-            if (m == Material{} || isLiquid(m) || isSolid(m)) allPowderNeighbors = false;
+            if (m == Material{} || isLiquid(m) || isSolid(m) || isGas(m)) allPowderNeighbors = false;
             if (m == Material{} || m == particle.material || isSolid(m) ||
                 properties(m).density == ownProperties.density) continue;
             otherHandle = fastLayer->at(nx - fastOx, ny - fastOy);
@@ -73,14 +73,16 @@ bool Simulation::tryDensitySort(ParticleHandle handle, Particle& particle, float
 
         Particle* other = particles_.get(otherHandle);
         if (!other) { allPowderNeighbors = false; continue; }
-        if (isLiquid(other->material) || isSolid(other->material)) allPowderNeighbors = false;
+        if (isLiquid(other->material) || isSolid(other->material) || isGas(other->material)) allPowderNeighbors = false;
         if (other->material == particle.material || isSolid(other->material)) continue;
 
         const MaterialProperties otherProperties = properties(other->material);
         if (ownProperties.density==otherProperties.density) continue;
         const float densityDifference = ownProperties.density - otherProperties.density;
         const auto& light = densityDifference > 0 ? *other : particle;
-        if (isLiquid(light.material)) {
+        if (isGas(light.material)) {
+            // Powders and liquids sink freely through gases without delay or powder cooldown.
+        } else if (isLiquid(light.material)) {
             const auto& heavy = densityDifference > 0 ? particle : *other;
             // Either side may initiate entry, but each new water neighbor
             // must respect the same grain's settling interval.
@@ -100,13 +102,15 @@ bool Simulation::tryDensitySort(ParticleHandle handle, Particle& particle, float
             // It can still fall into empty cells and displace liquids.
             continue;
         }
-        if (!isLiquid(light.material) && densityDifference > 0) touchesLighterPowder = true;
+        if (!isLiquid(light.material) && !isGas(light.material) && densityDifference > 0) touchesLighterPowder = true;
         const float otherRadius = materialPotential(nx,ny,planetoid_,other->material);
         const float radialDifference = ownRadius - otherRadius;
         const float drive = densityDifference * radialDifference;
         const bool liquids = isLiquid(particle.material) && isLiquid(other->material);
         if (liquids && densityDifference > 0) touchesLighterLiquid = true;
-        if (!isLiquid(light.material)) {
+        if (isGas(light.material)) {
+            if (drive <= 0.0f) continue;
+        } else if (!isLiquid(light.material)) {
             if (!powderExchangeAllowed(ownProperties, otherProperties, radialDifference,
                                        nx - particle.x(), ny - particle.y(), settings_.powderFriction)) continue;
         } else if (drive <= (liquids ? 0.0f : std::max(ownProperties.stratificationResistance,
@@ -133,6 +137,7 @@ bool Simulation::tryDensitySort(ParticleHandle handle, Particle& particle, float
         const int dx = light.x() - heavy.x(), dy = light.y() - heavy.y();
         if (heavy.material==Material::Sand && light.material==Material::Water)
             heavy.nextWaterSink=tickCount_+3;
+        if (isGas(light.material)) return swapParticles(handle, bestOtherHandle);
         if (!isLiquid(light.material)) {
             light.lastPowderSwap = heavy.lastPowderSwap = tickCount_;
             light.displacedPowder = true;
