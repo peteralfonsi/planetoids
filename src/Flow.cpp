@@ -20,13 +20,15 @@ bool Simulation::tryTangentialSearch(ParticleHandle handle, Particle& particle, 
     const bool sorting = mode == SearchMode::Sort;
     const bool displacing = mode == SearchMode::Displace;
     const bool powder = !isLiquidLike(particle);
-    if (particle.compressed && sorting && ((particle.visualSeed ^ static_cast<std::uint32_t>(tickCount_)) & 1U) != 0)
+    if (sorting && (particle.compressed || scheduled_.size() > 50000) &&
+        ((particle.visualSeed ^ static_cast<std::uint32_t>(tickCount_)) & 1U) != 0)
         return false;
     // Powder pressure has its own short reach, independent of liquid tuning.
     constexpr int powderReach = 12;
     int maxDistance = powder ? (sorting ? settings_.powderSearchDistance : powderReach)
         : (particle.compressed ? std::min(sorting ? 6 : 10, settings_.liquidSearchDistance) : settings_.liquidSearchDistance);
-    if (!powder && scheduled_.size() > 30000) maxDistance = std::min(maxDistance, 12);
+    if (!powder && scheduled_.size() > 60000) maxDistance = std::min(maxDistance, 8);
+    else if (!powder && scheduled_.size() > 30000) maxDistance = std::min(maxDistance, 10);
     if (maxDistance <= 0) return false;
 
     // A buried liquid can transmit displacement to an exposed neighbor.

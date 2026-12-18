@@ -656,6 +656,7 @@ void Simulation::updateSources() {
                 it->responseLeft = settings_.massResponse;
                 it->strengthStep = strength/it->responseLeft;
             }
+            world.wakeField(it->center, it->outer());
             changed = topologyChanged = true;
         }
         auto& g = *it;
@@ -686,11 +687,13 @@ void Simulation::updateSources() {
             }
         }
         const int radius = std::clamp(int(std::lround(160*std::sqrt(g.rail.strength))),32,settings_.gravityRadius);
-        if(g.rail.range!=radius) {
-            world.wakeField(g.center,float(std::max(g.rail.range,radius)));
-            changed=true;
+        if (std::abs(g.rail.range - radius) >= 4) {
+            world.wakeField(g.center, float(std::max(g.rail.range, radius)));
+            g.rail.range = radius;
+            changed = true;
+        } else if (g.rail.range != radius) {
+            g.rail.range = radius;
         }
-        g.rail.range = radius;
         g.correction = {t.center.x-g.center.x,t.center.y-g.center.y};
         if (std::abs(g.correction.x)<=1 && std::abs(g.correction.y)<=1) g.correction = {};
         tracking_ |= g.correction!=Cell{};
@@ -698,7 +701,9 @@ void Simulation::updateSources() {
     if (changed) {
         world.reindex();
         refreshOwners();
-        fieldChanged_ |= topologyChanged;
+        // Topology changes already wake affected bodies locally via wakeField();
+        // avoid global fieldChanged_=true which would wake 15 unrelated planets!
+        if (topologyChanged) scheduleDirty_ = true;
     }
     sampledRevision_ = world.matterRevision();
     discoveryPending_ = false;
@@ -712,6 +717,7 @@ void Simulation::advanceSources() {
 #endif
     auto& world = planetoid_.grid;
     bool changed = false;
+    bool transferred = false;
     for (auto& g : planetoid_.field.grids) {
         if (!g.natural()) continue;
         if (g.blendLeft) {
@@ -727,9 +733,9 @@ void Simulation::advanceSources() {
             g.rail.strength = --g.responseLeft ? g.rail.strength+g.strengthStep
                 : std::min(4.f,g.naturalMass/MassPerStrength);
             const int r = std::clamp(int(std::lround(160*std::sqrt(g.rail.strength))),32,settings_.gravityRadius);
-            changed |= r!=g.rail.range;
+            changed |= std::abs(r - g.rail.range) >= 2;
             g.rail.range = r;
-            if (r != oldRange || std::abs(g.rail.strength - oldStrength) > 1e-4f)
+            if (std::abs(r - oldRange) >= 2 || std::abs(g.rail.strength - oldStrength) > 2e-3f)
                 world.wakeField(g.center,float(std::max(oldRange,r)));
         }
         const bool consolidating = g.multiContact && field().tick-g.contactStart>=settings_.mergerDelay;
@@ -754,12 +760,15 @@ void Simulation::advanceSources() {
             });
             for (auto h : members) world.transfer(*particles_.get(h),h,-1);
             g.local->offset = {g.center.x-GravityGrid::Mid,g.center.y-GravityGrid::Mid};
+            transferred = true;
         }
     }
     if (changed) {
         world.reindex();
-        refreshOwners();
-        scheduleDirty_ = true;
+        // Affected bodies were already woken locally via wakeField(); only refresh
+        // awake chunks instead of scanning all 230k+ particles across sleeping planets!
+        refreshOwners(!transferred);
+        if (transferred) scheduleDirty_ = true;
     }
 }
 

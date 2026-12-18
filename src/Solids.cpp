@@ -299,6 +299,7 @@ bool Simulation::tryShiftSolidCluster(SolidCluster& cluster, int dx, int dy, flo
     struct MoveEntry {
         ParticleHandle h;
         int ox, oy, nx, ny;
+        int oldOwner;
         std::size_t clusterIdx;
     };
     std::vector<MoveEntry> moves;
@@ -307,7 +308,7 @@ bool Simulation::tryShiftSolidCluster(SolidCluster& cluster, int dx, int dy, flo
             const auto* p = particles_.get(h);
             if (!p) continue;
             const int ox = p->x(), oy = p->y();
-            moves.push_back({h, ox, oy, ox + dx, oy + dy, ci});
+            moves.push_back({h, ox, oy, ox + dx, oy + dy, p->owner, ci});
         }
     }
 
@@ -330,15 +331,19 @@ bool Simulation::tryShiftSolidCluster(SolidCluster& cluster, int dx, int dy, flo
         }
     }
 
-    // 4. Place all participating cluster members at their shifted destinations.
+    // 4. Place all participating cluster members at their shifted destinations,
+    //    preserving each particle's true owner layer so moving moons never lose chunks!
     for (const auto& m : moves) {
         auto* p = particles_.get(m.h);
         auto& mc = solidClusters_[m.clusterIdx];
+        const int targetOwner = (m.oldOwner >= 0) ? m.oldOwner : mc.owner;
         p->place(m.nx, m.ny, -1, nullptr);
-        if (!grid.insert(*p, m.h, mc.owner)) {
+        if (!grid.insert(*p, m.h, targetOwner)) {
             p->place(m.nx, m.ny, -1, nullptr);
             grid.insert(*p, m.h, -1);
             mc.owner = -1;
+        } else {
+            mc.owner = p->owner;
         }
         grid.layer(p->owner).disturb(p->local.x, p->local.y);
     }
@@ -363,6 +368,13 @@ bool Simulation::tryShiftSolidCluster(SolidCluster& cluster, int dx, int dy, flo
 
     for (std::size_t ci : groupIdx) {
         auto& mc = solidClusters_[ci];
+        if (dx == -mc.lastShiftX && dy == -mc.lastShiftY && (dx != 0 || dy != 0)) {
+            ++mc.oscCount;
+        } else if (dx != mc.lastShiftX || dy != mc.lastShiftY) {
+            mc.oscCount = 0;
+        }
+        mc.lastShiftX = dx;
+        mc.lastShiftY = dy;
         mc.quietTicks = 0;
         mc.asleep = false;
         if (movedMask && ci < movedMask->size()) {
@@ -608,6 +620,19 @@ void Simulation::updateSolids() {
         const float meanDensity = sumDensity / float(c.members.size());
         const float meanStrength = sumStrength / float(c.members.size());
 
+        // Keep fused clusters synced with the planetoid/moon gravity grid at their center of mass
+        // (fused particles are excluded from scheduled_, so refreshOwners(true) does not visit them).
+        if (!field().grids.empty()) {
+            const int desiredOwner = field().owner(int(std::lround(comX)), int(std::lround(comY)));
+            if (desiredOwner != c.owner) {
+                for (ParticleHandle h : c.members) {
+                    if (auto* p = particles_.get(h); p && p->owner != desiredOwner)
+                        planetoid_.grid.transfer(*p, h, desiredOwner);
+                }
+                c.owner = desiredOwner;
+            }
+        }
+
         // Wake sleeping cluster if a blast is nearby or any member's chunk was recently disturbed.
         if (c.asleep) {
             bool wake = false;
@@ -712,27 +737,39 @@ void Simulation::updateSolids() {
 
         const int dx = std::abs(c.motionX) >= 1.0f ? (c.motionX > 0.0f ? 1 : -1) : 0;
         const int dy = std::abs(c.motionY) >= 1.0f ? (c.motionY > 0.0f ? 1 : -1) : 0;
-        if (dx == 0 && dy == 0) continue;
+        if (dx == 0 && dy == 0) {
+            if (++c.quietTicks >= 10) { c.asleep = true; c.sleepRevision = planetoid_.grid.revision(); }
+            continue;
+        }
+        // Damp 1-pixel back-and-forth oscillation between mutually touching chunks.
+        if (c.oscCount >= 2 && dx == -c.lastShiftX && dy == -c.lastShiftY) {
+            c.motionX *= 0.25f;
+            c.motionY *= 0.25f;
+            if (++c.quietTicks >= 8) { c.asleep = true; c.sleepRevision = planetoid_.grid.revision(); }
+            continue;
+        }
 
         if (tryShiftSolidCluster(c, dx, dy, meanDensity, &movedThisTick)) {
             if (dx != 0) c.motionX -= float(dx);
             if (dy != 0) c.motionY -= float(dy);
             continue;
         }
-        // Try single-axis component if diagonal step was blocked.
+        // Try single-axis component if diagonal step was blocked (unless reversing a 1-px oscillation).
         if (dx != 0 && dy != 0) {
+            const bool allowX = !(c.oscCount >= 2 && dx == -c.lastShiftX && c.lastShiftY == 0);
+            const bool allowY = !(c.oscCount >= 2 && dy == -c.lastShiftY && c.lastShiftX == 0);
             const bool tryXFirst = std::abs(c.motionX) >= std::abs(c.motionY);
-            if (tryXFirst && tryShiftSolidCluster(c, dx, 0, meanDensity, &movedThisTick)) {
+            if (tryXFirst && allowX && tryShiftSolidCluster(c, dx, 0, meanDensity, &movedThisTick)) {
                 c.motionX -= float(dx);
                 c.motionY *= 0.5f;
                 continue;
             }
-            if (tryShiftSolidCluster(c, 0, dy, meanDensity, &movedThisTick)) {
+            if (allowY && tryShiftSolidCluster(c, 0, dy, meanDensity, &movedThisTick)) {
                 c.motionY -= float(dy);
                 c.motionX *= 0.5f;
                 continue;
             }
-            if (!tryXFirst && tryShiftSolidCluster(c, dx, 0, meanDensity, &movedThisTick)) {
+            if (!tryXFirst && allowX && tryShiftSolidCluster(c, dx, 0, meanDensity, &movedThisTick)) {
                 c.motionX -= float(dx);
                 c.motionY *= 0.5f;
                 continue;
@@ -822,9 +859,9 @@ void Simulation::updateSolids() {
             if (tryToppleSolidCluster(c, pivX, pivY, rotDir, gx, gy, meanDensity)) continue;
         }
 
-        // Second try: diagonal slide-off only for small pebbles/boulders (<= 16 px);
+        // Second try: diagonal slide-off only for small pebbles/boulders (<= 16 px) that aren't oscillating;
         // larger structures prefer to topple 90° or fracture rather than scooting sideways!
-        if (c.members.size() <= 16) {
+        if (c.members.size() <= 16 && c.oscCount < 2) {
             const int sideX = std::clamp(int(std::lround(tx * float(heavySide))), -1, 1);
             const int sideY = std::clamp(int(std::lround(ty * float(heavySide))), -1, 1);
             const int diagX = std::clamp(sx + sideX, -1, 1);

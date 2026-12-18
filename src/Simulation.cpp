@@ -127,6 +127,7 @@ bool Simulation::eraseAt(int x, int y) {
     }
     if (natural_ && !isSolid(p->material) && !isFreeGas(*p) && particleCount() <= 50000)
         discoveryPending_ = true;
+    if (!isFreeGas(*p)) scheduleDirty_ = true;
     return particles_.destroy(handle);
 }
 
@@ -930,12 +931,32 @@ void Simulation::updateMaterial(ParticleHandle handle, Particle& particle) {
     if (!isLiquidLike(particle) && particle.blockedTicks >= 2 &&
         particle.vx == 0.0f && particle.vy == 0.0f && particle.failedSort != 0) {
         const int px = particle.x(), py = particle.y();
-        if (particle.blockedTicks == MaxDelay &&
-            planetoid_.grid.unchanged(px, py, 1, particle.failedSort))
-            return;
-        const std::uint32_t mask = planetoid_.grid.tileUnchanged(px, py, particle.failedSort) ? 3U : 1U;
+        if (!pressure_.chunkHasBlast(px >> 6, py >> 6)) {
+            // Fast single-tile lookup only when strictly interior to the 8x8 tile;
+            // on tile-boundary pixels, check the 1-cell halo so erasing an adjacent
+            // tile immediately wakes boundary grains!
+            const bool tileInterior = ((px & 7) >= 1 && (px & 7) <= 6 && (py & 7) >= 1 && (py & 7) <= 6);
+            const bool tileClean = tileInterior
+                ? planetoid_.grid.tileUnchanged(px, py, particle.failedSort)
+                : planetoid_.grid.unchanged(px, py, 1, particle.failedSort);
+            if (particle.blockedTicks >= 4 && tileClean)
+                return;
+            const std::uint32_t mask = tileClean ? 3U : 1U;
+            if (((particle.visualSeed ^ static_cast<std::uint32_t>(tickCount_)) & mask) != 0) {
+                if (particle.blockedTicks < MaxDelay) ++particle.blockedTicks;
+                return;
+            }
+        }
+    }
+    // In massive active scenes (>30k scheduled particles), throttle supported,
+    // non-ballistic powder and liquid grains BEFORE the 9-cell surrounded() L3
+    // lookup, while leaving falling/ballistic grains and normal scenes untouched.
+    const int minBlocked = isLiquidLike(particle) ? 1 : 2;
+    if (scheduled_.size() > 30000 &&
+        particle.blockedTicks >= minBlocked && particle.vx == 0.0f && particle.vy == 0.0f) {
+        const std::uint32_t mask = (!isLiquidLike(particle) && scheduled_.size() > 60000 && particle.blockedTicks >= 6) ? 7U
+            : (particle.blockedTicks >= 3 ? 3U : 1U);
         if (((particle.visualSeed ^ static_cast<std::uint32_t>(tickCount_)) & mask) != 0) {
-            if (particle.blockedTicks < MaxDelay) ++particle.blockedTicks;
             return;
         }
     }
@@ -944,17 +965,6 @@ void Simulation::updateMaterial(ParticleHandle handle, Particle& particle) {
     if (packed && particle.blockedTicks == MaxDelay &&
         ((particle.visualSeed ^ static_cast<std::uint32_t>(tickCount_)) & 3U) != 0) {
         return;
-    }
-    // In massive active meltdowns (>30k awake particles), throttle supported,
-    // non-ballistic powder and liquid grains while leaving falling/ballistic
-    // grains and normal scenes untouched.
-    const int minBlocked = isLiquidLike(particle) ? 1 : 2;
-    if (scheduled_.size() > 30000 &&
-        particle.blockedTicks >= minBlocked && particle.vx == 0.0f && particle.vy == 0.0f) {
-        const std::uint32_t mask = particle.blockedTicks >= 3 ? 3U : 1U;
-        if (((particle.visualSeed ^ static_cast<std::uint32_t>(tickCount_)) & mask) != 0) {
-            return;
-        }
     }
 
     auto gravity = materialGravity(particle.x(), particle.y(), planetoid_,particle.material);
@@ -1198,10 +1208,10 @@ void Simulation::step() {
     });
     const auto center = planetoid_.gravityCenter;
     if (natural_) {
-        const std::uint64_t discoveryInterval = (particleCount() > 100000) ? 48
-            : ((particleCount() > 60000) ? 36 : ((scheduled_.size() > 40000 && field().grids.size() <= 1) ? 24 : 12));
+        const std::uint64_t discoveryInterval = (particleCount() > 100000) ? 64
+            : ((particleCount() > 60000) ? 48 : ((scheduled_.size() > 40000 && field().grids.size() <= 1) ? 24 : 12));
         const bool matterMoved = sampledRevision_ != planetoid_.grid.matterRevision();
-        const bool gasPoll = gasCountCache_ > 0 && (tickCount_ % 96 == 0);
+        const bool gasPoll = gasCountCache_ > 0 && (tickCount_ % 128 == 0);
         if (discoveryPending_ || settings_ != previousSettings_ ||
             (tickCount_ % discoveryInterval == 0 && (tracking_ || matterMoved)) || gasPoll)
             timed(TimingCategory::Sources,[&]{ updateSources(); });
@@ -1233,74 +1243,62 @@ void Simulation::step() {
     const bool earlySettleRebucket = (sinceClear == 6 || sinceClear == 24) && scheduled_.size() > 30000;
     const bool periodicRebucket = earlySettleRebucket ||
         (scheduled_.size() > 15000 && (tickCount_ % rebucketPeriod == 0));
-    if (planetoid_.grid.updateSleep(reach, wake) || scheduleDirty_ || periodicRebucket) {
+    bool wokeAny = false;
+    const bool sleepChanged = planetoid_.grid.updateSleep(reach, wake, &wokeAny);
+    const bool coalescedSleep = sleepChanged && (!wokeAny) &&
+        (particleCount() <= 40000 || tickCount_ - lastSleepRebuild_ >= 24);
+    if (wokeAny || coalescedSleep || scheduleDirty_ || periodicRebucket) {
+        if (sleepChanged) lastSleepRebuild_ = tickCount_;
         scheduleDirty_ = false;
         scheduled_.clear();
         scheduledChunks_.clear();
         const bool partitionSettled = particleCount() > 30000;
         std::vector<ParticleHandle> settledBuf;
-        std::vector<ParticleHandle> gasBuf1;
-        std::vector<ParticleHandle> gasBuf2;
-        const int buildGasBuckets = (planetoid_.grid.gasCount() > 28000) ? 3 : 2;
+        std::array<std::vector<ParticleHandle>, 4> gasBufs;
+        const std::size_t curGas = planetoid_.grid.gasCount();
+        const int buildGasBuckets = (curGas > 28000) ? 4 : ((curGas > 20000) ? 3 : 2);
         auto collect = [&](const ChunkGrid& layer, int ownerId) {
             layer.regions([&](const ChunkGrid::Region& r) {
                 if (r.asleep && r.gasCount == 0) return;
                 const std::size_t begin = scheduled_.size();
                 const bool gasOnly = r.asleep;
-                bool pureGas = gasOnly || (r.gasCount == r.count && r.count > 0);
                 settledBuf.clear();
-                gasBuf1.clear();
-                gasBuf2.clear();
+                for (int b = 0; b < buildGasBuckets; ++b) gasBufs[b].clear();
                 r.each([&](int, int, ParticleHandle h) {
                     const auto* p = particles_.get(h);
                     if (isSolid(p->material) || p->solidGroup != 0) return;
-                    if (gasOnly && !isFreeGas(*p)) return;
-                    if (partitionSettled && !gasOnly && !isLiquidLike(*p) && !isFreeGas(*p) &&
-                        p->blockedTicks == MaxDelay && p->failedSort != 0 &&
-                        p->vx == 0.0f && p->vy == 0.0f &&
-                        planetoid_.grid.tileUnchanged(p->x(), p->y(), p->failedSort)) {
-                        settledBuf.push_back(h);
+                    if (isFreeGas(*p)) {
+                        const bool timedGas = p->countdown >= 0 ||
+                            p->material == Material::Fire || p->material == Material::Smoke ||
+                            p->material == Material::Plasma;
+                        if (!timedGas) {
+                            gasBufs[p->visualSeed % static_cast<unsigned>(buildGasBuckets)].push_back(h);
+                            return;
+                        }
+                        scheduled_.push_back(h);
                         return;
                     }
-                    if (pureGas && (p->compressed || p->countdown >= 0 ||
-                        p->material == Material::Fire || p->material == Material::Smoke ||
-                        p->material == Material::Plasma)) {
-                        pureGas = false;
+                    if (gasOnly) return;
+                    if (partitionSettled && !isLiquidLike(*p) &&
+                        p->blockedTicks >= 4 && p->failedSort != 0 &&
+                        p->vx == 0.0f && p->vy == 0.0f &&
+                        planetoid_.grid.unchanged(p->x(), p->y(), 1, p->failedSort)) {
+                        settledBuf.push_back(h);
+                        return;
                     }
                     scheduled_.push_back(h);
                 });
                 const int wx = r.x + layer.offset.x, wy = r.y + layer.offset.y;
-                if (pureGas && scheduled_.size() > begin) {
-                    // Partition pure-gas chunk into 2 or 3 per-particle interleaved slices
-                    // so every 64x64 region updates smoothly every tick with zero chunk stutter!
-                    std::size_t write0 = begin;
-                    for (std::size_t idx = begin; idx < scheduled_.size(); ++idx) {
-                        const ParticleHandle h = scheduled_[idx];
-                        const auto* p = particles_.get(h);
-                        const unsigned b = p ? (p->visualSeed % static_cast<unsigned>(buildGasBuckets)) : 0U;
-                        if (b == 1U) gasBuf1.push_back(h);
-                        else if (b == 2U) gasBuf2.push_back(h);
-                        else scheduled_[write0++] = h;
-                    }
-                    scheduled_.resize(write0);
-                    if (write0 > begin)
-                        scheduledChunks_.push_back({begin, write0, ownerId, r.x, r.y,
-                                                    wx, wy, true, true, false, 0});
-                    if (!gasBuf1.empty()) {
-                        const std::size_t b1 = scheduled_.size();
-                        scheduled_.insert(scheduled_.end(), gasBuf1.begin(), gasBuf1.end());
-                        scheduledChunks_.push_back({b1, scheduled_.size(), ownerId, r.x, r.y,
-                                                    wx, wy, true, true, false, 1});
-                    }
-                    if (!gasBuf2.empty()) {
-                        const std::size_t b2 = scheduled_.size();
-                        scheduled_.insert(scheduled_.end(), gasBuf2.begin(), gasBuf2.end());
-                        scheduledChunks_.push_back({b2, scheduled_.size(), ownerId, r.x, r.y,
-                                                    wx, wy, true, true, false, 2});
-                    }
-                } else if (scheduled_.size() > begin) {
+                if (scheduled_.size() > begin) {
                     scheduledChunks_.push_back({begin, scheduled_.size(), ownerId, r.x, r.y,
-                                                wx, wy, false, r.gasCount > 0, false, -1});
+                                                wx, wy, false, false, false, -1});
+                }
+                for (int b = 0; b < buildGasBuckets; ++b) {
+                    if (gasBufs[b].empty()) continue;
+                    const std::size_t gb = scheduled_.size();
+                    scheduled_.insert(scheduled_.end(), gasBufs[b].begin(), gasBufs[b].end());
+                    scheduledChunks_.push_back({gb, scheduled_.size(), ownerId, r.x, r.y,
+                                                wx, wy, true, true, false, static_cast<std::int8_t>(b)});
                 }
                 if (!settledBuf.empty()) {
                     const std::size_t sBegin = scheduled_.size();
@@ -1361,7 +1359,7 @@ void Simulation::step() {
         return static_cast<std::uint32_t>((z ^ (z >> 31)) >> 32);
     };
     gasCountCache_ = planetoid_.grid.gasCount();
-    const int gasStride = (gasCountCache_ > 28000) ? 3 : ((gasCountCache_ > 12000) ? 2 : 1);
+    const int gasStride = (gasCountCache_ > 28000) ? 4 : ((gasCountCache_ > 20000) ? 3 : ((gasCountCache_ > 12000) ? 2 : 1));
     activeGasStride_ = gasStride;
 
     for (std::size_t i = scheduledChunks_.size(); i > 1; --i) {
@@ -1370,8 +1368,9 @@ void Simulation::step() {
     }
     auto skipChunkThisTick = [&](std::size_t ci, const ScheduledChunk& chunk) -> bool {
         if (chunk.settledPowder) {
-            if (scheduled_.size() <= 40000) return false;
-            if (((ci + tickCount_) & 7U) == 0) return false;
+            if (scheduled_.size() <= 15000) return false;
+            const std::uint64_t mask = (scheduled_.size() > 50000) ? 15U : 7U;
+            if (((ci + tickCount_) & mask) == 0) return false;
             return !pressure_.chunkHasBlast(chunk.wx >> 6, chunk.wy >> 6);
         }
         if (chunk.pureGas && chunk.gasParity >= 0) {
@@ -1380,13 +1379,14 @@ void Simulation::step() {
             if ((chunk.gasParity % gasStride) == activeSlot) return false;
             return !pressure_.chunkHasBlast(chunk.wx >> 6, chunk.wy >> 6);
         }
-        // In large scenes (>30k scheduled particles), chunks that have had zero
+        // In large scenes (>15k scheduled particles), chunks that have had zero
         // non-gas movement for 8+ ticks (and have no gas) only need a 1-in-4
         // verification pass while counting down to full sleep; any move resets
         // quiet to 0 immediately.
-        if (scheduled_.size() > 30000 && !chunk.hasGas &&
+        if (scheduled_.size() > 15000 && !chunk.hasGas &&
             chunk.owner >= -1 && chunk.owner < int(field().grids.size())) {
             const int q = planetoid_.grid.layer(chunk.owner).chunkQuiet(chunk.lx, chunk.ly);
+            if (planetoid_.grid.layer(chunk.owner).sleeping(chunk.lx, chunk.ly)) return true;
             if (q >= 8 && (((ci + tickCount_) & 3U) != 0) &&
                 !pressure_.chunkHasBlast(chunk.wx >> 6, chunk.wy >> 6)) {
                 return true;
@@ -1398,6 +1398,7 @@ void Simulation::step() {
     if (shuffleParticles) {
         for (std::size_t ci = 0; ci < scheduledChunks_.size(); ++ci) {
             const auto& chunk = scheduledChunks_[ci];
+            if (chunk.settledPowder || (chunk.pureGas && scheduled_.size() > 20000)) continue;
             if (skipChunkThisTick(ci, chunk)) continue;
             const std::size_t len = chunk.end - chunk.begin;
             for (std::size_t i = len; i > 1; --i) {
@@ -1458,7 +1459,10 @@ void Simulation::step() {
     updateComets();
     if (!solidClusters_.empty()) timed(TimingCategory::Solids, [&]{ updateSolids(); });
     if (!debrisSteps_.empty()) timed(TimingCategory::Debris,[&]{ moveDebris(); });
-    if (!active.empty()) timed(TimingCategory::Ownership,[&]{ refreshOwners(true); });
+    const bool ownersDue = (particleCount() > 120000) ? ((tickCount_ % 3ULL) == 0ULL)
+        : ((particleCount() <= 60000) || ((tickCount_ & 1ULL) == 0ULL));
+    if (!active.empty() && ownersDue)
+        timed(TimingCategory::Ownership,[&]{ refreshOwners(true); });
     for(auto& g:sources) { g.exclusiveRadius=0; g.nearby.clear(); }
     ++tickCount_;
     if (tickCount_ % 120 == 0 && particles_.activeHandles().size() > particleCount()) {

@@ -117,12 +117,13 @@ void Simulation::emitRadiation() {
         const bool gasFree = (r.gasCount == 0);
         const bool allGas = (r.gasCount == r.count);
         const bool coldStride = allowEmitBatch && !r.hotThermal;
+        const std::size_t coldPeriod = (particleCount() > 120000) ? 32U : 16U;
         if (coldStride) {
-            if (((ci + tickCount_) & 15U) != 0) continue;
+            if (((ci + tickCount_) & (coldPeriod - 1U)) != 0) continue;
         } else if (allGas && gasEmitStride > 1) {
             if (((ci + tickCount_) % static_cast<std::size_t>(gasEmitStride)) != 0) continue;
         }
-        const double chunkScale = emitScale * (coldStride ? 16.0 : ((allGas && gasEmitStride > 1) ? double(gasEmitStride) : 1.0));
+        const double chunkScale = emitScale * (coldStride ? double(coldPeriod) : ((allGas && gasEmitStride > 1) ? double(gasEmitStride) : 1.0));
         bool sawHot = false;
         for (int row = 0; row < ChunkGrid::ChunkSize && photons_.size() < MaxPhotonPixels; ++row) {
             const std::uint64_t m = r.rows[row];

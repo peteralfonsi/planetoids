@@ -119,7 +119,7 @@ public:
     bool move(int fromX, int fromY, int toX, int toY, ParticleHandle handle);
     bool swapCells(int ax, int ay, ParticleHandle a, int bx, int by, ParticleHandle b);
 
-    bool updateSleep(int reach, bool wakeAll);
+    bool updateSleep(int reach, bool wakeAll, bool* wokeAny = nullptr);
     bool allocated(int x, int y) const {
         return inBounds(x, y) && chunks_[static_cast<std::size_t>((y >> 6) * chunksWide_ + (x >> 6))] != nullptr;
     }
@@ -171,7 +171,7 @@ private:
     };
 
     std::uint64_t revision_ = 0;
-    static constexpr int SleepTicks = 90;
+    static constexpr int SleepTicks = 60;
     int width_;
     int height_;
     int chunksWide_;

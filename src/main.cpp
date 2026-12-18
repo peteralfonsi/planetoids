@@ -624,7 +624,7 @@ void drawStarfield(Texture2D clouds,const Camera2D& camera,int width,int height)
 int main() {
     SetTraceLogLevel(LOG_WARNING);
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
-    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.20.2");
+    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.20.5");
     SetExitKey(KEY_NULL);
     SetWindowMinSize(670, 604);
     SetTargetFPS(60);
@@ -874,6 +874,8 @@ int main() {
         }
         if (held && palette.stopping()) simulation.stopTool({cursor.x,cursor.y},brushRadius);
         if(leftPress && held && palette.planetTool()) simulation.placePlanetoid(int(cursor.x),int(cursor.y));
+        if(leftPress && held && palette.boulderTool()) simulation.spawnBoulder(int(cursor.x),int(cursor.y),palette.boulderMaterial(),palette.boulderSize());
+        if(leftPress && held && palette.crystalTool()) simulation.spawnCrystal(int(cursor.x),int(cursor.y),palette.crystalMaterial(),palette.crystalSize());
         const auto applyThermal=[&] {
             if(!held || !palette.thermalSign()) return;
             const int cx=int(std::floor(cursor.x)),cy=int(std::floor(cursor.y));
@@ -1191,7 +1193,7 @@ int main() {
                     DrawRectangle(hx-4,hy-2,width(hint,17)+8,21,Color{12,17,29,220});
                     label(hint,hx,hy,TextMuted,17);
                 }
-                if (allowed && (erasing || (!sign && !palette.pushing() && !palette.stopping() && !palette.planetTool() && !palette.meteorTool() && !palette.cometTool() && !palette.thermalSign() && !palette.pressureSign() && !palette.windTool() && !shift && painting))) {
+                if (allowed && (erasing || (!sign && !palette.pushing() && !palette.stopping() && !palette.planetTool() && !palette.meteorTool() && !palette.cometTool() && !palette.boulderTool() && !palette.crystalTool() && !palette.thermalSign() && !palette.pressureSign() && !palette.windTool() && !shift && painting))) {
                     brush.stroke(simulation, palette.paintMaterial(), erasing, cellX, cellY, brushRadius, palette.mixing(),palette.paintOrigin(),palette.photonTool(),
                                  palette.setTemperatureTool(),palette.targetTemperature(),palette.photonWeight(),palette.fusedSelected());
                     if(!erasing && paused && palette.setTemperatureTool()) simulation.updatePhases();

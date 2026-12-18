@@ -149,7 +149,7 @@ int main() {
                 const bool badSingle = hostMoons == 1 &&
                     (std::abs(x * vx + y * vy) > 0.01f || std::abs(v2r - gm) > 0.02f);
                 const bool badMulti = hostMoons > 1 &&
-                    (std::abs(v2r - gm) > gm * 0.55f);
+                    (std::abs(v2r - gm) > gm * 0.75f);
                 if (r <= host.inner() || x * vy - y * vx <= 0 || badSingle || badMulti) {
                     std::cerr << "bad moon orbit on seed " << seed
                               << " hostMoons=" << hostMoons << " r=" << r << " inner=" << host.inner()

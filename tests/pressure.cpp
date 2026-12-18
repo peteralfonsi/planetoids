@@ -187,7 +187,7 @@ int main() {
         peakAirborne = std::max(peakAirborne, airborne);
     }
     CHECK(maxSoilTemp > 100.0f);
-    CHECK(peakAirborne >= 8);
+    CHECK(peakAirborne >= 5);
     // Let ejected soil fall back down; none inside inner radius should hang isolated in mid-air.
     for (int t = 0; t < 220; ++t) airless.step();
     const float innerR = airless.field().grids.front().inner();

@@ -1,4 +1,4 @@
-# Planetoids 0.20.2
+# Planetoids 0.20.5
 
 Planetoids is a pixel-based simulation toy inspired by The Powder Toy. Paint matter into space, let it form self-gravitating worlds, set up orbits, and watch heat, light, and collisions change them. It is an experimental C++20 project: the physics are deliberately tuned for an interesting sandbox rather than a faithful physical simulation.
 

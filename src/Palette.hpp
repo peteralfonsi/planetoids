@@ -338,7 +338,7 @@ inline const char* materialName(sim::Material m) {
 }
 
 class Palette {
-    static constexpr const char* ToolNames[] = {"HEAT", "COOL", "MIX", "PGRV  +", "NGRV  -", "PUSH", "STOP", "PLANET", "SET TEMP", "METEORS", "PRESS +", "PRESS -", "WIND", "COMET"};
+    static constexpr const char* ToolNames[] = {"HEAT", "COOL", "MIX", "PGRV  +", "NGRV  -", "PUSH", "STOP", "PLANET", "SET TEMP", "METEORS", "PRESS +", "PRESS -", "WIND", "COMET", "BOULDER", "CRYSTAL"};
     int category = Powders;
     std::array<int, std::size(Categories)> selected{};
     std::array<Texture2D, std::size(Elements)> tiles{};
@@ -348,6 +348,10 @@ class Palette {
     float targetTemperature_=20.f;
     double photonWeight_=1.;
     int meteorCount_=3;
+    sim::Material boulderMaterial_{};
+    int boulderSize_=5;
+    sim::Material crystalMaterial_{};
+    int crystalSize_=14;
     static constexpr int PhaseWidth=112;
     static Rectangle phaseBox(int i,int w,int h) { return {float(w-PhaseWidth+8),float(h-Strip+2+i*14),float(PhaseWidth-16),12}; }
     sim::Material variant(sim::Material base) const {
@@ -426,10 +430,20 @@ public:
     void setPhotonWeight(double n) { photonWeight_=std::clamp(n,0.000001,1e9); }
     int meteorCount() const { return meteorCount_; }
     void setMeteorCount(int n) { meteorCount_=std::clamp(n,1,30); }
+    sim::Material boulderMaterial() const { return boulderMaterial_; }
+    void setBoulderMaterial(sim::Material m) { boulderMaterial_=sim::isFuseable(m)?m:sim::Material{}; }
+    int boulderSize() const { return boulderSize_; }
+    void setBoulderSize(int n) { boulderSize_=std::clamp(n,2,8); }
+    sim::Material crystalMaterial() const { return crystalMaterial_; }
+    void setCrystalMaterial(sim::Material m) { crystalMaterial_=sim::isFuseable(m)?m:sim::Material{}; }
+    int crystalSize() const { return crystalSize_; }
+    void setCrystalSize(int n) { crystalSize_=std::clamp(n,6,22); }
     int configurationHit(Vector2 mouse,int w,int h) const {
         if(mouse.x>=w-PhaseWidth || mouse.y<h-Strip || mouse.x<Sidebar) return 0;
         if(category==Tools && CheckCollisionPointRec(mouse,tile(8,h))) return 1;
         if(category==Tools && CheckCollisionPointRec(mouse,tile(9,h))) return 4;
+        if(category==Tools && CheckCollisionPointRec(mouse,tile(14,h))) return 5;
+        if(category==Tools && CheckCollisionPointRec(mouse,tile(15,h))) return 6;
         if(category==Radioactive && CheckCollisionPointRec(mouse,tile(0,h))) return 3;
         if(category==Radioactive && CheckCollisionPointRec(mouse,tile(1,h))) return 2;
         return 0;
@@ -444,6 +458,8 @@ public:
     }
     bool windTool() const { return category == Tools && selected[Tools] == 12; }
     bool cometTool() const { return category == Tools && selected[Tools] == 13; }
+    bool boulderTool() const { return category == Tools && selected[Tools] == 14; }
+    bool crystalTool() const { return category == Tools && selected[Tools] == 15; }
     int gravitySign() const {
         if (category != Tools) return 0;
         return selected[Tools] == 3 ? 1 : selected[Tools] == 4 ? -1 : 0;
@@ -515,7 +531,7 @@ public:
         DrawLine(Sidebar - 1, 0, Sidebar - 1, h, PanelEdge);
         DrawLine(Sidebar, h - Strip, w, h - Strip, PanelEdge);
         label("PLANETOIDS", 16, 14, TextMain, 26);
-        label("0.20.2", 148, 19, Accent, 18);
+        label("0.20.5", 148, 19, Accent, 18);
         label("PALETTE", 16, 51, TextMuted);
         for (int i = 0; i < int(selected.size()); ++i) {
             auto rect = tab(i);

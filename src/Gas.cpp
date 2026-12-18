@@ -92,7 +92,7 @@ void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
     // pure-gas chunks are already pre-partitioned by (visualSeed & 1) in
     // Simulation::step(), so half of every region moves smoothly every tick
     // without chunk-lockstep stuttering.
-    const int gasStride = (gasCountCache_ > 28000) ? 3 : ((gasCountCache_ > 12000) ? 2 : 1);
+    const int gasStride = (gasCountCache_ > 28000) ? 4 : ((gasCountCache_ > 20000) ? 3 : ((gasCountCache_ > 12000) ? 2 : 1));
     const bool skipStride = !inPureGasChunk_ && (gasStride > 1) &&
         (((particle.visualSeed + static_cast<std::uint32_t>(tickCount_)) % static_cast<std::uint32_t>(gasStride)) != 0U);
     if (skipStride && particle.countdown < 0 &&

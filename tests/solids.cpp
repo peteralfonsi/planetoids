@@ -235,6 +235,137 @@ int main() {
         CHECK(foundO2 == 1);
     }
 
-    std::cout << "All 10 fused solid checks passed!\n";
+    // 11. Multiple self-gravitating irregular fused chunks in space coalesce and settle without 1-px oscillation!
+    {
+        Simulation s(256, 256);
+        s.clearSpace();
+        s.setRadiationEnabled(false);
+        s.setHeatConductivityScale(0);
+        // Spawn 4 irregular dense Iron fused chunks near (128,128) so they self-gravitate together
+        auto placeBlob = [&](int cx, int cy, int w, int h) {
+            for (int dy = 0; dy < h; ++dy)
+                for (int dx = 0; dx < w; ++dx)
+                    if ((dx + dy) % 5 != 0) s.spawnFused(Material::Iron, cx + dx, cy + dy);
+        };
+        placeBlob(112, 118, 8, 7);
+        placeBlob(132, 116, 7, 8);
+        placeBlob(116, 134, 9, 6);
+        placeBlob(134, 132, 7, 7);
+        for (int t = 0; t < 220; ++t) s.step();
+        // Measure total pixel displacement over the final 30 ticks: must be settled (near-zero motion)!
+        std::vector<std::pair<ParticleHandle, Cell>> posBefore;
+        for (auto h : s.particles().activeHandles()) {
+            if (const auto* p = s.particles().get(h); p && p->solidGroup != 0)
+                posBefore.push_back({h, {p->x(), p->y()}});
+        }
+        int movedTicks = 0;
+        for (int t = 0; t < 30; ++t) {
+            s.step();
+            bool anyMoved = false;
+            for (auto& [h, c] : posBefore) {
+                if (const auto* p = s.particles().get(h)) {
+                    if (p->x() != c.x || p->y() != c.y) { anyMoved = true; c = {p->x(), p->y()}; }
+                }
+            }
+            if (anyMoved) ++movedTicks;
+        }
+        CHECK(movedTicks <= 3); // Settled cleanly without perpetual 1-px oscillation!
+    }
+
+    // 12. Manual spawnBoulder and spawnCrystal tools (custom & random materials, radial orientation).
+    {
+        Simulation s(256, 256);
+        s.seedCenter();
+        CHECK(s.spawnBoulder(128, 70, Material::Gold, 4));
+        CHECK(s.spawnBoulder(150, 70, Material{}, 3));
+        CHECK(s.spawnCrystal(128, 90, Material::Ice, 10));
+        CHECK(s.spawnCrystal(155, 90, Material{}, 8));
+        CHECK(s.solidClusterCount() >= 4);
+        int goldFused = 0, iceFused = 0;
+        for (auto h : s.particles().activeHandles()) {
+            if (const auto* p = s.particles().get(h); p && p->solidGroup != 0) {
+                if (p->material == Material::Gold) ++goldFused;
+                if (p->material == Material::Ice) ++iceFused;
+            }
+        }
+        CHECK(goldFused >= 20 && iceFused >= 15);
+    }
+
+    // 13. Underground circle erasure across 8x8 tile seams wakes and collapses overhanging powder cleanly.
+    {
+        Simulation s(256, 256);
+        s.clearSpace();
+        s.setRadiationEnabled(false);
+        s.setHeatConductivityScale(0);
+        // Build a solid sandstone planetoid of radius 36 at (128, 128)
+        for (int dy = -36; dy <= 36; ++dy)
+            for (int dx = -36; dx <= 36; ++dx)
+                if (dx * dx + dy * dy <= 36 * 36)
+                    s.spawn(Material::Sandstone, 128 + dx, 128 + dy);
+        // Settle completely so chunks sleep & settledPowder fast-path activates
+        for (int t = 0; t < 160; ++t) s.step();
+        // Erase a radius-10 underground circle at (128, 144) crossing 8x8 tile seams (y=136,144,152)
+        for (int dy = -10; dy <= 10; ++dy)
+            for (int dx = -10; dx <= 10; ++dx)
+                if (dx * dx + dy * dy <= 10 * 10)
+                    s.eraseAt(128 + dx, 144 + dy);
+        for (int t = 0; t < 140; ++t) s.step();
+        // Verify the overhanging roof collapsed into the cavity rather than hanging along 8x8 tile seams
+        int cavityCells = 0, filledCells = 0;
+        for (int dy = -7; dy <= 7; ++dy) {
+            for (int dx = -7; dx <= 7; ++dx) {
+                if (dx * dx + dy * dy <= 7 * 7) {
+                    ++cavityCells;
+                    if (s.planetoid().grid.at(128 + dx, 144 + dy)) ++filledCells;
+                }
+            }
+        }
+        CHECK(filledCells * 10 >= cavityCells * 6); // >= 60% of interior cavity collapsed & filled
+    }
+
+    // 14. Moving moon with fused boulders & crystals keeps fused chunks owned and traveling with the moon (no lag/elongation).
+    {
+        Simulation s(512, 512);
+        s.clearSpace();
+        s.setRadiationEnabled(false);
+        s.setHeatConductivityScale(0);
+        // Create a moving gravicenter (simulating a moon starting in motion at scenario startup)
+        const int cx = 140, cy = 256;
+        s.spawn(Material::Grail, cx, cy);
+        const auto railH = s.planetoid().grid.at(cx, cy);
+        CHECK(s.configureSource(railH, 3000.0f, {700, 0})); // 0.700 px/tick rightward
+        for (int dy = -22; dy <= 22; ++dy) {
+            for (int dx = -22; dx <= 22; ++dx) {
+                if ((dx != 0 || dy != 0) && dx * dx + dy * dy <= 22 * 22)
+                    s.spawn(Material::Sandstone, cx + dx, cy + dy);
+            }
+        }
+        // Place fused boulders & crystals on both trailing (left) and leading (right) sides BEFORE stepping
+        CHECK(s.spawnBoulder(cx - 18, cy, Material::Granite, 4));
+        CHECK(s.spawnBoulder(cx + 18, cy, Material::Basalt, 4));
+        CHECK(s.spawnCrystal(cx - 16, cy - 12, Material::Quartz, 10));
+        CHECK(s.spawnCrystal(cx + 16, cy + 12, Material::Quartz, 10));
+        for (int t = 0; t < 80; ++t) s.step();
+        // Moon should have moved ~50+ px rightward, and ALL fused chunks must have traveled with it (zero lag!)
+        const auto* railP = s.particles().get(railH);
+        CHECK(railP != nullptr);
+        const int newCx = railP->x();
+        const int newCy = railP->y();
+        CHECK(newCx >= cx + 40);
+        int fusedCount = 0;
+        float maxDistFromMoon = 0.0f;
+        for (auto h : s.particles().activeHandles()) {
+            if (const auto* p = s.particles().get(h); p && p->solidGroup != 0) {
+                ++fusedCount;
+                const float d = std::hypot(float(p->x() - newCx), float(p->y() - newCy));
+                maxDistFromMoon = std::max(maxDistFromMoon, d);
+                CHECK(p->owner >= 0); // Must be owned by the moving moon, not stuck in free layer (-1)
+            }
+        }
+        CHECK(fusedCount >= 50);
+        CHECK(maxDistFromMoon <= 38.0f); // No lagging/stretched fused tail left behind!
+    }
+
+    std::cout << "All 14 fused solid checks passed!\n";
     return 0;
 }

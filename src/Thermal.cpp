@@ -183,7 +183,7 @@ void Simulation::conductHeat() {
 
 void Simulation::conductHeatScheduled() {
     if(!settings_.heatConductivityScale) return;
-    const int interval=settings_.heatInterval;
+    const int interval = (particleCount() > 100000) ? std::max(settings_.heatInterval, 8) : settings_.heatInterval;
     const float deadband=settings_.heatDeadbandMilli*0.001f;
     prepareThermalCoefficients(interval);
     bool changed=false;
@@ -265,8 +265,11 @@ void Simulation::updatePhases() {
     const bool thermalDirty = (thermalRevision_ != lastPhaseRevision_);
     if (!thermalDirty && !hasLava_) return;
     const bool largeWorld = particleCount() > 25000;
-    const int coolStep = largeWorld ? ((!thermalDirty && hasLava_) ? 4 : 2) : 1;
+    const bool hugeWorld = particleCount() > 120000;
+    const int coolStep = hugeWorld ? ((!thermalDirty && hasLava_) ? 4 : 3)
+        : (largeWorld ? ((!thermalDirty && hasLava_) ? 4 : 2) : 1);
     if (coolStep == 4 && (tickCount_ & 3U) != 0) return;
+    if (coolStep == 3 && (tickCount_ % 3U) != 0) return;
     if (coolStep == 2 && (tickCount_ & 1U) != 0) return;
     static constexpr auto table = [] {
         std::array<ThermalProperties, ThermalTypes> t{};

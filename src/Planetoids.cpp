@@ -517,7 +517,7 @@ PlanetRecipe makePlanetRecipe(std::mt19937& rng, bool isMoon, float maxMass = 10
     rec.features.caloriteDeposits  = (rng() % 100U < 5U);
     rec.features.dramaticMountains = !isOcean && (rng() % 100U < 20U);
     rec.features.caves             = !isOcean && rec.tempRegime != TempRegime::Molten && (rng() % 100U < 30U);
-    rec.features.boulders          = !isOcean && rec.tempRegime != TempRegime::Molten && (rng() % 100U < 30U);
+    rec.features.boulders          = !isOcean && rec.tempRegime != TempRegime::Molten && (rng() % 100U < 50U);
     rec.features.quartzCrystals    = !isOcean && rec.tempRegime != TempRegime::Molten && (rng() % 100U < 13U);
     rec.features.dustRing          = allowRings && !isMoon && (rng() % 100U < 5U);
     if (rec.features.dustRing) {
@@ -945,33 +945,37 @@ void buildPlanetInto(Simulation& world, const PlanetRecipe& rec, Cell c, std::mt
         }
     }
 
-    // 2. Boulders (30% on non-ocean, non-molten worlds): compact rounded fused clumps
-    //    interspersed both on the surface (~55%) and embedded subsurface (~45%).
+    // 2. Boulders (50% on non-ocean, non-molten worlds): wider range of sizes
+    //    (tiny cobbles to hefty monoliths), 1x-3x frequency scale, heavily biased to surface (~78%).
     if (rec.features.boulders) {
-        const int boulderCount = std::clamp(radius / 5, 6, 18);
+        const int baseCount = std::clamp(radius / 5, 6, 18);
+        const float freqScale = randRange(rng, 1.0f, 3.0f);
+        const int boulderCount = std::clamp(int(std::lround(float(baseCount) * freqScale)), baseCount, 54);
         constexpr Material boulderMats[] = {
             Material::Basalt, Material::Granite, Material::Olivine,
             Material::Sandstone, Material::Iron, Material::Obsidian
         };
         std::vector<Cell> boulderCenters;
         for (int bi = 0; bi < boulderCount; ++bi) {
-            for (int trial = 0; trial < 12; ++trial) {
+            for (int trial = 0; trial < 14; ++trial) {
                 const float ang = randRange(rng, 0.f, 2.f * std::numbers::pi_v<float>);
                 const float landR = rockRadius * (1.0f + evalRelief(ang));
-                const bool onSurface = (rng() % 100U) < 55U;
+                const bool onSurface = (rng() % 100U) < 78U;
                 if (onSurface && rec.ocean.enabled && landR < sea + 1.5f) continue;
                 const float br = onSurface
-                    ? (landR + randRange(rng, 0.2f, 1.5f))
-                    : randRange(rng, std::max(coreOuter + 5.f, landR * 0.40f), std::max(coreOuter + 6.f, landR - 4.f));
+                    ? (landR + randRange(rng, 0.0f, 1.6f))
+                    : randRange(rng, std::max(coreOuter + 5.f, landR * 0.42f), std::max(coreOuter + 6.f, landR - 4.f));
                 const Cell bc{c.x + int(std::lround(std::cos(ang) * br)),
                               c.y + int(std::lround(std::sin(ang) * br))};
                 bool spaced = true;
                 for (Cell prev : boulderCenters) {
-                    if (std::hypot(float(bc.x - prev.x), float(bc.y - prev.y)) < 8.5f) { spaced = false; break; }
+                    if (std::hypot(float(bc.x - prev.x), float(bc.y - prev.y)) < 7.0f) { spaced = false; break; }
                 }
                 if (!spaced) continue;
                 const Material bMat = boulderMats[rng() % std::size(boulderMats)];
-                const float bRad = 2.0f + randRange(rng, 0.f, 1.8f);
+                const float u = randUnit(rng);
+                // Wider, 50% larger size range: radius 2.2 up to 6.2 (up to ~115 px, under 128 cap).
+                const float bRad = std::min(6.2f, 2.2f + 4.8f * u * u);
                 const float bPhase = randRange(rng, 0.f, 6.283f);
                 const int bLim = int(std::ceil(bRad)) + 1;
                 for (int dy = -bLim; dy <= bLim; ++dy) {
@@ -990,7 +994,7 @@ void buildPlanetInto(Simulation& world, const PlanetRecipe& rec, Cell c, std::mt
     }
 
     // 3. Quartz Crystals (~10% of all worlds): chunky, angled fused Quartz crystal
-    //    spires & clusters biased toward the surface (~75% surface, ~25% subsurface).
+    //    spires & clusters heavily biased toward the surface (~88% surface, ~12% subsurface).
     //    Uses 0.5-cell sub-stepping so angled shafts/tips are strictly 4-connected!
     if (rec.features.quartzCrystals) {
         const int crystalCount = std::clamp(radius / 5, 6, 18);
@@ -1000,8 +1004,9 @@ void buildPlanetInto(Simulation& world, const PlanetRecipe& rec, Cell c, std::mt
             for (int s2 = 0; s2 <= len * 2; ++s2) {
                 const float step = float(s2) * 0.5f;
                 const float frac = step / float(std::max(1, len));
-                const int halfThick = (baseHalfW >= 2 && frac < 0.48f) ? 2
-                                    : (frac < 0.82f ? 1 : 0);
+                const int halfThick = (baseHalfW >= 3 && frac < 0.36f) ? 3
+                                    : ((baseHalfW >= 2 && frac < 0.62f) ? 2
+                                    : (frac < 0.86f ? 1 : 0));
                 for (int w2 = -halfThick * 2; w2 <= halfThick * 2; ++w2) {
                     const float side = float(w2) * 0.5f;
                     const int wx = origin.x + int(std::lround(dxDir * step + txDir * side));
@@ -1014,26 +1019,26 @@ void buildPlanetInto(Simulation& world, const PlanetRecipe& rec, Cell c, std::mt
             for (int trial = 0; trial < 16; ++trial) {
                 const float ang = randRange(rng, 0.f, 2.f * std::numbers::pi_v<float>);
                 const float landR = rockRadius * (1.0f + evalRelief(ang));
-                const bool onSurface = (rng() % 100U) < 75U;
+                const bool onSurface = (rng() % 100U) < 88U;
                 if (onSurface && rec.ocean.enabled && landR < sea + 1.5f) continue;
                 const float baseR = onSurface
-                    ? (landR - 3.0f)
+                    ? (landR - 4.0f)
                     : randRange(rng, std::max(coreOuter + 5.f, landR * 0.45f), std::max(coreOuter + 6.f, landR - 6.f));
                 const float ux = std::cos(ang), uy = std::sin(ang);
                 const Cell base{c.x + int(std::lround(ux * baseR)), c.y + int(std::lround(uy * baseR))};
                 bool spaced = true;
                 for (Cell prev : crystalBases) {
-                    if (std::hypot(float(base.x - prev.x), float(base.y - prev.y)) < 9.5f) { spaced = false; break; }
+                    if (std::hypot(float(base.x - prev.x), float(base.y - prev.y)) < 12.5f) { spaced = false; break; }
                 }
                 if (!spaced) continue;
 
-                // Main chunky spire canted ±12° to ±28° off radial.
+                // Main chunky spire (~50% larger): 12-18 px tall, canted ±12° to ±28° off radial.
                 const float mainSign = (rng() & 1U) ? 1.0f : -1.0f;
                 const float mainTilt = mainSign * randRange(rng, 0.20f, 0.48f);
                 const float dxDir = ux * std::cos(mainTilt) - uy * std::sin(mainTilt);
                 const float dyDir = ux * std::sin(mainTilt) + uy * std::cos(mainTilt);
-                const int spireLen = 8 + int(rng() % 5U); // 8-12 px tall
-                drawCrystalShaft(base, dxDir, dyDir, spireLen, 2);
+                const int spireLen = 12 + int(rng() % 7U); // 12-18 px tall
+                drawCrystalShaft(base, dxDir, dyDir, spireLen, 3);
 
                 // 80% chance of 1-2 chunky angled counter-balancing side-prongs!
                 if (rng() % 100U < 80U) {
@@ -1043,8 +1048,8 @@ void buildPlanetInto(Simulation& world, const PlanetRecipe& rec, Cell c, std::mt
                         const float tilt = sideSign * randRange(rng, 0.46f, 0.85f);
                         const float pxDir = ux * std::cos(tilt) - uy * std::sin(tilt);
                         const float pyDir = ux * std::sin(tilt) + uy * std::cos(tilt);
-                        const int prongLen = 5 + int(rng() % 4U); // 5-8 px
-                        drawCrystalShaft(base, pxDir, pyDir, prongLen, 1);
+                        const int prongLen = 7 + int(rng() % 6U); // 7-12 px
+                        drawCrystalShaft(base, pxDir, pyDir, prongLen, 2);
                     }
                 }
                 crystalBases.push_back(base);
@@ -1254,6 +1259,90 @@ bool Simulation::placePlanetoid(int x, int y) {
         }
     }
     return true;
+}
+
+bool Simulation::spawnBoulder(int x, int y, Material material, int size) {
+    if (!planetoid_.grid.inBounds(x, y)) return false;
+    constexpr Material defaultMats[] = {
+        Material::Basalt, Material::Granite, Material::Olivine,
+        Material::Sandstone, Material::Iron, Material::Obsidian, Material::Pumice
+    };
+    const Material mat = isFuseable(material) ? material : defaultMats[rng_() % std::size(defaultMats)];
+    const float baseRad = float(std::clamp(size, 2, 8));
+    const float noise = randRange(rng_, 0.80f, 1.22f);
+    const float bRad = std::clamp(baseRad * noise, 1.6f, 7.2f);
+    const float phase = randRange(rng_, 0.f, 6.283185f);
+    const int lim = int(std::ceil(bRad)) + 1;
+    int placed = 0;
+    for (int dy = -lim; dy <= lim; ++dy) {
+        for (int dx = -lim; dx <= lim; ++dx) {
+            const float a = std::atan2(float(dy), float(dx));
+            const float rLim = bRad * (1.0f + 0.18f * std::cos(2.f * a + phase) + 0.10f * std::sin(3.f * a - phase));
+            if (std::hypot(float(dx), float(dy)) <= rLim) {
+                if (spawnFused(mat, x + dx, y + dy)) ++placed;
+            }
+        }
+    }
+    return placed > 0;
+}
+
+bool Simulation::spawnCrystal(int x, int y, Material material, int size) {
+    if (!planetoid_.grid.inBounds(x, y)) return false;
+    constexpr Material defaultMats[] = {
+        Material::Quartz, Material::Ice, Material::Glass,
+        Material::Obsidian, Material::Sulfur, Material::Gold, Material::Gallium
+    };
+    const Material mat = isFuseable(material) ? material : defaultMats[rng_() % std::size(defaultMats)];
+
+    // Orient crystal spire radially outward against local gravity (default upward in zero-G).
+    float ux = 0.0f, uy = -1.0f;
+    const FieldSample g = gravityAt(float(x) + 0.5f, float(y) + 0.5f);
+    const float gmag = std::hypot(g.x, g.y);
+    if (g.strength > 0.0f && gmag > 1e-4f) {
+        ux = -g.x / gmag;
+        uy = -g.y / gmag;
+    }
+
+    const int baseLen = std::clamp(size, 6, 22);
+    const int spireLen = std::clamp(int(std::lround(float(baseLen) * randRange(rng_, 0.80f, 1.22f))), 5, 24);
+    const int baseHalfW = (spireLen >= 13) ? 3 : ((spireLen >= 8) ? 2 : 1);
+
+    int placed = 0;
+    auto drawShaft = [&](float dxDir, float dyDir, int len, int halfW) {
+        const float txDir = -dyDir, tyDir = dxDir;
+        for (int s2 = 0; s2 <= len * 2; ++s2) {
+            const float step = float(s2) * 0.5f;
+            const float frac = step / float(std::max(1, len));
+            const int halfThick = (halfW >= 3 && frac < 0.36f) ? 3
+                                : ((halfW >= 2 && frac < 0.62f) ? 2
+                                : (frac < 0.86f ? 1 : 0));
+            for (int w2 = -halfThick * 2; w2 <= halfThick * 2; ++w2) {
+                const float side = float(w2) * 0.5f;
+                const int wx = x + int(std::lround(dxDir * step + txDir * side));
+                const int wy = y + int(std::lround(dyDir * step + tyDir * side));
+                if (spawnFused(mat, wx, wy)) ++placed;
+            }
+        }
+    };
+
+    const float mainSign = (rng_() & 1U) ? 1.0f : -1.0f;
+    const float mainTilt = mainSign * randRange(rng_, 0.16f, 0.44f);
+    drawShaft(ux * std::cos(mainTilt) - uy * std::sin(mainTilt),
+              ux * std::sin(mainTilt) + uy * std::cos(mainTilt),
+              spireLen, baseHalfW);
+
+    if (rng_() % 100U < 80U) {
+        const int prongCount = (rng_() % 100U < 45U) ? 2 : 1;
+        for (int pr = 0; pr < prongCount; ++pr) {
+            const float sideSign = (pr == 0) ? -mainSign : mainSign;
+            const float tilt = sideSign * randRange(rng_, 0.45f, 0.84f);
+            const int prongLen = std::max(4, int(std::lround(float(spireLen) * randRange(rng_, 0.55f, 0.72f))));
+            drawShaft(ux * std::cos(tilt) - uy * std::sin(tilt),
+                      ux * std::sin(tilt) + uy * std::cos(tilt),
+                      prongLen, 1);
+        }
+    }
+    return placed > 0;
 }
 
 void Simulation::seedPlanetoids(std::uint32_t seed) {

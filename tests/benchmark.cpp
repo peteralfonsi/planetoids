@@ -504,6 +504,166 @@ int main(int argc,char** argv) {
         std::cout << liquids.field().grids.size() << " remaining centers\n";
         return 0;
     }
+    if (argc>1 && std::string_view(argv[1])=="--fuzz-10") {
+        // 10-seed Planetoids fuzz-chaos suite (seeds 201..210):
+        // bombs, boiling, planet crashes, Nova+Frost, Thermite+meteors, fused debris,
+        // quiet steady-state, comet swarm, multi-crash, and total chaos.
+        const int measureTicks = (argc > 2) ? std::max(20, std::atoi(argv[2])) : 60;
+        const char* names[10] = {
+            "201 Bombardment", "202 Boil+Steam", "203 PlanetCrash", "204 Nova+Frost",
+            "205 Therm+Meteor", "206 FusedDebris", "207 QuietSteady", "208 CometSwarm",
+            "209 MultiCrash", "210 TotalChaos"
+        };
+        double grandMean = 0.0, grandMax = 0.0;
+        std::array<double, static_cast<std::size_t>(sim::TimingCategory::Count)> grandCat{};
+
+        auto spawnBlob = [&](Material m, int cx, int cy, int r, bool fused = false) {
+            for (int y = -r; y <= r; ++y)
+                for (int x = -r; x <= r; ++x)
+                    if (x * x + y * y <= r * r) {
+                        if (fused) liquids.spawnFused(m, cx + x, cy + y);
+                        else liquids.spawn(m, cx + x, cy + y);
+                    }
+        };
+
+        for (int s = 0; s < 10; ++s) {
+            const std::uint32_t seed = 201U + static_cast<std::uint32_t>(s);
+            liquids.seedPlanetoids(seed);
+            liquids.setProfiling(true);
+            for (int t = 0; t < 15; ++t) liquids.step();
+
+            // Gather current natural planetoids (non-comet) sorted by mass descending.
+            struct BodyInfo { int idx; sim::Cell c; float mass; float r; };
+            std::vector<BodyInfo> bodies;
+            for (int i = 0; i < int(liquids.field().grids.size()); ++i) {
+                const auto& g = liquids.field().grids[i];
+                if (g.natural() && !g.isComet)
+                    bodies.push_back({i, g.center, g.mass(), std::sqrt(g.mass() / 6.f)});
+            }
+            std::sort(bodies.begin(), bodies.end(), [](const auto& a, const auto& b){ return a.mass > b.mass; });
+
+            int warmup = 120;
+            if (s == 0) { // Bombardment: Bomb + Quake on 3 planets
+                for (int i = 0; i < std::min<int>(3, int(bodies.size())); ++i) {
+                    const int oy = int(bodies[i].r) + 4;
+                    spawnBlob(Material::Bomb, bodies[i].c.x, bodies[i].c.y - oy, 3);
+                    spawnBlob(Material::Quake, bodies[i].c.x + 8, bodies[i].c.y - oy, 3);
+                }
+            } else if (s == 1) { // Boil & Steam: heat half of largest planet to 2200C
+                if (!bodies.empty()) {
+                    const auto b = bodies[0];
+                    for (auto h : liquids.particles().activeHandles()) {
+                        const auto* p = liquids.particles().get(h);
+                        if (p && std::hypot(float(p->x() - b.c.x), float(p->y() - b.c.y)) < b.r * 1.4f && p->x() < b.c.x)
+                            liquids.setTemperature(p->x(), p->y(), 2200.f);
+                    }
+                    liquids.updatePhases();
+                }
+            } else if (s == 2) { // Planet Crash: crash 2 closest bodies together
+                if (bodies.size() >= 2) {
+                    auto& grids = liquids.planetoid().field.grids;
+                    auto& a = grids[bodies[0].idx];
+                    auto& b = grids[bodies[1].idx];
+                    const float dx = float(a.center.x - b.center.x), dy = float(a.center.y - b.center.y);
+                    const float d = std::max(1.f, std::hypot(dx, dy));
+                    b.customVelocity = true; b.speedLimit = 2.5f;
+                    b.impulse = {(dx / d) * 1.8f, (dy / d) * 1.8f};
+                    b.velocity = {int(b.impulse.x * 1000), int(b.impulse.y * 1000)};
+                }
+                warmup = 160;
+            } else if (s == 3) { // Nova + Frost on 2 planets
+                if (bodies.size() >= 1) spawnBlob(Material::Nova, bodies[0].c.x, bodies[0].c.y - int(bodies[0].r) - 4, 3);
+                if (bodies.size() >= 2) spawnBlob(Material::Frost, bodies[1].c.x, bodies[1].c.y - int(bodies[1].r) - 4, 3);
+                warmup = 100;
+            } else if (s == 4) { // Thermite + 4-meteor shower
+                if (!bodies.empty()) {
+                    spawnBlob(Material::Thermite, bodies[0].c.x, bodies[0].c.y - int(bodies[0].r) - 3, 4);
+                    liquids.spawnMeteorShower({float(bodies[0].c.x - 320), float(bodies[0].c.y - 180)}, {1.f, 0.55f}, 4);
+                }
+            } else if (s == 5) { // Fused debris + Quake underneath
+                for (int i = 0; i < std::min<int>(3, int(bodies.size())); ++i) {
+                    const int oy = int(bodies[i].r) + 6;
+                    for (int k = -2; k <= 2; ++k)
+                        spawnBlob(Material::Basalt, bodies[i].c.x + k * 9, bodies[i].c.y - oy - 4, 3, true);
+                    spawnBlob(Material::Quake, bodies[i].c.x, bodies[i].c.y - oy + 2, 2);
+                }
+            } else if (s == 6) { // Quiet steady-state (pure keep-awake detector!)
+                warmup = 240;
+            } else if (s == 7) { // Comet Swarm + Frost
+                for (int k = 0; k < 5; ++k)
+                    liquids.spawnComet({3800.f + k * 550.f, 3800.f + (k % 2) * 1200.f}, {1.f, 0.4f - k * 0.2f});
+                if (!bodies.empty()) spawnBlob(Material::Frost, bodies[0].c.x, bodies[0].c.y - int(bodies[0].r) - 3, 3);
+            } else if (s == 8) { // Multi-crash: 4 planets pushed toward center
+                auto& grids = liquids.planetoid().field.grids;
+                for (int i = 0; i < std::min<int>(4, int(bodies.size())); ++i) {
+                    auto& g = grids[bodies[i].idx];
+                    const float dx = 5120.f - float(g.center.x), dy = 5120.f - float(g.center.y);
+                    const float d = std::max(1.f, std::hypot(dx, dy));
+                    g.customVelocity = true; g.speedLimit = 2.0f;
+                    g.impulse = {(dx / d) * 1.4f, (dy / d) * 1.4f};
+                    g.velocity = {int(g.impulse.x * 1000), int(g.impulse.y * 1000)};
+                }
+                warmup = 160;
+            } else { // Total Chaos
+                if (!bodies.empty()) {
+                    const auto b = bodies[0];
+                    spawnBlob(Material::Nova, b.c.x - 10, b.c.y - int(b.r) - 4, 3);
+                    spawnBlob(Material::Thermite, b.c.x + 10, b.c.y - int(b.r) - 3, 3);
+                    spawnBlob(Material::Bomb, b.c.x, b.c.y + int(b.r) + 4, 3);
+                    liquids.spawnMeteorShower({float(b.c.x - 280), float(b.c.y)}, {1.f, 0.1f}, 3);
+                    liquids.spawnComet({float(b.c.x + 260), float(b.c.y - 200)}, {-1.f, 0.6f});
+                }
+            }
+
+            for (int t = 0; t < warmup; ++t) liquids.step();
+
+            double sumMs = 0.0, maxMs = 0.0;
+            std::array<double, static_cast<std::size_t>(sim::TimingCategory::Count)> cat{};
+            for (int t = 0; t < measureTicks; ++t) {
+                const auto t0 = std::chrono::steady_clock::now();
+                liquids.step();
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                sumMs += ms;
+                maxMs = std::max(maxMs, ms);
+                for (std::size_t ci = 0; ci < cat.size(); ++ci) cat[ci] += liquids.timings().ms[ci];
+            }
+            const double meanMs = sumMs / measureTicks;
+            grandMean += meanMs;
+            grandMax = std::max(grandMax, maxMs);
+            for (std::size_t ci = 0; ci < cat.size(); ++ci) grandCat[ci] += cat[ci] / measureTicks;
+            std::cout << std::fixed << std::setprecision(2)
+                      << "  " << std::left << std::setw(18) << names[s]
+                      << " p=" << std::right << std::setw(6) << liquids.particleCount()
+                      << " slp=" << std::setw(3) << liquids.planetoid().grid.sleepingCount()
+                      << "/" << std::setw(3) << liquids.allocatedChunkCount()
+                      << " mean=" << std::setw(6) << meanMs << "ms"
+                      << " (" << std::setw(5) << (1000.0 / std::max(0.01, meanMs)) << "fps)"
+                      << " max=" << std::setw(5) << maxMs
+                      << " | pow=" << cat[int(sim::TimingCategory::Powder)] / measureTicks
+                      << " liq=" << cat[int(sim::TimingCategory::Liquid)] / measureTicks
+                      << " gas=" << cat[int(sim::TimingCategory::Gas)] / measureTicks
+                      << " sol=" << cat[int(sim::TimingCategory::Solids)] / measureTicks
+                      << " rad=" << cat[int(sim::TimingCategory::Radiation)] / measureTicks
+                      << " cnd=" << cat[int(sim::TimingCategory::Conduction)] / measureTicks
+                      << " src=" << cat[int(sim::TimingCategory::Sources)] / measureTicks
+                      << " sch=" << cat[int(sim::TimingCategory::Scheduling)] / measureTicks << '\n';
+        }
+        grandMean /= 10.0;
+        std::cout << std::fixed << std::setprecision(3)
+                  << "FUZZ-10 COMPOSITE MEAN: " << grandMean << " ms (" << (1000.0 / grandMean) << " fps) max=" << grandMax << " ms\n"
+                  << "  pow=" << grandCat[int(sim::TimingCategory::Powder)] / 10.0
+                  << " liq=" << grandCat[int(sim::TimingCategory::Liquid)] / 10.0
+                  << " gas=" << grandCat[int(sim::TimingCategory::Gas)] / 10.0
+                  << " sol=" << grandCat[int(sim::TimingCategory::Solids)] / 10.0
+                  << " prs=" << grandCat[int(sim::TimingCategory::Pressure)] / 10.0
+                  << " rad=" << grandCat[int(sim::TimingCategory::Radiation)] / 10.0
+                  << " cnd=" << grandCat[int(sim::TimingCategory::Conduction)] / 10.0
+                  << " phs=" << grandCat[int(sim::TimingCategory::PhaseChanges)] / 10.0
+                  << " src=" << grandCat[int(sim::TimingCategory::Sources)] / 10.0
+                  << " own=" << grandCat[int(sim::TimingCategory::Ownership)] / 10.0
+                  << " sch=" << grandCat[int(sim::TimingCategory::Scheduling)] / 10.0 << '\n';
+        return 0;
+    }
     if (argc>1 && std::string_view(argv[1])=="--compare") {
         // Independent of liquid density, prescribe the same field in both runs.
         for (bool layered : {false,true}) {

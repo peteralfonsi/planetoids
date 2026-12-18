@@ -149,6 +149,8 @@ public:
     bool placePlanetoid(int x, int y);
     int spawnMeteorShower(Vec2 start, Vec2 direction, int count);
     bool spawnComet(Vec2 start, Vec2 direction);
+    bool spawnBoulder(int x, int y, Material material = {}, int size = 3);
+    bool spawnCrystal(int x, int y, Material material = {}, int size = 9);
     void seedPlanetoids(std::uint32_t seed=0);
     void seedGasGiant(std::uint32_t seed=0);
 
@@ -213,6 +215,8 @@ private:
         float vx = 0.0f, vy = 0.0f;
         int quietTicks = 0;
         int toppleCooldown = 0;
+        int lastShiftX = 0, lastShiftY = 0;
+        int oscCount = 0;
         std::uint64_t sleepRevision = 0;
         bool asleep = false;
         bool needsSplit = false;
@@ -256,6 +260,7 @@ private:
     SimulationSettings previousSettings_{};
     std::uint64_t tickCount_ = 0;
     std::uint64_t clearTick_ = 0;
+    std::uint64_t lastSleepRebuild_ = 0;
 
     bool tryMove(ParticleHandle handle, Particle& particle, int dx, int dy);
     bool swapParticles(ParticleHandle first, ParticleHandle second);

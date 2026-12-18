@@ -323,7 +323,7 @@ std::size_t ChunkGrid::sleepingCount() const {
 
 // Read all change flags before clearing any. A move on either side of a
 // boundary can open a passage for a search starting in the other chunk.
-bool ChunkGrid::updateSleep(int reach, bool wakeAll) {
+bool ChunkGrid::updateSleep(int reach, bool wakeAll, bool* wokeAny) {
     wakeReach_=std::clamp(reach,0,ChunkSize);
     const int halo = (reach + ChunkSize - 1) / ChunkSize;
     bool rebuild = false;
@@ -346,6 +346,8 @@ bool ChunkGrid::updateSleep(int reach, bool wakeAll) {
         c->quiet = wake ? 0 : std::min(c->quiet + 1, SleepTicks);
         const bool nowAsleep = c->quiet >= SleepTicks;
         const bool hasGas = c->gasCount > 0;
+        const bool wokeChunk = (asleep && !nowAsleep) || (nowAsleep && !c->hadGas && hasGas);
+        if (wokeChunk && wokeAny) *wokeAny = true;
         rebuild |= (asleep != nowAsleep) || (nowAsleep && !c->hadGas && hasGas);
         c->hadGas = hasGas;
     }

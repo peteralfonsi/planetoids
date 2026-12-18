@@ -7,7 +7,7 @@ using namespace sim;
 int main() {
     Simulation s(10240,10240);
     std::uint64_t moon=0;
-    for (std::uint32_t seed = 1; seed <= 30 && !moon; ++seed) {
+    for (std::uint32_t seed = 1; seed <= 80 && !moon; ++seed) {
         s.setSeed(456); s.seedPlanetoids(seed);
         for(const auto& g:s.planetoid().field.grids) {
             int count=0,rock=0;

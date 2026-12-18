@@ -2,6 +2,38 @@
 
 ## 0.20 Fused solids
 
+### 0.20.5
+
+- **Fixed 8×8 tile-seam overhangs after underground erasure** (`src/Simulation.cpp`, `tests/solids.cpp`):
+  - Restricted the single-tile `tileUnchanged()` early-out in `Simulation::updateMaterial()` to strictly interior tile cells (`1..6`), using full 1-cell neighborhood `unchanged(px, py, 1, ...)` on tile-boundary cells and during `settledPowder` classification, and marked `scheduleDirty_ = true` in `Simulation::eraseAt()` so settled roofs collapse smoothly into carved underground cavities without stair-stepped 8×8 ledges.
+- **Fixed fused chunks lagging behind moving moons at startup** (`src/Solids.cpp`, `tests/solids.cpp`):
+  - `updateSolids()` now actively syncs each solid cluster's `owner` with `field().owner(comX, comY)` via `planetoid_.grid.transfer()`, and `tryShiftSolidCluster()` preserves each member's real `oldOwner` during interlocked multi-cluster shifts so fused boulders/crystals on orbiting moons never get stranded in the free layer (`owner = -1`) or stretch trailing moon rock into elongated tails.
+- **50% larger boulders & crystals** (`src/Planetoids.cpp`, `src/Palette.hpp`, `src/ToolEditor.hpp`):
+  - Scaled worldgen boulders (`2.2–6.2 px` radius), worldgen quartz crystals (`12–18 px` spires, `7 px` wide rooted base tapering to tip, `7–12 px` side-prongs), and manual `BOULDER` (default `5`, slider `2–8`) / `CRYSTAL` (default `14`, slider `6–22`) tools up by ~50%.
+
+### 0.20.4
+
+- **Boulder & Crystal worldgen tuning** (`src/Planetoids.cpp`):
+  - Raised boulder chance on non-ocean, non-molten worlds from `30% → 50%`, broadened boulder size range (`1.5–5.2 px` radius, from cobbles to monoliths), and scaled boulder frequency on selected worlds randomly from `1×` to `3×` the previous count (`6–54` boulders).
+  - Skewed both boulders (`55% → 78%`) and quartz crystals (`75% → 88%`) more strongly toward the surface.
+- **Manual `BOULDER` & `CRYSTAL` tools with Shift-click editor** (`src/Simulation.hpp`, `src/Planetoids.cpp`, `src/Palette.hpp`, `src/ToolEditor.hpp`, `src/main.cpp`, `tests/solids.cpp`):
+  - Added **BOULDER** and **CRYSTAL** to **Tools** (`Simulation::spawnBoulder()` and `Simulation::spawnCrystal()`), orienting crystals radially outward against local gravity and applying natural size/shape noise.
+  - Shift-clicking **BOULDER** or **CRYSTAL** opens a configuration modal with a text input to type any fuseable element name (or leave blank for random selection from a sensible list) plus a draggable **Size** slider (`2–6` radius for boulders, `5–16` height for crystals).
+
+### 0.20.3
+
+- **Fused-solid polish & bugfixes** (`src/Solids.cpp`, `src/Simulation.hpp`, `src/Types.hpp`, `tests/solids.cpp`):
+  - Fixed 1-pixel rapid oscillation between mutually touching self-gravitating fused chunks by tracking consecutive reversal shifts (`oscCount`) and damping reversals so coalesced chunks settle cleanly and sleep.
+  - Fixed large multi-cluster fused blobs (`>128 px`) deadlocking each other in mid-air by group-shifting mutually-interlocked clusters together (up to 16 clusters atomically).
+  - Excluded current explosives (`Bomb`, `Nova`, `Quake`, `Thermite`, `Frost`) from fusing via `isFuseable()`, and made `spawnFused()` automatically displace (or erase) free gas when painting fused solids inside an atmosphere.
+  - Fixed missing `below->solidGroup != 0` support propagation in `Simulation::updateMaterial()` (which had caused radial cones of `blockedTicks = 0` powders above cave roofs, boulders, and crystals).
+- **10-seed Fuzz-Chaos benchmaxxing & keep-awake bugfixes (`--fuzz-10`: `16.26 ms → 11.20 ms`, −31.1%, `61.5 → 89.3 FPS`; max tick `92.0 → 51.7 ms`, −43.8%; `--planetoids 1` settled: `5.97 ms / 167 FPS`)** (`src/WorldGrid.*`, `src/ChunkGrid.*`, `src/SelfGravity.cpp`, `src/Meteor.cpp`, `src/Simulation.cpp`, `src/Gas.cpp`, `src/Flow.cpp`, `src/Thermal.cpp`, `src/Radiation.cpp`, `tests/benchmark.cpp`):
+  - **Killed global keep-awake bugs:**
+    - `SelfGravity.cpp` & `Meteor.cpp`: Replaced global `fieldChanged_ = true` wakes on source creation/merge/meteor/comet spawn with local `world.wakeField(g.center, g.outer())`, stopped `advanceSources()` from running full-world `refreshOwners(false)` + `scheduleDirty_ = true` on every 1-px center correction (now uses `refreshOwners(true)`), and ignored `<4 px` `rail.range` jitter.
+    - `WorldGrid.cpp`: Switched `translated()` and `wakeInteractions()` between planetoid grids from `rail.range` to `inner()` so safely orbiting moons no longer keep themselves and their hosts permanently awake or wipe `fieldRevision_` search caches across all 15 planets every tick.
+  - **Unified gas-slice & sleep scheduling:** Separated free gas from mixed surface chunks directly into O(1)-skippable per-particle parity slices (2/3/4-way above 12k/20k/28k gas), lowered `SleepTicks` from `90` → `60`, coalesced sleep-only `buildSchedule()` rebuilds (every 24 ticks above 40k particles), and skipped particle shuffling on `settledPowder` and large `pureGas` slices.
+  - **Powder, liquid, thermal, radiation & ownership scaling:** Moved heavy-load supported-powder throttling ahead of `ownLayer.surrounded()` (1-in-8 above 60k scheduled), tightened `Flow.cpp` `maxDistance` under heavy load (`8–10`), scaled `conductHeatScheduled()` (`interval >= 8` above 100k, energy-conserving), `updatePhases()` (`3`-tick cadence above 120k), `emitRadiation()` (`32`-tick cold stride above 120k), and `refreshOwners(true)` (`2`/`3`-tick cadence above 60k/120k).
+
 ### 0.20.2
 
 - **Solid-based planetary generation features** (`src/Planetoids.cpp`, `tests/planetoids_scenario.cpp`):

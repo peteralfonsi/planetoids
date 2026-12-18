@@ -53,8 +53,9 @@ void WorldGrid::translated(int id) {
     for (int j = 0; j < int(field_.grids.size()); ++j) {
         if (j == id) continue;
         const auto& other = field_.grids[j];
-        const int reach = g.rail.range + other.rail.range + liquidWakeReach_ + 8;
-        if (std::abs(pos.x - other.center.x) <= reach && std::abs(pos.y - other.center.y) <= reach) {
+        const float reach = g.inner() + other.inner() + float(liquidWakeReach_ + 8);
+        const float dx = float(pos.x - other.center.x), dy = float(pos.y - other.center.y);
+        if (dx * dx + dy * dy <= reach * reach) {
             overlaps = true;
             break;
         }
@@ -336,8 +337,10 @@ void WorldGrid::wakeInteractions(int reach) {
         for (int other = 0; other < n; ++other) {
             if (motion == delta(other)) continue;
             const auto& g = field_.grids[other];
-            // Relative movement is at most two cells on each axis.
-            wakeDisk(g.center, (id<0 ? g.outer() : g.rail.range) + reach + 4, g.local.get());
+            // Relative movement is at most two cells on each axis. Use inner()
+            // between two planetoid grids so safely orbiting moons don't keep
+            // themselves and their host permanently awake every tick!
+            wakeDisk(g.center, (id<0 ? g.outer() : g.inner()) + reach + 4, g.local.get());
         }
         if (tool != previousTool_ || motion != Cell{}) {
             for (auto t : {previousTool_,tool})
@@ -348,12 +351,12 @@ void WorldGrid::wakeInteractions(int reach) {
     previousTool_ = tool;
 }
 
-bool WorldGrid::updateSleep(int reach, bool all) {
+bool WorldGrid::updateSleep(int reach, bool all, bool* wokeAny) {
     liquidWakeReach_=reach;
     if (all || field_.tool!=previousTool_) invalidateSearches();
     wakeInteractions(reach);
-    bool rebuild = free.updateSleep(reach,all);
-    for (auto& g : field_.grids) rebuild |= g.local->updateSleep(reach,all);
+    bool rebuild = free.updateSleep(reach,all,wokeAny);
+    for (auto& g : field_.grids) rebuild |= g.local->updateSleep(reach,all,wokeAny);
     return rebuild;
 }
 }

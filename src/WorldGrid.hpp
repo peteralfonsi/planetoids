@@ -99,7 +99,7 @@ public:
     int gasCount() const;
     void markThermalDirty(int wx, int wy, int owner);
     bool sleeping(int x, int y) const;
-    bool updateSleep(int reach, bool all);
+    bool updateSleep(int reach, bool all, bool* wokeAny = nullptr);
     void disturb(int x, int y, int except,bool vacancy=true,bool material=true);
     void noteActivity(int x, int y, int owner, ParticleHandle handle, Material material);
 };

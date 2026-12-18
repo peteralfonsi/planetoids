@@ -129,9 +129,10 @@ int Simulation::spawnMeteorShower(Vec2 start,Vec2 direction,int count) {
             p->body=g.body;
             world.transfer(*p,handle,owner);
         }
+        world.wakeField(g.center, g.outer());
         ++created;
     }
-    if(created) { natural_=true; discoveryPending_=true; fieldChanged_=true; }
+    if(created) { natural_=true; discoveryPending_=true; scheduleDirty_=true; }
     return created;
 }
 
@@ -261,9 +262,10 @@ bool Simulation::spawnComet(Vec2 start, Vec2 direction) {
         p->body = g.body;
         world.transfer(*p, handle, owner);
     }
+    world.wakeField(g.center, g.outer());
     natural_ = true;
     discoveryPending_ = true;
-    fieldChanged_ = true;
+    scheduleDirty_ = true;
     thermalActive_ = true;
     ++thermalRevision_;
     ++visualRevision_;
