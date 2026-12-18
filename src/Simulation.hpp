@@ -3,6 +3,7 @@
 #include "ParticlePool.hpp"
 #include "Planetoid.hpp"
 #include "PressureGrid.hpp"
+#include "Reactions.hpp"
 #include "Types.hpp"
 
 #include <cstdint>
@@ -111,8 +112,11 @@ public:
 
     bool spawn(Material material, int x, int y, std::uint32_t seed = 0, Material origin = {});
     bool spawnFused(Material material, int x, int y, std::uint32_t seed = 0, Material origin = {});
+    void displaceFreeGasAt(int x, int y, Material incoming = {});
     bool fuseExisting(int x, int y);
     void detachFromSolidGroup(ParticleHandle handle, Particle& particle);
+    void setSolidClusterVelocity(std::uint32_t groupId, float vx, float vy);
+    void triggerReaction(ParticleHandle handle, int reactionId, int delayTicks = 0);
     std::size_t solidClusterCount() const { return solidClusters_.size(); }
     static constexpr int MaxSolidClusterSize = 128;
     bool mixPair(int x, int y, int nx, int ny);
@@ -204,8 +208,12 @@ private:
     void detonateBomb(ParticleHandle handle, Particle& particle);
     bool updateNova(ParticleHandle handle, Particle& particle);
     bool updateQuake(ParticleHandle handle, Particle& particle);
-    bool updateThermite(ParticleHandle handle, Particle& particle);
     bool updateFrost(ParticleHandle handle, Particle& particle);
+    bool stepParticleReactions(ParticleHandle handle, Particle& particle);
+    bool applyReactionOutcome(ParticleHandle handle, Particle& particle,
+                              const ReactionOutcome& out, const ReactionRule* sourceRule);
+    void spreadReactionChain(ParticleHandle seedHandle, Material mat,
+                             std::int16_t pendingRuleId, int delayMin, int delayMax, int maxDepth);
     void updateComets();
     struct SolidCluster {
         std::uint32_t id = 0;

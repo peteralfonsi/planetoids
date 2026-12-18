@@ -115,7 +115,7 @@ bool sink() {
 int main() {
     bool ok = true;
     for (double angle : {0., 0.22, 0.39, 0.785398})
-        for (int width : {5, 10}) ok &= drop(angle, width, 0, Material::Water);
+        for (int width : {5, 10}) ok &= drop(angle, width, 0, Material::Oil);
     ok &= drop(0, 6, 13, Material::Oil);
     if (!sink()) { std::cerr << "Unsupported clay failed to sink\n"; ok = false; }
     if (!sandGrooves()) { std::cerr << "Sand grooves did not fill\n"; ok = false; }

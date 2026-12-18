@@ -56,6 +56,8 @@ struct Particle {
     std::uint32_t coolingTicks=0;
     // Generic remaining uses; -1 means this material does not use a countdown.
     std::int32_t countdown = -1;
+    // Pending delayed/countdown reaction rule ID (-1 = none).
+    std::int16_t pendingReaction = -1;
     float temperature = AmbientTemperature;
     std::uint32_t lifetime = 0;
     std::uint32_t visualSeed = 0;

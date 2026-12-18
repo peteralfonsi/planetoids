@@ -58,7 +58,9 @@ struct ChunkImage {
                 : (p->material == sim::Material::Nova && p->aux0 == 1)
                 ? std::clamp(float(p->countdown) / 54.f, 0.f, 0.98f)
                 : (p->material == sim::Material::Frost && p->aux0 == 1)
-                ? std::clamp(float(p->countdown) / 38.f, 0.f, 0.98f) : 1.f;
+                ? std::clamp(float(p->countdown) / 38.f, 0.f, 0.98f)
+                : (p->material == sim::Material::Thermite && p->pendingReaction >= 0)
+                ? std::clamp(float(p->countdown) / 70.f, 0.f, 0.98f) : 1.f;
             auto color = temperature ? scale.color(p->temperature) : grain(p->material,p->visualSeed,frame,liquidFrame,p->material==sim::Material::Bremsstrahlite && p->countdown==0,fireLife);
             if (!temperature && p->compressed) {
                 color.r = static_cast<unsigned char>(color.r * 0.85f);

@@ -509,78 +509,6 @@ bool Simulation::updateQuake(ParticleHandle handle, Particle& particle) {
     return true;
 }
 
-bool Simulation::updateThermite(ParticleHandle handle, Particle& particle) {
-    const int px = particle.x(), py = particle.y();
-    if (particle.aux0 == 0) {
-        bool ignite = particle.temperature >= 250.0f;
-        if (!ignite) {
-            for (Cell d : {Cell{1,0}, Cell{-1,0}, Cell{0,1}, Cell{0,-1}}) {
-                const int nx = px + d.x, ny = py + d.y;
-                if (!planetoid_.grid.inBounds(nx, ny)) continue;
-                const auto* q = particles_.get(planetoid_.grid.at(nx, ny));
-                if (q && !isFreeGas(*q) && q->material != Material::Thermite) {
-                    ignite = true;
-                    break;
-                }
-            }
-        }
-        if (!ignite) return false;
-        particle.aux0 = 1;
-        particle.countdown = 75 + static_cast<int>(rng_() % 30U);
-    }
-
-    if (particle.countdown > 0) {
-        --particle.countdown;
-        planetoid_.grid.layer(particle.owner).disturb(particle.local.x, particle.local.y);
-        particle.temperature = std::min(MaxTemperature, std::max(particle.temperature, 2650.0f));
-        planetoid_.grid.markThermalDirty(px, py, particle.owner);
-        planetoid_.grid.layer(particle.owner).setHotThermal(particle.local.x, particle.local.y, true);
-        thermalActive_ = true;
-        ++thermalRevision_;
-        if ((particle.countdown & 7) == 0) pressure_.addPressure(px, py, 3.5f);
-
-        for (int dy = -2; dy <= 2; ++dy) {
-            for (int dx = -2; dx <= 2; ++dx) {
-                const int d2 = dx * dx + dy * dy;
-                if (d2 == 0 || d2 > 5) continue;
-                const int nx = px + dx, ny = py + dy;
-                if (!planetoid_.grid.inBounds(nx, ny)) continue;
-                auto* q = particles_.get(planetoid_.grid.at(nx, ny));
-                if (!q || q->material == Material::Cryolite) continue;
-                if (q->material == Material::Thermite && q->aux0 == 0) {
-                    q->aux0 = 1;
-                    q->countdown = 70 + static_cast<int>(rng_() % 30U);
-                }
-                if (q->temperature < 2650.0f) {
-                    q->temperature = std::min(2650.0f, q->temperature + 260.0f / float(d2));
-                    planetoid_.grid.markThermalDirty(nx, ny, q->owner);
-                    planetoid_.grid.layer(q->owner).setHotThermal(q->local.x, q->local.y, true);
-                }
-            }
-        }
-        if ((rng_() % 10U) == 0U) {
-            constexpr Cell dirs[4] = {{1,0},{-1,0},{0,1},{0,-1}};
-            const Cell d = dirs[rng_() % 4U];
-            const int nx = px + d.x, ny = py + d.y;
-            if (planetoid_.grid.inBounds(nx, ny) && !planetoid_.grid.at(nx, ny)) {
-                if (spawn(Material::Fire, nx, ny))
-                    setTemperature(nx, ny, 2400.0f);
-            }
-        }
-        return false; // keep boring downward under gravity while burning!
-    }
-
-    particle.material = Material::MoltenIron;
-    particle.mass = defaultParticleMass(Material::MoltenIron);
-    particle.temperature = std::max(particle.temperature, 2600.0f);
-    particle.aux0 = 0;
-    particle.countdown = -1;
-    planetoid_.grid.layer(particle.owner).replace(particle.local.x, particle.local.y, handle, Material::MoltenIron);
-    planetoid_.grid.disturb(px, py, particle.owner);
-    ++visualRevision_;
-    return true;
-}
-
 bool Simulation::updateFrost(ParticleHandle handle, Particle& particle) {
     const int px = particle.x(), py = particle.y();
     // Idle Frost arms on contact with any non-gas, non-Frost particle or high heat.
@@ -793,7 +721,7 @@ void Simulation::updateComets() {
             const Material gasMat = roll < 55U ? Material::Oxygen : (roll < 85U ? Material::CO2 : Material::Methane);
             if (spawn(gasMat, sx, sy)) {
                 if (auto* p = particles_.get(planetoid_.grid.at(sx, sy))) {
-                    p->aux0 = 2; // ephemeral comet tail: dissipates cleanly into vacuum
+                    p->pendingReaction = RxCometTailDecay; // ephemeral comet tail: dissipates cleanly via reaction system
                     p->countdown = 75 + static_cast<int>(rng_() % 45U);
                     p->vx = std::clamp(tx * (1.2f + 0.4f * spd) + perpX * (side * 0.08f), -3.0f, 3.0f);
                     p->vy = std::clamp(ty * (1.2f + 0.4f * spd) + perpY * (side * 0.08f), -3.0f, 3.0f);
@@ -919,8 +847,13 @@ void Simulation::updateMaterial(ParticleHandle handle, Particle& particle) {
     }
     if (particle.material == Material::Nova && updateNova(handle, particle)) return;
     if (particle.material == Material::Quake && updateQuake(handle, particle)) return;
-    if (particle.material == Material::Thermite && updateThermite(handle, particle)) return;
     if (particle.material == Material::Frost && updateFrost(handle, particle)) return;
+    if (particle.pendingReaction >= 0 || materialHasActiveReactions(particle.material)) {
+        if (stepParticleReactions(handle, particle)) {
+            const Particle* after = particles_.get(handle);
+            if (!after || isFreeGas(*after)) return;
+        }
+    }
     if (natural_ && particle.owner<0) {
         advanceDebris(handle,particle);
         return;
@@ -1262,6 +1195,7 @@ void Simulation::step() {
                 if (r.asleep && r.gasCount == 0) return;
                 const std::size_t begin = scheduled_.size();
                 const bool gasOnly = r.asleep;
+                bool hasTimedGas = false;
                 settledBuf.clear();
                 for (int b = 0; b < buildGasBuckets; ++b) gasBufs[b].clear();
                 r.each([&](int, int, ParticleHandle h) {
@@ -1275,11 +1209,14 @@ void Simulation::step() {
                             gasBufs[p->visualSeed % static_cast<unsigned>(buildGasBuckets)].push_back(h);
                             return;
                         }
+                        hasTimedGas = true;
                         scheduled_.push_back(h);
                         return;
                     }
                     if (gasOnly) return;
                     if (partitionSettled && !isLiquidLike(*p) &&
+                        p->pendingReaction < 0 &&
+                        p->material != Material::Platinum && p->material != Material::Thermite &&
                         p->blockedTicks >= 4 && p->failedSort != 0 &&
                         p->vx == 0.0f && p->vy == 0.0f &&
                         planetoid_.grid.unchanged(p->x(), p->y(), 1, p->failedSort)) {
@@ -1291,7 +1228,7 @@ void Simulation::step() {
                 const int wx = r.x + layer.offset.x, wy = r.y + layer.offset.y;
                 if (scheduled_.size() > begin) {
                     scheduledChunks_.push_back({begin, scheduled_.size(), ownerId, r.x, r.y,
-                                                wx, wy, false, false, false, -1});
+                                                wx, wy, false, hasTimedGas, false, -1});
                 }
                 for (int b = 0; b < buildGasBuckets; ++b) {
                     if (gasBufs[b].empty()) continue;

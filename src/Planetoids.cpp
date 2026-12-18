@@ -519,7 +519,7 @@ PlanetRecipe makePlanetRecipe(std::mt19937& rng, bool isMoon, float maxMass = 10
     rec.features.caves             = !isOcean && rec.tempRegime != TempRegime::Molten && (rng() % 100U < 30U);
     rec.features.boulders          = !isOcean && rec.tempRegime != TempRegime::Molten && (rng() % 100U < 50U);
     rec.features.quartzCrystals    = !isOcean && rec.tempRegime != TempRegime::Molten && (rng() % 100U < 13U);
-    rec.features.dustRing          = allowRings && !isMoon && (rng() % 100U < 5U);
+    rec.features.dustRing          = allowRings && !isMoon && (rng() % 100U < 15U);
     if (rec.features.dustRing) {
         constexpr Material ringMats[] = {
             Material::Sand, Material::Basalt, Material::Granite,
@@ -770,29 +770,6 @@ void buildPlanetInto(Simulation& world, const PlanetRecipe& rec, Cell c, std::mt
     };
     if (rec.features.cryoliteDeposits && rockRadius >= 8.f) stampDeposits(Material::Cryolite);
     if (rec.features.caloriteDeposits && rockRadius >= 8.f) stampDeposits(Material::Calorite);
-
-    // Additional feature: small clay tufa towers (up to 10 px tall, non-ocean).
-    if (rec.features.tufaTowers && radius >= 16) {
-        const int towerCount = 3 + int(rng() % 5U);
-        for (int i = 0; i < towerCount; ++i) {
-            const float angle = randRange(rng, 0.f, 2.f * std::numbers::pi_v<float>);
-            const float land = rockRadius * (1.0f + evalRelief(angle));
-            if (rec.ocean.enabled && land < sea - 2.0f) continue; // only on dry land / shallow shore
-            const int height = 4 + int(rng() % 7U); // 4..10 px tall
-            const float ux = std::cos(angle), uy = std::sin(angle);
-            const float tx = -uy, ty = ux;
-            for (int step = -1; step < height; ++step) {
-                const float r = land + float(step);
-                const int halfW = (step < height / 2) ? 1 : 0; // tapers from 3 px base to 1 px tip
-                for (int side = -halfW; side <= halfW; ++side) {
-                    const int wx = c.x + int(std::lround(ux * r + tx * float(side)));
-                    const int wy = c.y + int(std::lround(uy * r + ty * float(side)));
-                    if (auto h = spawnTracked(Material::Clay, wx, wy))
-                        bodyHandles.push_back(h);
-                }
-            }
-        }
-    }
 
     // Additional feature: small pumice islands floating on Ocean worlds (20%).
     if (rec.features.pumiceIslands && rec.ocean.enabled && rec.ocean.deep && sea >= 18.f) {
@@ -1058,6 +1035,51 @@ void buildPlanetInto(Simulation& world, const PlanetRecipe& rec, Cell c, std::mt
         }
     }
 
+    // 4. Clay Tufa Towers (placed LAST after mix passes, caves, boulders & crystals
+    //    so they don't jolt around or get disrupted during settling): taller (8-18 px),
+    //    wider (5-7 px rooted base tapering smoothly), and more frequent (8-16 per planet).
+    if (rec.features.tufaTowers && radius >= 16) {
+        const int towerCount = 8 + int(rng() % 9U); // 8..16 towers
+        std::vector<Cell> towerBases;
+        for (int i = 0; i < towerCount; ++i) {
+            for (int trial = 0; trial < 14; ++trial) {
+                const float angle = randRange(rng, 0.f, 2.f * std::numbers::pi_v<float>);
+                const float land = rockRadius * (1.0f + evalRelief(angle));
+                if (rec.ocean.enabled && land < sea - 1.5f) continue; // dry land or shallow shore
+                const float ux = std::cos(angle), uy = std::sin(angle);
+                const float tx = -uy, ty = ux;
+                const Cell base{c.x + int(std::lround(ux * land)), c.y + int(std::lround(uy * land))};
+                bool spaced = true;
+                for (Cell prev : towerBases) {
+                    if (std::hypot(float(base.x - prev.x), float(base.y - prev.y)) < 7.5f) { spaced = false; break; }
+                }
+                if (!spaced) continue;
+                const int height = 8 + int(rng() % 11U); // 8..18 px tall
+                const int baseHalfW = (height >= 13) ? 3 : 2; // 5..7 px rooted base
+                for (int s2 = -4; s2 <= height * 2; ++s2) {
+                    const float step = float(s2) * 0.5f;
+                    const float frac = std::max(0.0f, step / float(std::max(1, height)));
+                    const int halfW = (baseHalfW >= 3 && frac < 0.30f) ? 3
+                                    : ((baseHalfW >= 2 && frac < 0.58f) ? 2
+                                    : (frac < 0.85f ? 1 : 0));
+                    const float r = land + step;
+                    for (int w2 = -halfW * 2; w2 <= halfW * 2; ++w2) {
+                        const float side = float(w2) * 0.5f;
+                        const int wx = c.x + int(std::lround(ux * r + tx * side));
+                        const int wy = c.y + int(std::lround(uy * r + ty * side));
+                        if (!grid.inBounds(wx, wy)) continue;
+                        if (!grid.at(wx, wy)) {
+                            if (auto h = spawnTracked(Material::Clay, wx, wy))
+                                bodyHandles.push_back(h);
+                        }
+                    }
+                }
+                towerBases.push_back(base);
+                break;
+            }
+        }
+    }
+
     // Atmosphere pass: spawn a fluffy, tapered gas envelope outside the surface.
     // Keep underground caves free of atmosphere gas in ~90% of worlds!
     if (rec.atmo.enabled && !rec.atmo.primaries.empty()) {
@@ -1159,6 +1181,45 @@ void spawnDustRing(Simulation& world, const GravityGrid& host, Material mat, flo
             if (spawnedOut) spawnedOut->push_back(h);
         }
     }
+    // Also populate the ring with orbiting fused rocky/icy ring boulders!
+    const int boulderCount = std::clamp(int(rMin * 0.06f), 6, 18);
+    Material boulderOrigin{};
+    const Material boulderMat = resolvePhaseAtTemp(mat, temp, boulderOrigin);
+    if (isFuseable(boulderMat)) {
+        for (int bi = 0; bi < boulderCount; ++bi) {
+            const float angle = (2.f * std::numbers::pi_v<float> * float(bi)) / float(boulderCount)
+                + randRange(rng, -0.22f, 0.22f);
+            const float r = randRange(rng, rMin + 6.f, rMax - 6.f);
+            const int cx = hc.x + int(std::lround(std::cos(angle) * r));
+            const int cy = hc.y + int(std::lround(std::sin(angle) * r));
+            const float bRad = randRange(rng, 1.8f, 3.6f);
+            const float phase = randRange(rng, 0.f, 6.283185f);
+            const int lim = int(std::ceil(bRad)) + 1;
+            const float speed = std::min(0.95f, std::sqrt(std::max(0.f, k * hostMass / r)));
+            const float bvx = -std::sin(angle) * speed;
+            const float bvy =  std::cos(angle) * speed;
+            std::uint32_t groupId = 0;
+            for (int dy = -lim; dy <= lim; ++dy) {
+                for (int dx = -lim; dx <= lim; ++dx) {
+                    const float a = std::atan2(float(dy), float(dx));
+                    const float rLim = bRad * (1.0f + 0.20f * std::cos(2.f * a + phase) + 0.10f * std::sin(3.f * a - phase));
+                    if (std::hypot(float(dx), float(dy)) > rLim) continue;
+                    const int wx = cx + dx, wy = cy + dy;
+                    if (!grid.inBounds(wx, wy) || grid.at(wx, wy)) continue;
+                    if (world.spawnFused(boulderMat, wx, wy)) {
+                        const ParticleHandle h = grid.at(wx, wy);
+                        if (auto* p = pool.get(h)) {
+                            if (std::abs(temp - AmbientTemperature) > 0.5f)
+                                world.setTemperature(wx, wy, temp);
+                            if (p->solidGroup != 0) groupId = p->solidGroup;
+                            if (spawnedOut) spawnedOut->push_back(h);
+                        }
+                    }
+                }
+            }
+            if (groupId != 0) world.setSolidClusterVelocity(groupId, bvx, bvy);
+        }
+    }
 }
 
 } // namespace
@@ -1193,13 +1254,22 @@ bool Simulation::placePlanetoid(int x, int y) {
     const GravityGrid* sampleHost = sample.field().grids.empty() ? nullptr : &sample.field().grids.front();
     const float hostMass = sampleHost ? sampleHost->mass() : primaryRec.targetMass;
     const float hostInner = sampleHost ? sampleHost->inner() : float(primaryRec.radius * 2 + 120);
-    float orbitR = std::max(hostInner + 75.f, float(primaryRec.radius) + 190.f);
+    const float hostOuter = GravityGrid::outerRadius(hostInner);
+    const float baseAngle = randRange(gen, 0.f, 2.f * std::numbers::pi_v<float>);
+    float orbitR = std::max(hostInner + 180.f, float(primaryRec.radius) + 210.f);
 
     for (int m = 0; m < primaryRec.moonCount; ++m) {
         const float maxMoonMass = std::min(10000.f, hostMass * 0.65f);
         if (maxMoonMass < 1200.f) break;
         const PlanetRecipe moonRec = makePlanetRecipe(gen, true, maxMoonMass, false);
-        const float angle = randRange(gen, 0.f, 2.f * std::numbers::pi_v<float>);
+        const float estMoonInner = std::max(120.f, 2.1f * std::sqrt(moonRec.targetMass) + 40.f);
+        // Ensure non-overlapping inner radii AND circular orbital speed safely below 1.0 cell/tick.
+        const float kOrb = 0.00288f * (settings_.driftPercent / 20.f);
+        const float minSpeedR = (kOrb * (hostMass + moonRec.targetMass)) / 0.80f;
+        orbitR = std::max({orbitR, hostInner + estMoonInner + 45.f, minSpeedR});
+        if (orbitR > hostOuter * 0.78f) break;
+        const float angle = baseAngle + (2.f * std::numbers::pi_v<float> * float(m)) / float(std::max(1, primaryRec.moonCount))
+            + randRange(gen, -0.22f, 0.22f);
         const Cell mc{sc.x + int(std::lround(std::cos(angle) * orbitR)),
                       sc.y + int(std::lround(std::sin(angle) * orbitR))};
         MoonBatch batch;
@@ -1213,7 +1283,7 @@ bool Simulation::placePlanetoid(int x, int y) {
             if (!planetoid_.grid.inBounds(wx, wy) || planetoid_.grid.at(wx, wy)) { fits = false; break; }
         }
         if (fits) moons.push_back(std::move(batch));
-        orbitR += 135.f + randRange(gen, 0.f, 45.f);
+        orbitR += 175.f + randRange(gen, 0.f, 45.f);
     }
 
     // Copy primary particles with temperature, phaseOrigin, visualSeed, and fused state preserved.
@@ -1240,14 +1310,14 @@ bool Simulation::placePlanetoid(int x, int y) {
         updateSources();
         GravityGrid* host = nullptr;
         for (auto& g : planetoid_.field.grids) {
-            if (std::hypot(float(g.center.x - x), float(g.center.y - y)) < 45.f) { host = &g; break; }
+            if (std::hypot(float(g.center.x - x), float(g.center.y - y)) < 65.f) { host = &g; break; }
         }
         if (host) {
             for (const auto& mb : moons) {
                 const int mx = x + mb.offset.x, my = y + mb.offset.y;
                 for (auto& g : planetoid_.field.grids) {
                     if (&g == host) continue;
-                    if (std::hypot(float(g.center.x - mx), float(g.center.y - my)) < 45.f) {
+                    if (std::hypot(float(g.center.x - mx), float(g.center.y - my)) < 65.f) {
                         orbit(g, *host);
                         break;
                     }
@@ -1518,6 +1588,85 @@ void Simulation::seedPlanetoids(std::uint32_t seed) {
                 const float aimX = (w * 0.5f - pos.x) + randRange(gen, -900.f, 900.f);
                 const float aimY = (h * 0.5f - pos.y) + randRange(gen, -900.f, 900.f);
                 if (spawnComet(pos, {aimX, aimY})) break;
+            }
+        }
+
+        // Spawn 48-84 free-floating fused asteroids outside all planetoid gravity radii.
+        // 50% rock types, 50% eclectic mix (all powders, frozen liquids/gases at matching
+        // dispense temperature, and fuseable explosives like Thermite). Most start stationary
+        // (70%), with 30% given a gentle initial drift.
+        constexpr Material rockAsteroids[] = {
+            Material::Basalt, Material::Granite, Material::Sandstone,
+            Material::Olivine, Material::Pumice, Material::Obsidian, Material::Quartz
+        };
+        constexpr Material wildAsteroids[] = {
+            Material::Iron, Material::Gold, Material::Lead, Material::Sulfur,
+            Material::Gallium, Material::Platinum, Material::Carbon, Material::Wood,
+            Material::Clay, Material::Sand, Material::Soil, Material::Glass,
+            Material::Iridium, Material::Osmium, Material::Anar, Material::Cryolite,
+            Material::Calorite, Material::Bremsstrahlite, Material::Soot, Material::Thermite,
+            Material::Ice, Material::FrozenOil, Material::FrozenAcid, Material::DryIce,
+            Material::SolidNitrogen, Material::SolidOxygen, Material::SolidHydrogen,
+            Material::SolidAmmonia, Material::SolidMethane, Material::SolidChlorine
+        };
+        const int asteroidCount = 48 + int(gen() % 37U);
+        std::vector<Cell> asteroidSites;
+        asteroidSites.reserve(static_cast<std::size_t>(asteroidCount));
+        for (int ai = 0; ai < asteroidCount; ++ai) {
+            for (int trial = 0; trial < 40; ++trial) {
+                const int ax = 220 + int(gen() % static_cast<unsigned>(std::max(1, w - 440)));
+                const int ay = 220 + int(gen() % static_cast<unsigned>(std::max(1, h - 440)));
+                bool clear = true;
+                for (const auto& g : planetoid_.field.grids) {
+                    const float minDist = (trial < 25) ? (g.outer() + 24.f) : (g.inner() + 180.f);
+                    if (std::hypot(float(ax - g.center.x), float(ay - g.center.y)) < minDist) {
+                        clear = false;
+                        break;
+                    }
+                }
+                if (!clear) continue;
+                for (Cell prev : asteroidSites) {
+                    if (std::hypot(float(ax - prev.x), float(ay - prev.y)) < 58.f) {
+                        clear = false;
+                        break;
+                    }
+                }
+                if (!clear) continue;
+
+                const Material mat = ((gen() % 100U) < 50U)
+                    ? rockAsteroids[gen() % std::size(rockAsteroids)]
+                    : wildAsteroids[gen() % std::size(wildAsteroids)];
+                const float temp = thermalProperties(mat).dispenseTemperature;
+                const float bRad = randRange(gen, 2.2f, 5.2f);
+                const float phase = randRange(gen, 0.f, 6.283185f);
+                const int lim = int(std::ceil(bRad)) + 1;
+                std::uint32_t groupId = 0;
+                for (int dy = -lim; dy <= lim; ++dy) {
+                    for (int dx = -lim; dx <= lim; ++dx) {
+                        const float a = std::atan2(float(dy), float(dx));
+                        const float rLim = bRad * (1.0f + 0.22f * std::cos(2.f * a + phase) + 0.12f * std::sin(3.f * a - phase));
+                        if (std::hypot(float(dx), float(dy)) > rLim) continue;
+                        const int wx = ax + dx, wy = ay + dy;
+                        if (!planetoid_.grid.inBounds(wx, wy) || planetoid_.grid.at(wx, wy)) continue;
+                        if (spawnFused(mat, wx, wy)) {
+                            const ParticleHandle h = planetoid_.grid.at(wx, wy);
+                            if (auto* p = particles_.get(h)) {
+                                if (std::abs(temp - AmbientTemperature) > 0.5f)
+                                    setTemperature(wx, wy, temp);
+                                if (p->solidGroup != 0) groupId = p->solidGroup;
+                            }
+                        }
+                    }
+                }
+                if (groupId != 0) {
+                    if ((gen() % 100U) < 30U) {
+                        const float dir = randRange(gen, 0.f, 2.f * std::numbers::pi_v<float>);
+                        const float spd = randRange(gen, 0.08f, 0.36f);
+                        setSolidClusterVelocity(groupId, std::cos(dir) * spd, std::sin(dir) * spd);
+                    }
+                    asteroidSites.push_back({ax, ay});
+                    break;
+                }
             }
         }
     }

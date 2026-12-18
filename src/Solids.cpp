@@ -15,29 +15,30 @@ Simulation::SolidCluster* Simulation::findSolidCluster(std::uint32_t id) {
     return nullptr;
 }
 
-bool Simulation::spawnFused(Material material, int x, int y, std::uint32_t seed, Material origin) {
-    if (!isFuseable(material)) return spawn(material, x, y, seed, origin);
-    // When painting fused solids inside an atmosphere, displace any free gas out of the way
-    // (or erase it if completely hemmed in) so buildings/trees paint cleanly without gaps!
-    if (planetoid_.grid.inBounds(x, y)) {
-        if (const ParticleHandle existing = planetoid_.grid.at(x, y)) {
-            if (auto* q = particles_.get(existing); q && isFreeGas(*q)) {
-                bool moved = false;
-                for (int r = 1; r <= 3 && !moved; ++r) {
-                    for (int dy = -r; dy <= r && !moved; ++dy) {
-                        for (int dx = -r; dx <= r && !moved; ++dx) {
-                            if (std::abs(dx) != r && std::abs(dy) != r) continue;
-                            const int nx = x + dx, ny = y + dy;
-                            if (!planetoid_.grid.inBounds(nx, ny) || planetoid_.grid.at(nx, ny)) continue;
-                            planetoid_.grid.moveGas(*q, existing, nx, ny);
-                            moved = true;
-                        }
-                    }
-                }
-                if (!moved) eraseAt(x, y);
+void Simulation::displaceFreeGasAt(int x, int y, Material incoming) {
+    if (!planetoid_.grid.inBounds(x, y)) return;
+    const ParticleHandle existing = planetoid_.grid.at(x, y);
+    if (!existing) return;
+    auto* q = particles_.get(existing);
+    if (!q || !isFreeGas(*q) || (incoming != Material{} && q->material == incoming)) return;
+    bool moved = false;
+    for (int r = 1; r <= 3 && !moved; ++r) {
+        for (int dy = -r; dy <= r && !moved; ++dy) {
+            for (int dx = -r; dx <= r && !moved; ++dx) {
+                if (std::abs(dx) != r && std::abs(dy) != r) continue;
+                const int nx = x + dx, ny = y + dy;
+                if (!planetoid_.grid.inBounds(nx, ny) || planetoid_.grid.at(nx, ny)) continue;
+                planetoid_.grid.moveGas(*q, existing, nx, ny);
+                moved = true;
             }
         }
     }
+    if (!moved) eraseAt(x, y);
+}
+
+bool Simulation::spawnFused(Material material, int x, int y, std::uint32_t seed, Material origin) {
+    if (!isFuseable(material)) return spawn(material, x, y, seed, origin);
+    displaceFreeGasAt(x, y, material);
     if (!spawn(material, x, y, seed, origin)) return false;
     return fuseExisting(x, y);
 }
@@ -124,6 +125,15 @@ void Simulation::scheduleUnfused(ParticleHandle handle, const Particle& particle
     } else {
         scheduledChunks_.push_back({b, b + 1, particle.owner, particle.local.x & ~63, particle.local.y & ~63,
                                     particle.x() & ~63, particle.y() & ~63, false, false, false, -1});
+    }
+}
+
+void Simulation::setSolidClusterVelocity(std::uint32_t groupId, float vx, float vy) {
+    if (auto* c = findSolidCluster(groupId)) {
+        c->vx = vx;
+        c->vy = vy;
+        c->asleep = false;
+        c->quietTicks = 0;
     }
 }
 
@@ -600,6 +610,25 @@ void Simulation::updateSolids() {
             sumStrength += fractureStrength(p->material);
         }
         cluster.members.resize(write);
+        // Run generic reactions on any reactive fused pixels (e.g. fused Wood, Platinum, Thermite)
+        // since fused pixels are intentionally excluded from scheduled_.
+        {
+            bool anyReactive = false;
+            for (ParticleHandle h : cluster.members) {
+                if (const auto* p = particles_.get(h); p && (p->pendingReaction >= 0 || materialHasActiveReactions(p->material))) {
+                    anyReactive = true;
+                    break;
+                }
+            }
+            if (anyReactive) {
+                const auto snapshot = cluster.members;
+                for (ParticleHandle h : snapshot) {
+                    if (auto* p = particles_.get(h); p && (p->pendingReaction >= 0 || materialHasActiveReactions(p->material))) {
+                        stepParticleReactions(h, *p);
+                    }
+                }
+            }
+        }
         if (cluster.members.size() <= 1) {
             for (ParticleHandle h : cluster.members) {
                 if (auto* p = particles_.get(h)) p->solidGroup = 0;
@@ -630,24 +659,29 @@ void Simulation::updateSolids() {
                         planetoid_.grid.transfer(*p, h, desiredOwner);
                 }
                 c.owner = desiredOwner;
+                c.asleep = false;
+                c.quietTicks = 0;
             }
         }
 
-        // Wake sleeping cluster if a blast is nearby or any member's chunk was recently disturbed.
+        // Wake sleeping cluster if a blast is nearby, it is drifting/pulled in free space,
+        // or any cell in the 1-cell halo around its members changed since it went to sleep.
         if (c.asleep) {
             bool wake = false;
-            if (hasBlast) {
+            if (natural_ && c.owner < 0) {
+                const Vec2 acc = debrisAcceleration(comX + 0.5f, comY + 0.5f);
+                if (std::hypot(c.vx, c.vy) > 0.01f || std::hypot(acc.x, acc.y) > 1e-5f) wake = true;
+            }
+            if (!wake && hasBlast) {
                 for (ParticleHandle h : c.members) {
                     const auto* p = particles_.get(h);
                     if (p && pressure_.chunkHasBlast(p->x() >> 6, p->y() >> 6)) { wake = true; break; }
                 }
             }
             if (!wake && ((tickCount_ + c.id) & 7ULL) == 0ULL) {
-                // Only wake a sleeping cluster if a tile near one of its members
-                // actually changed since it went to sleep (immune to nearby moving gas!).
                 for (ParticleHandle h : c.members) {
                     const auto* p = particles_.get(h);
-                    if (p && !planetoid_.grid.tileUnchanged(p->x(), p->y(), c.sleepRevision)) {
+                    if (p && !planetoid_.grid.unchanged(p->x(), p->y(), 1, c.sleepRevision)) {
                         wake = true;
                         break;
                     }
@@ -717,23 +751,34 @@ void Simulation::updateSolids() {
         // 2. Gravity & velocity movement.
         const FieldSample gSample = gravityAt(comX + 0.5f, comY + 0.5f);
         float gx = 0.0f, gy = 0.0f;
-        if (gSample.strength > 0.0f) {
-            const float gmag = std::hypot(gSample.x, gSample.y);
-            if (gmag > 1e-4f) {
-                gx = gSample.x / gmag;
-                gy = gSample.y / gmag;
-                const float accel = 0.55f * std::min(gSample.strength, 2.0f);
-                c.motionX = std::clamp(c.motionX + gx * accel, -2.0f, 2.0f);
-                c.motionY = std::clamp(c.motionY + gy * accel, -2.0f, 2.0f);
+        const bool freeOrbit = natural_ && c.owner < 0;
+        if (freeOrbit) {
+            // Free-space fused boulders/asteroids follow the same orbital debris field as ring dust!
+            const Vec2 acc = debrisAcceleration(comX + 0.5f, comY + 0.5f);
+            c.vx = std::clamp(c.vx + acc.x, -1.5f, 1.5f);
+            c.vy = std::clamp(c.vy + acc.y, -1.5f, 1.5f);
+            c.motionX = std::clamp(c.motionX + c.vx, -2.5f, 2.5f);
+            c.motionY = std::clamp(c.motionY + c.vy, -2.5f, 2.5f);
+            const float amag = std::hypot(acc.x, acc.y);
+            if (amag > 1e-5f) { gx = acc.x / amag; gy = acc.y / amag; }
+        } else {
+            if (gSample.strength > 0.0f) {
+                const float gmag = std::hypot(gSample.x, gSample.y);
+                if (gmag > 1e-4f) {
+                    gx = gSample.x / gmag;
+                    gy = gSample.y / gmag;
+                    const float accel = 0.55f * std::min(gSample.strength, 2.0f);
+                    c.motionX = std::clamp(c.motionX + gx * accel, -2.0f, 2.0f);
+                    c.motionY = std::clamp(c.motionY + gy * accel, -2.0f, 2.0f);
+                }
             }
+            c.motionX = std::clamp(c.motionX + c.vx, -2.5f, 2.5f);
+            c.motionY = std::clamp(c.motionY + c.vy, -2.5f, 2.5f);
+            c.vx *= 0.86f;
+            c.vy *= 0.86f;
+            if (std::abs(c.vx) < 0.04f) c.vx = 0.0f;
+            if (std::abs(c.vy) < 0.04f) c.vy = 0.0f;
         }
-
-        c.motionX = std::clamp(c.motionX + c.vx, -2.5f, 2.5f);
-        c.motionY = std::clamp(c.motionY + c.vy, -2.5f, 2.5f);
-        c.vx *= 0.86f;
-        c.vy *= 0.86f;
-        if (std::abs(c.vx) < 0.04f) c.vx = 0.0f;
-        if (std::abs(c.vy) < 0.04f) c.vy = 0.0f;
 
         const int dx = std::abs(c.motionX) >= 1.0f ? (c.motionX > 0.0f ? 1 : -1) : 0;
         const int dy = std::abs(c.motionY) >= 1.0f ? (c.motionY > 0.0f ? 1 : -1) : 0;
@@ -815,8 +860,15 @@ void Simulation::updateSolids() {
         }
 
         if (supportCount == 0) {
-            // Blocked laterally or diagonally rather than directly below; let it rest briefly.
-            if (++c.quietTicks >= 12) { c.asleep = true; c.sleepRevision = planetoid_.grid.revision(); }
+            // Only allow an unsupported cluster to sleep if it is truly stationary in zero-G
+            // (never freeze a slowly-accelerating boulder hovering in mid-air above a planet!).
+            const bool hasPull = (gx != 0.0f || gy != 0.0f) || std::hypot(c.vx, c.vy) > 0.01f;
+            if (!hasPull && ++c.quietTicks >= 12) {
+                c.asleep = true;
+                c.sleepRevision = planetoid_.grid.revision();
+            } else if (hasPull) {
+                c.quietTicks = 0;
+            }
             continue;
         }
 

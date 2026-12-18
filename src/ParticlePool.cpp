@@ -40,6 +40,7 @@ ParticleHandle ParticlePool::create(Material material, int x, int y, std::uint32
     particle.phaseOrigin = {};
     particle.coolingTicks = 0;
     particle.countdown = -1;
+    particle.pendingReaction = -1;
     particle.temperature = thermalProperties(material).dispenseTemperature;
     particle.lifetime = 0;
     particle.visualSeed = visualSeed;

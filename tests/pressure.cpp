@@ -469,7 +469,7 @@ int main() {
     CHECK(minQuakeDistToCenter < 20.0f); // burrowed > 8 cells into solid Basalt!
     CHECK(peakQuakeP > 40.0f);
 
-    // 15. Thermite burns intensely through rock and leaves white-hot MoltenIron.
+    // 15. Thermite sits inert on rock until ignited by Fire, then detonates rapidly into white-hot MoltenIron.
     Simulation thermSim(512, 512);
     thermSim.clearSpace(); thermSim.setSeed(72); thermSim.setRadiationEnabled(false);
     for (int y = -24; y <= 24; ++y) for (int x = -24; x <= 24; ++x)
@@ -477,7 +477,11 @@ int main() {
     for (int t = 0; t < 15; ++t) thermSim.step();
     for (int y = -2; y <= 2; ++y) for (int x = -2; x <= 2; ++x)
         if (x * x + y * y <= 5) thermSim.spawn(Material::Thermite, 256 + x, 256 - 26 + y);
-    for (int t = 0; t < 130; ++t) thermSim.step();
+    for (int t = 0; t < 10; ++t) thermSim.step();
+    // Ignite with a spark of Fire directly touching the settled Thermite (no oxygen required!)
+    for (int y = 256 - 24; y >= 256 - 32; --y)
+        if (!thermSim.planetoid().grid.at(256, y)) { thermSim.spawn(Material::Fire, 256, y); break; }
+    for (int t = 0; t < 80; ++t) thermSim.step();
     int moltenIronCount = 0, lavaCount = 0;
     for (auto h : thermSim.particles().activeHandles()) {
         if (const auto* q = thermSim.particles().get(h)) {

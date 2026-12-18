@@ -28,17 +28,21 @@ void Simulation::initGasState(Particle& particle) {
         const int life = 45 + static_cast<int>(rng_() % 65);
         particle.countdown = life;
         particle.aux0 = life;
+        particle.pendingReaction = RxFireDecaySmoke;
     } else if (particle.material == Material::Plasma) {
         const int life = 35 + static_cast<int>(rng_() % 55);
         particle.countdown = life;
         particle.aux0 = life;
+        particle.pendingReaction = RxPlasmaDecay;
     } else if (particle.material == Material::Smoke) {
         const int life = 180 + static_cast<int>(rng_() % 240);
         particle.countdown = life;
         particle.aux0 = life;
+        particle.pendingReaction = RxSmokeDecay;
     } else {
         particle.countdown = -1;
         particle.aux0 = 0;
+        particle.pendingReaction = RxNone;
     }
 }
 
@@ -108,37 +112,16 @@ void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
     }
     // Chunks with active gas stay awake in ChunkGrid::updateSleep (gasCount > 0),
     // so no per-pixel disturb() call is needed here.
-    // Handle timed gas transformations (Fire -> Smoke, Smoke -> 95% CO2 / 5% Soot, Plasma -> vanish).
-    if (particle.material == Material::Fire || particle.material == Material::Smoke || particle.material == Material::Plasma) {
-        if (particle.countdown <= 0) initGasState(particle);
-        if (--particle.countdown <= 0) {
-            if (particle.material == Material::Plasma) {
-                eraseAt(particle.x(), particle.y());
-                ++visualRevision_;
-                return;
-            }
-            const Material next = (particle.material == Material::Fire)
-                ? Material::Smoke
-                : ((rng_() % 100 < 95) ? Material::CO2 : Material::Soot);
-            particle.material = next;
+    // Run generic table-driven reactions & countdown transformations (Fire, Smoke, Plasma,
+    // comet tails, H2+O2/Wood/Oil combustion, etc.).
+    if (particle.pendingReaction >= 0 || materialHasActiveReactions(particle.material)) {
+        if (particle.pendingReaction < 0 &&
+            (particle.material == Material::Fire || particle.material == Material::Smoke || particle.material == Material::Plasma)) {
             initGasState(particle);
-            if (!isGas(next)) {
-                particle.motionX = particle.motionY = 0.0f;
-                particle.blockedTicks = 0;
-            }
-            planetoid_.grid.layer(particle.owner).replace(particle.local.x, particle.local.y, handle, next);
-            planetoid_.grid.disturb(particle.x(), particle.y(), particle.owner);
-            ++visualRevision_;
-            if (!isGas(next)) return;
-        } else if (particle.material == Material::Fire || particle.material == Material::Plasma) {
-            ++visualRevision_;
         }
-    } else if (particle.aux0 == 2 && particle.countdown > 0) {
-        // Ephemeral comet-tail gas dissipates cleanly into vacuum after its finite lifetime.
-        if (--particle.countdown <= 0) {
-            eraseAt(particle.x(), particle.y());
-            ++visualRevision_;
-            return;
+        if (stepParticleReactions(handle, particle)) {
+            const Particle* after = particles_.get(handle);
+            if (!after || !isFreeGas(*after)) return;
         }
     }
 

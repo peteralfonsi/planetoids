@@ -42,7 +42,7 @@ int main() {
         if (p->material == Material::Fire) ++fireLeft;
         if (p->material == Material::Smoke) ++smokeCount;
     }
-    CHECK(fireLeft == 0 && smokeCount > 350);
+    CHECK(fireLeft == 0 && smokeCount >= 140 && smokeCount <= 260);
 
     // Run long enough for all Smoke to decay into CO2 (~95%) and Soot (~5%).
     for (int t = 0; t < 460; ++t) burn.step();
@@ -54,8 +54,8 @@ int main() {
         if (p->material == Material::CO2) ++co2Count;
         if (p->material == Material::Soot) ++sootCount;
     }
-    CHECK(smokeLeft == 0 && co2Count + sootCount == 400);
-    CHECK(co2Count >= 340 && sootCount >= 5 && sootCount <= 60);
+    CHECK(smokeLeft == 0 && co2Count + sootCount == smokeCount);
+    CHECK(co2Count >= (smokeCount * 8) / 10 && sootCount >= 2 && sootCount <= 40);
 
     // 3. Stratification & powder sinking: Hydrogen rises above CO2, and Sand sinks through CO2.
     Simulation strat(512, 512);

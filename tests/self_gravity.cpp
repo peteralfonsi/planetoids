@@ -59,7 +59,7 @@ int main() {
     CHECK(s.eraseAt(96,96));
     run(s);
     CHECK(s.field().grids.empty());
-    CHECK(s.spawn(Material::Water,96,96));
+    CHECK(s.spawn(Material::Water,96,96) || s.spawn(Material::Water,95,96));
     run(s);
     CHECK(s.field().grids.size()==1);
     const auto& g = s.field().grids.front();

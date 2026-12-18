@@ -200,6 +200,17 @@ void Simulation::translateContact(int id, int dx, int dy) {
         auto* p = particles_.get(h);
         p->local.x -= dx;
         p->local.y -= dy;
+        if (!layer.inBounds(p->local.x, p->local.y)) {
+            // Rebased particle fell just outside this planetoid's local grid bounds;
+            // keep it at the exact same world cell in the free layer instead of crashing.
+            const int wx = p->local.x + layer.offset.x;
+            const int wy = p->local.y + layer.offset.y;
+            p->place(wx, wy, -1, nullptr);
+            if (!world.free.insert(wx, wy, h, p->material))
+                throw std::logic_error("Invalid contact rebase");
+            scheduleDirty_ = true;
+            continue;
+        }
         if (!layer.insert(p->local.x,p->local.y,h,p->material))
             throw std::logic_error("Invalid contact rebase");
     }

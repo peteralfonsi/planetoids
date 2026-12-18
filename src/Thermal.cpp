@@ -36,7 +36,8 @@ bool Simulation::heatGridContacts() {
                                      b.local->rowBits(bx,y-1)|b.local->rowBits(bx,y+1);
                 for(auto hits=bits&neighbors;hits;hits&=hits-1) {
                     const int col=std::countr_zero(hits);
-                    auto* p=particles_.get(r.cells[row*ChunkGrid::ChunkSize+col]);
+                    const ParticleHandle ph = r.cells[row*ChunkGrid::ChunkSize+col];
+                    auto* p=particles_.get(ph);
                     // Natural-grid ownership alone can include unbound dust;
                     // require actual membership of the source body, and never
                     // apply solid-body impact heating to gases.
@@ -53,14 +54,25 @@ bool Simulation::heatGridContacts() {
                         const double reduced=double(p->mass)*q->mass/(p->mass+q->mass);
                         const double energy=.5*settings_.impactHeating*reduced*closing*closing;
                         // Deposit half in each contacting pixel: ΔT=Q/C.
-                        for(auto* grain : {p,q}) {
+                        const std::pair<ParticleHandle, Particle*> pair[2] = {
+                            {ph, p}, {b.local->at(bx+col+d.x, y+d.y), q}
+                        };
+                        for(const auto& [gh, grain] : pair) {
                             if(grain->material==Material::Cryolite) continue;
                             const float before=grain->temperature;
+                            const float dT = float(.5*energy/heatCapacity(*grain));
                             grain->temperature=float(std::min(double(MaxTemperature),
-                                double(before)+.5*energy/heatCapacity(*grain)));
+                                double(before)+double(dT)));
                             if (grain->temperature != before) {
                                 changed = true;
                                 planetoid_.grid.markThermalDirty(grain->x(), grain->y(), grain->owner);
+                            }
+                            // Violent planetary impact shatters fused solids at the collision seam.
+                            if (grain->solidGroup != 0 && dT >= 220.0f) {
+                                detachFromSolidGroup(gh, *grain);
+                                grain->blockedTicks = 0;
+                                planetoid_.grid.layer(grain->owner).disturb(grain->local.x, grain->local.y);
+                                scheduleUnfused(gh, *grain);
                             }
                         }
                     }
@@ -306,11 +318,14 @@ void Simulation::updatePhases() {
                 else p.coolingTicks = 0;
                 if (p.temperature < freeze) result = p.coolingTicks < 90 ? Material::Obsidian : origin;
             }
+        } else if (original == Material::Obsidian && p.temperature > spec.heatPoint) {
+            result = ((rng_() % 100U) < 70U) ? Material::Lava : Material::MoltenGlass;
         } else if (spec.heatInto != Material{} && p.temperature > spec.heatPoint) result = spec.heatInto;
         else if (spec.coolInto != Material{} && p.temperature < spec.coolPoint) result = spec.coolInto;
         if (result == original) continue;
         if (result == Material::Lava) {
-            if (original != Material::GaseousRock) p.phaseOrigin = original;
+            if (original == Material::Obsidian) p.phaseOrigin = Material::Basalt;
+            else if (original != Material::GaseousRock) p.phaseOrigin = original;
             p.coolingTicks = 0; foundLava = true;
         } else if (original == Material::Lava && result != Material::GaseousRock) {
             p.phaseOrigin = {}; p.coolingTicks = 0;

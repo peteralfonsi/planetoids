@@ -25,7 +25,7 @@ public:
     }
     void stroke(sim::Simulation& world,sim::Material material,bool erase,int x,int y,int size,bool mix=false,sim::Material origin={},bool photon=false,bool setTemperature=false,float temperature=20.f,double photonWeight=1.,bool fused=false) {
         if(!erase && !mix && !photon && !setTemperature && material==sim::Material::Grail) {
-            if(!active || wasErasing) world.spawn(material,x,y);
+            if(!active || wasErasing) { world.displaceFreeGasAt(x,y,material); world.spawn(material,x,y); }
             active=true; wasErasing=false; return;
         }
         if(!active || erase!=wasErasing) {lastX=x;lastY=y;}
@@ -51,7 +51,7 @@ public:
                 const int speed=world.settings().photonSpeed;
                 world.spawnPhoton(px,py,std::cos(angle)*speed,std::sin(angle)*speed,world.settings().photonWavelength,photonWeight);
             } else if(fused) world.spawnFused(material,px,py,0,origin);
-            else world.spawn(material,px,py,0,origin);
+            else { world.displaceFreeGasAt(px,py,material); world.spawn(material,px,py,0,origin); }
           }
         lastX=x;lastY=y;active=true;wasErasing=erase;
     }

@@ -1,0 +1,586 @@
+#include "Simulation.hpp"
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+
+using namespace sim;
+#define CHECK(...) do { if (!(__VA_ARGS__)) throw std::runtime_error(#__VA_ARGS__); } while (false)
+
+int main() {
+    // 1. Fire decays into Smoke ~50% of the time and vanishes ~50% of the time.
+    {
+        Simulation s(256, 256);
+        s.clearSpace();
+        s.setSeed(101);
+        s.setRadiationEnabled(false);
+        for (int i = 0; i < 200; ++i)
+            s.spawn(Material::Fire, 40 + (i % 20) * 4, 40 + (i / 20) * 4);
+        for (int t = 0; t < 130; ++t) s.step();
+        int fire = 0, smoke = 0;
+        for (auto h : s.particles().activeHandles()) {
+            if (const auto* p = s.particles().get(h)) {
+                if (p->material == Material::Fire) ++fire;
+                if (p->material == Material::Smoke) ++smoke;
+            }
+        }
+        CHECK(fire == 0);
+        CHECK(smoke >= 65 && smoke <= 135);
+    }
+
+    // 2. Sparse Hydrogen + Oxygen + Fire propagates across gaps and decays into Steam (not Smoke).
+    {
+        Simulation s(256, 256);
+        s.clearSpace();
+        s.setSeed(102);
+        s.setRadiationEnabled(false);
+        s.setHeatConductivityScale(0);
+        // Sparse H2 + O2 cloud (checkerboard with 2-px gaps)
+        for (int y = 0; y < 14; y += 2) {
+            for (int x = 0; x < 14; x += 2) {
+                s.spawn(((x + y) % 4 == 0) ? Material::Hydrogen : Material::Oxygen, 110 + x, 110 + y);
+            }
+        }
+        s.spawn(Material::Fire, 117, 117);
+        for (int t = 0; t < 140; ++t) s.step();
+        int steam = 0, water = 0;
+        for (auto h : s.particles().activeHandles()) {
+            if (const auto* p = s.particles().get(h)) {
+                if (p->material == Material::Steam) ++steam;
+                if (p->material == Material::Water) ++water;
+            }
+        }
+        CHECK(steam + water >= 15);
+    }
+
+    // 3. Wood + Fire + Oxygen burns (including fused Wood!) into CO2 (~75%) and Steam (~25%).
+    {
+        Simulation s(256, 256);
+        s.clearSpace();
+        s.setSeed(103);
+        s.setRadiationEnabled(false);
+        s.setHeatConductivityScale(0);
+        // Fused wooden plank surrounded by Oxygen + a Fire spark
+        for (int y = 0; y < 5; ++y)
+            for (int x = 0; x < 12; ++x)
+                s.spawnFused(Material::Wood, 120 + x, 126 + y);
+        for (int y = -5; y <= 9; ++y)
+            for (int x = -5; x <= 16; ++x)
+                if (!s.planetoid().grid.at(120 + x, 126 + y) && ((x + y) & 1) == 0)
+                    s.spawn(Material::Oxygen, 120 + x, 126 + y);
+        s.spawn(Material::Fire, 124, 125);
+        s.spawn(Material::Fire, 125, 125);
+        s.spawn(Material::Fire, 126, 125);
+        s.spawn(Material::Fire, 127, 125);
+        for (int t = 0; t < 240; ++t) s.step();
+        int woodLeft = 0, co2 = 0, steam = 0;
+        for (auto h : s.particles().activeHandles()) {
+            if (const auto* p = s.particles().get(h)) {
+                if (p->material == Material::Wood) ++woodLeft;
+                if (p->material == Material::CO2) ++co2;
+                if (p->material == Material::Steam || p->material == Material::Water) ++steam;
+            }
+        }
+        CHECK(woodLeft < 54); // Wood actively burned!
+        CHECK(co2 >= 4);
+        CHECK(steam >= 1);
+    }
+
+    // 4. Wood spontaneously ignites at >= 320 C in Oxygen (no Fire), and chars into Carbon in vacuum.
+    {
+        // 4a: Spontaneous ignition in Oxygen
+        Simulation s(256, 256);
+        s.clearSpace();
+        s.setSeed(104);
+        s.setRadiationEnabled(false);
+        s.setHeatConductivityScale(0);
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x) {
+                s.spawn(Material::Wood, 126 + x, 126 + y);
+                s.setTemperature(126 + x, 126 + y, 360.0f);
+            }
+        for (int x = 124; x <= 132; ++x) s.spawn(Material::Oxygen, x, 124);
+        int sawFire = 0;
+        for (int t = 0; t < 40; ++t) {
+            s.step();
+            for (auto h : s.particles().activeHandles())
+                if (const auto* p = s.particles().get(h); p && p->material == Material::Fire) ++sawFire;
+        }
+        CHECK(sawFire > 0);
+
+        // 4b: Pyrolysis into Carbon when heated to 550 C without Oxygen
+        Simulation vac(128, 128);
+        vac.clearSpace();
+        vac.setSeed(105);
+        vac.setRadiationEnabled(false);
+        vac.setHeatConductivityScale(0);
+        vac.spawn(Material::Wood, 64, 64);
+        vac.setTemperature(64, 64, 550.0f);
+        for (int t = 0; t < 5; ++t) vac.step();
+        const auto* p = vac.particles().get(vac.planetoid().grid.at(64, 64));
+        CHECK(p && p->material == Material::Carbon);
+    }
+
+    // 5. Oil burns slowly in presence of Fire + Oxygen.
+    {
+        Simulation s(256, 256);
+        s.clearSpace();
+        s.setSeed(106);
+        s.setRadiationEnabled(false);
+        s.setHeatConductivityScale(0);
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 10; ++x)
+                s.spawn(Material::Oil, 122 + x, 128 + y);
+        for (int x = 120; x <= 134; ++x) {
+            s.spawn(Material::Oxygen, x, 126);
+            s.spawn(Material::Oxygen, x, 125);
+        }
+        s.spawn(Material::Fire, 126, 127);
+        s.spawn(Material::Fire, 127, 127);
+        for (int t = 0; t < 160; ++t) s.step();
+        int oilLeft = 0;
+        for (auto h : s.particles().activeHandles())
+            if (const auto* p = s.particles().get(h); p && p->material == Material::Oil) ++oilLeft;
+        CHECK(oilLeft < 40);
+    }
+
+    // 6. Platinum catalyzes Oil + Oxygen -> CO2 + CO2 while Platinum itself is conserved.
+    {
+        Simulation s(256, 256);
+        s.clearSpace();
+        s.setSeed(107);
+        s.setRadiationEnabled(false);
+        s.setHeatConductivityScale(0);
+        for (int x = 0; x < 4; ++x) s.spawn(Material::Platinum, 126 + x, 128);
+        for (int x = 0; x < 6; ++x) s.spawn(Material::Oil, 125 + x, 129);
+        for (int x = 0; x < 6; ++x) s.spawn(Material::Oxygen, 125 + x, 127);
+        for (int t = 0; t < 60; ++t) s.step();
+        int plat = 0, co2 = 0;
+        for (auto h : s.particles().activeHandles()) {
+            if (const auto* p = s.particles().get(h)) {
+                if (p->material == Material::Platinum) ++plat;
+                if (p->material == Material::CO2) ++co2;
+            }
+        }
+        CHECK(plat == 4);
+        CHECK(co2 >= 4);
+    }
+
+    // 7. Nitroglycerin: liquid explosive, rapid multi-tick burn (not all in 1 tick), medium pressure + fire, no O2 needed.
+    {
+        CHECK(isLiquid(Material::Nitroglycerin));
+        Simulation s(256, 256);
+        s.clearSpace();
+        s.setSeed(108);
+        s.setRadiationEnabled(false);
+        s.setHeatConductivityScale(0);
+        // Strip of 20x3 Nitroglycerin in vacuum (no O2!)
+        for (int y = 0; y < 3; ++y)
+            for (int x = 0; x < 20; ++x)
+                s.spawn(Material::Nitroglycerin, 118 + x, 128 + y);
+        // Sits inert for 10 ticks without Fire/heat
+        for (int t = 0; t < 10; ++t) s.step();
+        int nitroBefore = 0;
+        for (auto h : s.particles().activeHandles())
+            if (const auto* p = s.particles().get(h); p && p->material == Material::Nitroglycerin) ++nitroBefore;
+        CHECK(nitroBefore == 60);
+
+        // Ignite left edge with Fire
+        s.spawn(Material::Fire, 117, 129);
+        s.step();
+        int nitroAfter1 = 0;
+        for (auto h : s.particles().activeHandles())
+            if (const auto* p = s.particles().get(h); p && p->material == Material::Nitroglycerin) ++nitroAfter1;
+        CHECK(nitroAfter1 > 0); // NOT all detonated in tick 1!
+
+        float peakP = 0.0f;
+        int peakFire = 0;
+        for (int t = 0; t < 35; ++t) {
+            s.step();
+            int fireNow = 0;
+            for (auto h : s.particles().activeHandles())
+                if (const auto* p = s.particles().get(h); p && p->material == Material::Fire) ++fireNow;
+            peakFire = std::max(peakFire, fireNow);
+            peakP = std::max(peakP, std::abs(s.pressure().sample(128, 129).p));
+        }
+        int nitroAfter = 0;
+        for (auto h : s.particles().activeHandles())
+            if (const auto* p = s.particles().get(h); p && p->material == Material::Nitroglycerin) ++nitroAfter;
+        CHECK(nitroAfter < 10);
+        CHECK(peakFire >= 40);
+        CHECK(peakP >= 20.0f);
+    }
+
+    // 8. Thermite: normal powder until Fire ignites it, then whole connected mass goes off in ~1-2 ticks (no O2).
+    {
+        Simulation s(256, 256);
+        s.clearSpace();
+        s.setSeed(109);
+        s.setRadiationEnabled(false);
+        s.setHeatConductivityScale(0);
+        for (int y = 0; y < 5; ++y)
+            for (int x = 0; x < 10; ++x)
+                s.spawn(Material::Thermite, 123 + x, 126 + y);
+        // Sits inert on Basalt without Fire
+        for (int x = 123; x < 133; ++x) s.spawn(Material::Basalt, x, 131);
+        for (int t = 0; t < 15; ++t) s.step();
+        int thermInert = 0;
+        for (auto h : s.particles().activeHandles())
+            if (const auto* p = s.particles().get(h); p && p->material == Material::Thermite) ++thermInert;
+        CHECK(thermInert == 50);
+
+        // Ignite left edge with Fire -> whole mass arms in 1 tick, then tunnels/burns into MoltenIron!
+        s.spawn(Material::Fire, 122, 128);
+        s.step();
+        int thermArmed = 0;
+        for (auto h : s.particles().activeHandles())
+            if (const auto* p = s.particles().get(h); p && p->material == Material::Thermite && p->pendingReaction == RxThermiteBurn)
+                ++thermArmed;
+        CHECK(thermArmed == 50); // Whole connected mass armed in the same tick!
+        for (int t = 0; t < 85; ++t) s.step();
+        int thermLeft = 0, moltenFe = 0;
+        for (auto h : s.particles().activeHandles()) {
+            if (const auto* p = s.particles().get(h)) {
+                if (p->material == Material::Thermite) ++thermLeft;
+                if (p->material == Material::MoltenIron) ++moltenFe;
+            }
+        }
+        CHECK(thermLeft == 0);
+        CHECK(moltenFe == 50);
+    }
+
+    // 9. Event-triggered reaction API (`triggerReaction`) works with delay (future life/organism death hook).
+    {
+        Simulation s(128, 128);
+        s.clearSpace();
+        s.setSeed(110);
+        s.setRadiationEnabled(false);
+        s.spawn(Material::Wood, 64, 64);
+        const ParticleHandle h = s.planetoid().grid.at(64, 64);
+        CHECK(h != 0);
+        s.triggerReaction(h, RxFireDecayWood, 4);
+        for (int t = 0; t < 3; ++t) s.step();
+        const auto* mid = s.particles().get(h);
+        CHECK(mid && mid->material == Material::Wood);
+        s.step();
+        const auto* done = s.particles().get(h);
+        CHECK(done && (done->material == Material::CO2 || done->material == Material::Steam));
+    }
+
+    // 10. Nitroglycerin touching a planetoid with heat conduction ON does NOT detonate on contact!
+    {
+        Simulation s(256, 256);
+        s.clearSpace();
+        s.setSeed(111);
+        s.setRadiationEnabled(false);
+        // Heat conduction intentionally ON (regression test for MaterialCount/ThermalTypes OOB bug!)
+        for (int dy = -20; dy <= 20; ++dy)
+            for (int dx = -20; dx <= 20; ++dx)
+                if (dx * dx + dy * dy <= 20 * 20)
+                    s.spawn(Material::Basalt, 128 + dx, 128 + dy);
+        for (int t = 0; t < 15; ++t) s.step();
+        for (int y = 0; y < 3; ++y)
+            for (int x = -3; x <= 3; ++x)
+                s.spawn(Material::Nitroglycerin, 128 + x, 128 - 22 - y);
+        for (int t = 0; t < 60; ++t) s.step();
+        int nitroAlive = 0;
+        float maxNitroTemp = -999.0f;
+        for (auto h : s.particles().activeHandles()) {
+            if (const auto* p = s.particles().get(h); p && p->material == Material::Nitroglycerin) {
+                ++nitroAlive;
+                maxNitroTemp = std::max(maxNitroTemp, p->temperature);
+            }
+        }
+        CHECK(nitroAlive == 21);
+        CHECK(maxNitroTemp < 40.0f);
+    }
+
+    // 11. Plasma ignites Oil (and other flammable fuels via shared FireOrPlasma burn template).
+    {
+        Simulation s(256, 256);
+        s.clearSpace();
+        s.setSeed(112);
+        s.setRadiationEnabled(false);
+        s.setHeatConductivityScale(0);
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 10; ++x)
+                s.spawn(Material::Oil, 122 + x, 128 + y);
+        for (int x = 120; x <= 134; ++x) {
+            s.spawn(Material::Oxygen, x, 126);
+            s.spawn(Material::Oxygen, x, 125);
+        }
+        s.spawn(Material::Plasma, 125, 127);
+        s.spawn(Material::Plasma, 126, 127);
+        s.spawn(Material::Plasma, 127, 127);
+        for (int t = 0; t < 120; ++t) s.step();
+        int oilLeft = 0;
+        for (auto h : s.particles().activeHandles())
+            if (const auto* p = s.particles().get(h); p && p->material == Material::Oil) ++oilLeft;
+        CHECK(oilLeft < 40);
+    }
+
+    // 12. Fire in a sleeping chunk inside a >15k-scheduled scene never freezes (regression for hasTimedGas).
+    {
+        Simulation s(512, 512);
+        s.clearSpace();
+        s.setSeed(113);
+        s.setRadiationEnabled(false);
+        s.setHeatConductivityScale(0);
+        // Spawn >16k gas particles across the world so scheduled_.size() > 15000
+        for (int y = 0; y < 130; ++y)
+            for (int x = 0; x < 130; ++x)
+                s.spawn(Material::Oxygen, 40 + x * 2, 40 + y * 2);
+        // Spawn a small sleeping rock patch with Fire right inside its chunk
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x)
+                s.spawn(Material::Basalt, 420 + x, 420 + y);
+        for (int t = 0; t < 75; ++t) s.step(); // let the Basalt chunk sleep!
+        for (int x = 0; x < 10; ++x) s.spawn(Material::Fire, 415 + x, 415);
+        for (int t = 0; t < 130; ++t) s.step();
+        int fireStuck = 0;
+        for (auto h : s.particles().activeHandles())
+            if (const auto* p = s.particles().get(h); p && p->material == Material::Fire) ++fireStuck;
+        CHECK(fireStuck == 0);
+    }
+
+    // 13. Obsidian melts into ~70% Lava and ~30% MoltenGlass, and Gallium density sits between Soil and Rock.
+    {
+        CHECK(properties(Material::Gallium).density > properties(Material::Soil).density);
+        CHECK(properties(Material::Gallium).density < properties(Material::Sandstone).density);
+        Simulation s(128, 128);
+        s.clearSpace();
+        s.setSeed(114);
+        s.setRadiationEnabled(false);
+        s.setHeatConductivityScale(0);
+        for (int i = 0; i < 200; ++i) {
+            const int x = 20 + (i % 20) * 4, y = 20 + (i / 20) * 4;
+            s.spawn(Material::Obsidian, x, y);
+            s.setTemperature(x, y, 1500.0f);
+        }
+        s.step();
+        int lava = 0, glass = 0;
+        for (auto h : s.particles().activeHandles()) {
+            if (const auto* p = s.particles().get(h)) {
+                if (p->material == Material::Lava) ++lava;
+                if (p->material == Material::MoltenGlass) ++glass;
+            }
+        }
+        CHECK(lava + glass == 200);
+        CHECK(lava >= 115 && lava <= 165);
+        CHECK(glass >= 35 && glass <= 85);
+    }
+
+    // 14. Methane + Oxygen + Fire burns into CO2 + Steam with pressure.
+    {
+        Simulation s(256, 256);
+        s.clearSpace(); s.setSeed(115); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        for (int y = 0; y < 10; ++y)
+            for (int x = 0; x < 10; ++x)
+                s.spawn(((x + y) & 1) ? Material::Methane : Material::Oxygen, 118 + x, 118 + y);
+        s.spawn(Material::Fire, 123, 117);
+        s.spawn(Material::Fire, 122, 117);
+        for (int t = 0; t < 130; ++t) s.step();
+        int co2 = 0, steam = 0;
+        for (auto h : s.particles().activeHandles()) {
+            if (const auto* p = s.particles().get(h)) {
+                if (p->material == Material::CO2) ++co2;
+                if (p->material == Material::Steam || p->material == Material::Water) ++steam;
+            }
+        }
+        CHECK(co2 >= 4 && steam >= 4);
+    }
+
+    // 15. Sulfur + Hydrogen -> SulfuricAcid (both via Fire and via Platinum catalysis without Fire).
+    {
+        // 15a: With Fire
+        Simulation s1(128, 128);
+        s1.clearSpace(); s1.setSeed(116); s1.setRadiationEnabled(false); s1.setHeatConductivityScale(0);
+        for (int x = 0; x < 6; ++x) s1.spawn(Material::Sulfur, 60 + x, 64);
+        for (int x = 0; x < 8; ++x) s1.spawn(Material::Hydrogen, 59 + x, 62);
+        s1.spawn(Material::Fire, 62, 63); s1.spawn(Material::Fire, 63, 63);
+        for (int t = 0; t < 40; ++t) s1.step();
+        int acid1 = 0;
+        for (auto h : s1.particles().activeHandles())
+            if (const auto* p = s1.particles().get(h); p && p->material == Material::SulfuricAcid) ++acid1;
+        CHECK(acid1 >= 1);
+
+        // 15b: With Platinum catalysis (no Fire!)
+        Simulation s2(128, 128);
+        s2.clearSpace(); s2.setSeed(117); s2.setRadiationEnabled(false); s2.setHeatConductivityScale(0);
+        for (int x = 0; x < 4; ++x) s2.spawn(Material::Platinum, 62 + x, 64);
+        for (int x = 0; x < 6; ++x) s2.spawn(Material::Sulfur, 61 + x, 65);
+        for (int x = 0; x < 6; ++x) s2.spawn(Material::Hydrogen, 61 + x, 63);
+        for (int t = 0; t < 80; ++t) s2.step();
+        int acid2 = 0, plat2 = 0;
+        for (auto h : s2.particles().activeHandles()) {
+            if (const auto* p = s2.particles().get(h)) {
+                if (p->material == Material::SulfuricAcid) ++acid2;
+                if (p->material == Material::Platinum) ++plat2;
+            }
+        }
+        CHECK(plat2 == 4 && acid2 >= 1);
+    }
+
+    // 16. SulfuricAcid eats Wood -> Carbon, resists Glass, and reverts to Sulfur after exhausting its charge.
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(118); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        // Box of Glass holding Wood + SulfuricAcid
+        for (int x = 58; x <= 70; ++x) { s.spawn(Material::Glass, x, 58); s.spawn(Material::Glass, x, 70); }
+        for (int y = 59; y <= 69; ++y) { s.spawn(Material::Glass, 58, y); s.spawn(Material::Glass, 70, y); }
+        for (int y = 60; y <= 68; ++y)
+            for (int x = 60; x <= 68; ++x)
+                s.spawn((x == 64 && y == 64) ? Material::SulfuricAcid : Material::Wood, x, y);
+        for (int t = 0; t < 160; ++t) s.step();
+        int carbon = 0, sulfur = 0, glass = 0;
+        for (auto h : s.particles().activeHandles()) {
+            if (const auto* p = s.particles().get(h)) {
+                if (p->material == Material::Carbon) ++carbon;
+                if (p->material == Material::Sulfur || p->material == Material::MoltenSulfur) ++sulfur;
+                if (p->material == Material::Glass) ++glass;
+            }
+        }
+        CHECK(glass == 48);      // Acid-resistant Glass completely intact!
+        CHECK(carbon >= 3);      // Wood dehydrated into Carbon!
+        CHECK(sulfur == 1);      // Acid reverted back to Sulfur after exhausting 4 charges!
+    }
+
+    // 17. Slurry formation (Clay/HotSand/Soot + Water), Chlorine + Iron rust, and CO2 + Water + Basalt carbonation.
+    {
+        Simulation s(256, 256);
+        s.clearSpace(); s.setSeed(119); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        // Clay + Water
+        for (int x = 0; x < 6; ++x) { s.spawn(Material::Clay, 40 + x, 60); s.spawn(Material::Water, 40 + x, 61); }
+        // Hot Sand + Water
+        for (int x = 0; x < 6; ++x) {
+            s.spawn(Material::Sand, 70 + x, 60); s.setTemperature(70 + x, 60, 95.0f);
+            s.spawn(Material::Water, 70 + x, 61);
+        }
+        // Soot + Water
+        for (int x = 0; x < 6; ++x) { s.spawn(Material::Soot, 100 + x, 60); s.spawn(Material::Water, 100 + x, 61); }
+        // Chlorine + Iron
+        for (int x = 0; x < 8; ++x) {
+            s.spawn(Material::Iron, 130 + x, 60);
+            s.spawn(Material::Chlorine, 130 + x, 59);
+            s.spawn(Material::Chlorine, 130 + x, 61);
+            s.spawn(Material::Chlorine, 130 + x, 58);
+        }
+        // CO2 + Water + Basalt
+        for (int x = 0; x < 10; ++x) {
+            s.spawn(Material::Basalt, 160 + x, 61);
+            s.spawn(Material::Water, 160 + x, 60);
+            s.spawn(Material::CO2, 160 + x, 59);
+            s.spawn(Material::CO2, 160 + x, 58);
+        }
+        for (int t = 0; t < 200; ++t) s.step();
+        int slurry = 0, soil = 0, sandstone = 0;
+        for (auto h : s.particles().activeHandles()) {
+            if (const auto* p = s.particles().get(h)) {
+                if (p->material == Material::Slurry) ++slurry;
+                if (p->material == Material::Soil) ++soil;
+                if (p->material == Material::Sandstone) ++sandstone;
+            }
+        }
+        CHECK(slurry >= 10);
+        CHECK(soil >= 1);
+        CHECK(sandstone >= 1);
+    }
+
+    // 18. Platinum catalysis: Rock cycle, Sabatier, Haber-Bosch, Hot Steam Split, and Lead->Gold Alchemy.
+    {
+        Simulation s(256, 256);
+        s.clearSpace(); s.setSeed(120); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        // Rock cycle: Platinum + Sandstone -> Granite
+        for (int x = 0; x < 4; ++x) { s.spawn(Material::Platinum, 30 + x, 60); s.spawn(Material::Sandstone, 30 + x, 61); }
+        // Sabatier: Platinum + CO2 + H2 -> Methane + Water
+        for (int x = 0; x < 4; ++x) {
+            s.spawn(Material::Platinum, 60 + x, 60);
+            s.spawn(Material::CO2, 60 + x, 59);
+            s.spawn(Material::Hydrogen, 60 + x, 61);
+        }
+        // Haber-Bosch: Platinum + N2 + H2 -> Ammonia
+        for (int x = 0; x < 6; ++x) {
+            s.spawn(Material::Platinum, 90 + x, 60);
+            s.spawn(Material::Nitrogen, 90 + x, 59);
+            s.spawn(Material::Nitrogen, 90 + x, 58);
+            s.spawn(Material::Hydrogen, 90 + x, 61);
+            s.spawn(Material::Hydrogen, 90 + x, 62);
+        }
+        // Hot Steam Splitting: Hot Platinum (>=400 C) + Steam -> H2 + O2
+        for (int x = 0; x < 4; ++x) {
+            s.spawn(Material::Platinum, 120 + x, 60); s.setTemperature(120 + x, 60, 500.0f);
+            s.spawn(Material::Steam, 120 + x, 59); s.spawn(Material::Steam, 120 + x, 61);
+        }
+        // Alchemy: Hot Platinum (>=300 C) + Lead -> Gold
+        for (int x = 0; x < 4; ++x) {
+            s.spawn(Material::Platinum, 150 + x, 60); s.setTemperature(150 + x, 60, 350.0f);
+            s.spawn(Material::Lead, 150 + x, 61);
+        }
+        for (int t = 0; t < 160; ++t) s.step();
+        int graniteOrBeyond = 0, methane = 0, ammonia = 0, oxygen = 0, gold = 0;
+        for (auto h : s.particles().activeHandles()) {
+            if (const auto* p = s.particles().get(h)) {
+                if (p->material == Material::Granite || p->material == Material::Basalt ||
+                    p->material == Material::Olivine || p->material == Material::Pumice) ++graniteOrBeyond;
+                if (p->material == Material::Methane) ++methane;
+                if (p->material == Material::Ammonia) ++ammonia;
+                if (p->material == Material::Oxygen) ++oxygen;
+                if (p->material == Material::Gold) ++gold;
+            }
+        }
+        CHECK(graniteOrBeyond >= 1);
+        CHECK(methane >= 1);
+        CHECK(ammonia >= 2);
+        CHECK(oxygen >= 1);
+        CHECK(gold >= 1);
+    }
+
+    // 19. Molten Gallium embrittles ALL fused solids (e.g. fused Granite & Quartz) back into powder.
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(121); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        for (int x = 0; x < 6; ++x) {
+            s.spawnFused(Material::Granite, 60 + x, 64);
+            s.spawnFused(Material::Quartz, 60 + x, 65);
+            s.spawn(Material::MoltenGallium, 60 + x, 63);
+        }
+        int fusedBefore = 0;
+        for (auto h : s.particles().activeHandles())
+            if (const auto* p = s.particles().get(h); p && p->solidGroup != 0) ++fusedBefore;
+        CHECK(fusedBefore == 12);
+        for (int t = 0; t < 60; ++t) s.step();
+        int fusedAfter = 0, graniteAndQuartz = 0;
+        for (auto h : s.particles().activeHandles()) {
+            if (const auto* p = s.particles().get(h)) {
+                if (p->solidGroup != 0) ++fusedAfter;
+                if (p->material == Material::Granite || p->material == Material::Quartz) ++graniteAndQuartz;
+            }
+        }
+        CHECK(graniteAndQuartz == 12); // Materials conserved!
+        CHECK(fusedAfter < fusedBefore); // Embrittled back into loose powder!
+    }
+
+    // 20. Ammonia + Oxygen burn in ANY state (including Liquid/Solid) into Nitrogen + Water (+ heat).
+    {
+        Simulation s(256, 256);
+        s.clearSpace(); s.setSeed(122); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        // Mix of LiquidAmmonia + SolidOxygen + Fire spark
+        for (int x = 0; x < 6; ++x) {
+            s.spawn(Material::LiquidAmmonia, 120 + x, 128);
+            s.spawn(Material::SolidOxygen, 120 + x, 129);
+        }
+        s.spawn(Material::Fire, 122, 127);
+        s.spawn(Material::Fire, 123, 127);
+        for (int t = 0; t < 110; ++t) s.step();
+        int n2 = 0, h2o = 0;
+        for (auto h : s.particles().activeHandles()) {
+            if (const auto* p = s.particles().get(h)) {
+                if (p->material == Material::Nitrogen) ++n2;
+                if (p->material == Material::Water || p->material == Material::Steam) ++h2o;
+            }
+        }
+        CHECK(n2 >= 1 && h2o >= 1);
+    }
+
+    std::cout << "All 20 reaction system checks passed!\n";
+    return 0;
+}

@@ -104,6 +104,11 @@ inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsign
             return pulse ? rgb(255, 196, 74) : rgb(168 + v, 44 + v / 2, 34 + v / 2);
         }
         case sim::Material::Thermite: {
+            if (fireLife < 0.99f) {
+                // Active exothermic tunnel-burn: blinding incandescent yellow-white.
+                const int flicker = ((int((x + frame * 13U) % 15U) - 7) * 4);
+                return rgb(255, std::clamp(232 + flicker, 190, 255), std::clamp(175 + flicker, 110, 255));
+            }
             const bool spark = ((x + frame * 11U) % 29U) < 2U;
             return spark ? rgb(255, 232, 160) : rgb(196 + v, 98 + v / 2, 46 + v / 2);
         }
@@ -146,7 +151,9 @@ inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsign
         case sim::Material::SolidMethane: return rgb(206+v/2, 166+v/2, 128+v/2);
         case sim::Material::LiquidChlorine: return rgb(138+v/2, 198+v/2, 62+v/2);
         case sim::Material::SolidChlorine: return rgb(176+v/2, 222+v/2, 112+v/2);
-        case sim::Material::GaseousOil: return rgba(164+v/2, 182+v/2, 82+v/2, 74);
+        case sim::Material::GaseousOil: return rgba(58+v/3, 60+v/3, 66+v/3, 78);
+        case sim::Material::GaseousPlatinum: return rgba(224+v/3, 230+v/3, 240+v/3, 76);
+        case sim::Material::GaseousAcid: return rgba(182+v/2, 224+v/2, 68+v/2, 82);
         case sim::Material::GaseousSulfur: return rgba(226+v/2, 188+v/2, 66+v/2, 78);
         case sim::Material::GaseousLead: return rgba(186+v/2, 122+v/2, 108+v/2, 76);
         case sim::Material::GaseousGallium: return rgba(164+v/2, 214+v/2, 188+v/2, 76);
@@ -172,7 +179,26 @@ inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsign
             return rgb(140+v+(flash && x%3==0?45:0),150+v+(flash && x%3==1?45:0),158+v+(flash && x%3==2?45:0));
         }
         case sim::Material::Obsidian: { const int flash=((x+frame)%101<2)?100:0; return rgb(30+v/2+flash,23+v/2+flash,42+v/2+flash); }
-        case sim::Material::FrozenOil: return rgb(160+v,177+v,85+v);
+        case sim::Material::FrozenOil: return rgb(34+v/2, 36+v/2, 42+v/2);
+        case sim::Material::Wood: return rgb(134 + v, 86 + v / 2, 46 + v / 2);
+        case sim::Material::Platinum: {
+            const bool glint = ((x + frame * 5U) % 53U) == 0U;
+            return glint ? rgb(252, 254, 255) : rgb(206 + v / 2, 214 + v / 2, 224 + v / 2);
+        }
+        case sim::Material::MoltenPlatinum: return rgb(232 + v / 2, 218 + v / 2, 206 + v / 2);
+        case sim::Material::Nitroglycerin: {
+            const int accent = (seed % 5 == 0) ? int(std::lround(6*std::sin((liquidFrame + (x%19)*2)*0.261799f))) : 0;
+            return rgb(std::clamp(44 + v / 2 + accent / 2, 0, 255),
+                       std::clamp(198 + v + accent, 0, 255),
+                       std::clamp(72 + v / 2 + accent / 2, 0, 255));
+        }
+        case sim::Material::SulfuricAcid: {
+            const int accent = (seed % 4 == 0) ? int(std::lround(7*std::sin((liquidFrame + (x%17)*2)*0.29f))) : 0;
+            return rgb(std::clamp(172 + v / 2 + accent, 0, 255),
+                       std::clamp(234 + v / 2 + accent, 0, 255),
+                       std::clamp(44 + v / 2, 0, 255));
+        }
+        case sim::Material::FrozenAcid: return rgb(196 + v / 2, 236 + v / 2, 112 + v / 2);
         case sim::Material::Lava: return rgb(235+v,70+v*2,18+v/2);
         case sim::Material::MoltenIron: return rgb(210+v,90+v,35+v);
         case sim::Material::MoltenGold: return rgb(235+v,160+v,35+v);
@@ -189,8 +215,10 @@ inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsign
             return rgb(48 + v / 3 + accent/2, 105 + v + accent, 184 + v / 2 + accent);
         }
         case sim::Material::Oil: {
-            const int accent = (seed % 5 == 0) ? int(std::lround(5*std::sin((liquidFrame + (x%19)*2)*0.261799f))) : 0;
-            return rgb(153 + v + accent, 181 + v + accent, 46 + v / 2 + accent/2);
+            const int accent = (seed % 5 == 0) ? int(std::lround(4*std::sin((liquidFrame + (x%19)*2)*0.261799f))) : 0;
+            return rgb(std::clamp(26 + v / 3 + accent / 2, 0, 255),
+                       std::clamp(28 + v / 3 + accent / 2, 0, 255),
+                       std::clamp(34 + v / 3 + accent, 0, 255));
         }
         case sim::Material::Iron: {
             const int shine = v > 12 ? 38 : v;
@@ -278,6 +306,10 @@ constexpr Element Elements[] = {
     {sim::Material::Chlorine, Gases, "CHLORINE"},
     {sim::Material::Gallium, Powders, "GALLIUM"},
     {sim::Material::Calorite, Radioactive, "CALORITE"},
+    {sim::Material::Wood, Powders, "WOOD"},
+    {sim::Material::Platinum, Powders, "PLATINUM"},
+    {sim::Material::Nitroglycerin, Explosives, "NITRO"},
+    {sim::Material::SulfuricAcid, Liquids, "ACID"},
 };
 
 inline const char* materialName(sim::Material m) {
@@ -333,6 +365,10 @@ inline const char* materialName(sim::Material m) {
         case sim::Material::GaseousOsmium: return "GASEOUS OSMIUM";
         case sim::Material::GaseousAnar: return "GASEOUS ANAR";
         case sim::Material::GaseousGrail: return "GASEOUS GRAIL";
+        case sim::Material::MoltenPlatinum: return "MOLTEN PLATINUM";
+        case sim::Material::GaseousPlatinum: return "GASEOUS PLATINUM";
+        case sim::Material::FrozenAcid: return "FROZEN ACID";
+        case sim::Material::GaseousAcid: return "GASEOUS ACID";
         default: return "UNKNOWN";
     }
 }
@@ -531,7 +567,7 @@ public:
         DrawLine(Sidebar - 1, 0, Sidebar - 1, h, PanelEdge);
         DrawLine(Sidebar, h - Strip, w, h - Strip, PanelEdge);
         label("PLANETOIDS", 16, 14, TextMain, 26);
-        label("0.20.5", 148, 19, Accent, 18);
+        label("0.21.6", 148, 19, Accent, 18);
         label("PALETTE", 16, 51, TextMuted);
         for (int i = 0; i < int(selected.size()); ++i) {
             auto rect = tab(i);

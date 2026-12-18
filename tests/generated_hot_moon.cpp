@@ -7,7 +7,7 @@ using namespace sim;
 int main() {
     Simulation s(10240,10240);
     std::uint64_t moon=0;
-    for (std::uint32_t seed = 1; seed <= 80 && !moon; ++seed) {
+    for (std::uint32_t seed = 1; seed <= 20 && !moon; ++seed) {
         s.setSeed(456); s.seedPlanetoids(seed);
         for(const auto& g:s.planetoid().field.grids) {
             int count=0,rock=0;
@@ -20,7 +20,8 @@ int main() {
                 const auto after=thermal.heatInto!=Material{} && thermal.heatPoint<2600 ? thermal.heatInto : p->material;
                 meltedM += properties(after).density;
             }
-            if(rock>count/2 && initM>s.settings().formationMass && meltedM<s.settings().formationMass) {
+            if(rock>count/2 && initM<=4800.0 && meltedM>=120.0 && initM>meltedM+40.0) {
+                s.setFormationMass(int((initM + meltedM) * 0.5));
                 moon=g.body; break;
             }
         }

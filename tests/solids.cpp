@@ -218,9 +218,11 @@ int main() {
         CHECK(s.spawnFused(Material::Bomb, 60, 40));
         CHECK(s.spawnFused(Material::Nova, 62, 40));
         CHECK(s.spawnFused(Material::Quake, 64, 40));
-        CHECK(s.spawnFused(Material::Thermite, 66, 40));
         CHECK(s.spawnFused(Material::Frost, 68, 40));
         CHECK(s.solidClusterCount() == 0);
+        // Fire-ignited Thermite IS now fuseable!
+        CHECK(s.spawnFused(Material::Thermite, 66, 40));
+        CHECK(s.solidClusterCount() == 1);
         // Paint fused Basalt right on top of an Oxygen pixel -> gas displaced, Basalt fused!
         CHECK(s.spawn(Material::Oxygen, 70, 40));
         CHECK(s.spawnFused(Material::Basalt, 70, 40));
@@ -366,6 +368,79 @@ int main() {
         CHECK(maxDistFromMoon <= 38.0f); // No lagging/stretched fused tail left behind!
     }
 
-    std::cout << "All 14 fused solid checks passed!\n";
+    // 15. Dropping a large fused overhang onto a contacting/translating planetoid does not crash with Invalid contact rebase.
+    {
+        Simulation s(512, 512);
+        s.clearSpace();
+        s.setSeed(202);
+        s.setRadiationEnabled(false);
+        s.setHeatConductivityScale(0);
+        for (int dy = -26; dy <= 26; ++dy)
+            for (int dx = -26; dx <= 26; ++dx)
+                if (dx * dx + dy * dy <= 26 * 26)
+                    s.spawn(Material::Basalt, 256 + dx, 256 + dy);
+        for (int t = 0; t < 20; ++t) s.step();
+        // Drop a wide asymmetric fused overhang right onto the planetoid rim
+        for (int y = 0; y < 5; ++y)
+            for (int x = -14; x <= 14; ++x)
+                s.spawnFused(Material::Granite, 256 + x, 256 - 33 + y);
+        // Also place a small moving body nearby to force contact translation rebases
+        for (int dy = -12; dy <= 12; ++dy)
+            for (int dx = -12; dx <= 12; ++dx)
+                if (dx * dx + dy * dy <= 12 * 12)
+                    s.spawn(Material::Sandstone, 256 + 44 + dx, 256 + dy);
+        for (int t = 0; t < 160; ++t) s.step();
+        CHECK(s.particleCount() > 1000);
+    }
+
+    // 16. Unsupported fused boulder in weak outer gravity never sleeps hovering in mid-air; it falls to the planet.
+    {
+        Simulation s(1024, 1024);
+        s.clearSpace();
+        s.setSeed(203);
+        s.setRadiationEnabled(false);
+        s.setHeatConductivityScale(0);
+        for (int dy = -26; dy <= 26; ++dy)
+            for (int dx = -26; dx <= 26; ++dx)
+                if (dx * dx + dy * dy <= 26 * 26)
+                    s.spawn(Material::Basalt, 512 + dx, 512 + dy);
+        for (int t = 0; t < 15; ++t) s.step();
+        CHECK(s.field().grids.size() == 1);
+        const int startX = 512 + int(s.field().grids.front().inner()) + 28; // just outside inner radius!
+        CHECK(s.spawnBoulder(startX, 512, Material::Granite, 4));
+        for (int t = 0; t < 360; ++t) s.step();
+        float maxBoulderDist = 0.0f;
+        for (auto h : s.particles().activeHandles()) {
+            if (const auto* p = s.particles().get(h); p && p->solidGroup != 0)
+                maxBoulderDist = std::max(maxBoulderDist, std::hypot(float(p->x() - 512), float(p->y() - 512)));
+        }
+        CHECK(maxBoulderDist < float(startX - 512) - 15.0f); // Pulled continuously inward, NOT frozen hovering!
+    }
+
+    // 17. placePlanetoid() gives rolled moons nonzero orbital velocity instead of dropping them straight down.
+    {
+        Simulation s(4096, 4096);
+        s.clearSpace();
+        s.setRadiationEnabled(false);
+        bool sawOrbitingMoon = false;
+        for (std::uint32_t seed = 1; seed <= 40 && !sawOrbitingMoon; ++seed) {
+            s.clearSpace();
+            s.setSeed(seed);
+            if (!s.placePlanetoid(2048, 2048)) continue;
+            if (s.field().grids.size() >= 2) {
+                for (const auto& g : s.field().grids) {
+                    if (g.orbitPrimary != 0) {
+                        const float spd = std::hypot(g.impulse.x, g.impulse.y);
+                        CHECK(spd > 0.05f);
+                        sawOrbitingMoon = true;
+                    }
+                }
+                CHECK(sawOrbitingMoon);
+            }
+        }
+        CHECK(sawOrbitingMoon);
+    }
+
+    std::cout << "All 17 fused solid checks passed!\n";
     return 0;
 }

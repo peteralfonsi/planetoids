@@ -1,5 +1,88 @@
 # Planetoids changelog
 
+## 0.21 Reactions
+
+### 0.21.6
+
+- **Fixed `PLANET` tool moons falling straight down** (`src/Planetoids.cpp`, `tests/solids.cpp`):
+  - Updated `Simulation::placePlanetoid()` to place rolled moons outside `hostInner + estMoonInner + 45 px` and at a safe orbital radius where circular orbital speed stays below `1.0 cell/tick` (matching `seedPlanetoids()`), with evenly spaced angles so `orbit(g, *host)` reliably gives every moon its orbital velocity.
+- **Fixed hovering fused solids & improved solid-heavy planetary impacts** (`src/Solids.cpp`, `src/Thermal.cpp`, `tests/solids.cpp`):
+  - Prevented unsupported fused clusters (`supportCount == 0`) from sleeping in mid-air while under gravity or drifting, woke sleeping clusters immediately on owner transfer (`desiredOwner != c.owner`), and switched sleeping-cluster wake checks from single-tile `tileUnchanged()` to full 1-cell halo `unchanged(..., 1, ...)`.
+  - Added impact-shattering in `Simulation::heatGridContacts()`: fused pixels receiving `≥ 220°C` of direct planetary-impact heating now shatter cleanly back into loose rubble instead of forming rigid hovering slivers over lava craters.
+
+### 0.21.5
+
+- **Cooler Wood combustion** (`src/Reactions.cpp`):
+  - Toned down `Wood` burning temperatures (`1250°C → 700°C` for burning wood, `1100°C → 650°C` for consumed oxygen, `1200°C → 750°C` for sustaining fire) so wood fires burn like a cozy campfire rather than melting rock.
+- **Universal free-gas displacement when painting** (`src/Simulation.hpp`, `src/Solids.cpp`, `src/Brush.hpp`):
+  - Extracted `Simulation::displaceFreeGasAt(x, y, incoming)` and hooked it into `Brush::stroke()` so painting `Fire`, powders, liquids, explosives, fused solids, or different gases inside an atmosphere smoothly displaces existing free gas (moving it to a nearby empty cell or erasing it if packed).
+- **3× more asteroids, mostly stationary** (`src/Planetoids.cpp`):
+  - Increased worldgen free-floating asteroids to `48–84` per `Planetoids` scene (3×), with `70%` starting stationary and `30%` given a gentle initial drift.
+
+### 0.21.4
+
+- **Reaction tuning & new Ammonia combustion** (`src/Reactions.hpp`, `src/Reactions.cpp`, `tests/reactions.cpp`):
+  - Added **`Ammonia + Oxygen` combustion** in **any state** (gas, liquid, or solid via `ReagentMatch::AnyAmmonia` & `AnyOxygen`) ignited by `Fire`/`Plasma`, producing **`Nitrogen` + `Water`** plus heat.
+  - Toned down `Hydrogen + Oxygen → Steam` exothermic heat (`1800°C → 950°C`) and pressure pulse (`6.0/4.0 → 2.5/1.5`).
+  - Extended `MoltenGallium` embrittlement reach (`radius 1 → 2`, `chance 95 → 120`) so it penetrates further into fused structures.
+  - Extended `SulfuricAcid` corrosion reach (`radius 1 → 2`) and added a generic `swapWithReagent1Pct` (`35%`) rule option so acid swaps into dissolved victims instead of stalling in a sand basin.
+  - Slowed Platinum rock-cycling speed by 3× (`15 → 5` per mille).
+- **Free-floating Asteroids at worldgen** (`src/Planetoids.cpp`):
+  - `seedPlanetoids()` now populates open space outside planetoid gravity radii with `16–28` drifting fused asteroids (`2.2–5.2 px` radius): 50% rocky types and 50% eclectic materials (all powders, frozen liquids/gases spawned at appropriate cold temperatures, and fuseable explosives like `Thermite`).
+
+### 0.21.3
+
+- **New element: `ACID` (`SulfuricAcid`, Liquids, with `FrozenAcid` & `GaseousAcid`)** (`src/Types.hpp`, `src/Palette.hpp`, `src/Reactions.*`):
+  - Formed by burning `Sulfur + Hydrogen` (`Fire`/`Plasma`) or via `Platinum` catalysis (`Platinum + Sulfur + Hydrogen → SulfuricAcid + Water` without fire).
+  - Slowly corrodes `Wood` (`→ Carbon`), `Iron`/`Lead`/`Gallium` (`→ Soil/Hydrogen`), rocks & `Clay` (`→ Sand/CO2`), `Soil`/`Slurry` (`→ CO2/Water`), `Ice` (`→ Water`), and `Oil` (`→ Carbon/Smoke`), while `Glass`, `Quartz`, `Obsidian`, `Sulfur`, and noble metals resist it.
+  - Each acid pixel tracks a finite 4-reaction charge (`decrementCharge` in `ReactionOutcome`) and reverts back into `Sulfur` when exhausted.
+- **Expanded combustion, slurry, weathering, catalysis & embrittlement** (`src/Reactions.*`, `tests/reactions.cpp`):
+  - **Combustion:** `Methane + Oxygen` (fast burn → 50% `CO2` / 50% `Steam` + pressure), slow `Carbon`/`Soot` ember burn (`→ CO2`), and `Sulfur + Oxygen` (fire or `≥ 250°C` auto-ignition → `Smoke`).
+  - **Slurry & Weathering:** `Clay + Water → Slurry`, hot `Sand`/`Soil` (`≥ 80°C`) `+ Water → Slurry`, `Soot + Water → Slurry`, `Chlorine + Iron → Soil` rust corrosion, and slow mineral carbonation (`CO2 + Water + Basalt/Olivine → Sandstone`).
+  - **Platinum Catalysis:** Rock-cycle wheel (`Sandstone → Granite → Basalt → Olivine → Pumice → Sandstone`), Sabatier (`CO2 + H2 → Methane + Water`), Haber-Bosch (`N2 + H2 → Ammonia`), hot Steam splitting (`≥ 400°C → H2 + O2`), and Alchemy (`≥ 300°C`: `Lead → Gold`).
+  - **Gallium Embrittlement:** `MoltenGallium` touching any fused solid (`ReagentMatch::AnyFusedSolid`) detaches it back into loose powder (`ReactionOutcomeKind::DetachFused`).
+- **Tufa towers upgrade** (`src/Planetoids.cpp`):
+  - Made clay tufa towers taller (`8–18 px`), wider (`5–7 px` rooted bases tapering smoothly), more frequent (`8–16` per tufa world), and placed them last (after mix passes, caves, boulders, and crystals) so they settle cleanly without getting jolted apart.
+
+### 0.21.2
+
+- **Planetary rings (`5% → 15%`) with orbiting ring boulders** (`src/Planetoids.cpp`, `src/Solids.cpp`, `src/Simulation.hpp`):
+  - Raised planetary ring frequency from `5%` to `15%` and populated rings with both sparse orbiting dust and `6–18` orbiting fused rocky/icy boulders (`1.8–3.6 px` radius).
+  - Updated free-space fused solid clusters (`natural_ && owner < 0`) in `Solids.cpp` to follow the orbital `debrisAcceleration()` field without artificial drag so ring boulders and space asteroids orbit smoothly alongside ring dust.
+- **Obsidian 70/30 melting** (`src/Thermal.cpp`, `tests/reactions.cpp`):
+  - `Obsidian` now melts above `1400°C` into **`Lava` (70%, `Basalt` origin)** or **`MoltenGlass` (30%)**.
+- **Gallium density tuning** (`src/Types.hpp`, `tests/reactions.cpp`):
+  - Lowered `Gallium` (`5.91 → 1.65`) and `MoltenGallium` (`6.10 → 1.70`) densities to sit between `Soil` (`1.45`) and rock (`1.80+`), so low-melting-point gallium forms visible shimmering surface pools instead of sinking to the core.
+
+### 0.21.1
+
+- **Fixed `NITRO` detonating on contact** (`src/Types.hpp`, `tests/reactions.cpp`):
+  - Fixed an off-by-one `MaterialCount` upper bound (`52 → 53`) that caused `Thermal.cpp`'s `thermalCoefficient_` lookup for the highest-ID material (`Nitroglycerin = 52`) to read out of bounds on contact with another particle, spiking its temperature and immediately triggering thermal detonation. `Nitroglycerin` now sits calmly on planets until ignited by `Fire`, `Plasma`, or heat (`≥ 210°C`).
+- **Reusable `Fire`/`Plasma` flammable burn template** (`src/Reactions.hpp`, `src/Reactions.cpp`, `tests/reactions.cpp`):
+  - Added `PrimaryMatch::FireOrPlasma` (automatically indexed under both `Fire` and `Plasma`) and a reusable `makeFlammableBurnRule()` template so `Oil`, `Wood`, and `Hydrogen + Oxygen` (plus future flammable elements) all ignite consistently from either `Fire` or `Plasma`.
+- **Thermite settling & tunneling burn** (`src/Types.hpp`, `src/Reactions.hpp`, `src/Reactions.cpp`, `src/ChunkRenderer.hpp`, `src/Palette.hpp`):
+  - Tuned `Thermite` density (`3.40 → 2.90`) and `stratificationResistance` (`0.15 → 2.50`) so unignited Thermite rests cleanly on rock instead of sinking readily.
+  - Added a generic `PendingTickEffect` exothermic-countdown phase to `ReactionRule`: igniting `Thermite` arms the entire connected mass in the same tick, then burns incandescently for `45–70` ticks while boring/tunneling downward through rock and emitting sparks before turning into white-hot `MoltenIron`.
+- **Fixed `Fire`/`Smoke`/`Plasma` freezing in sleeping chunks** (`src/Simulation.cpp`, `tests/reactions.cpp`):
+  - Marked chunk slices containing timed gases (`Fire`, `Smoke`, `Plasma`) with `hasGas = true` in `Simulation::step()` so `skipChunkThisTick()` never skips them when their underlying chunk sleeps in large scenes (`>15k` scheduled).
+- **Fixed `Invalid contact rebase` crash on local-grid edge** (`src/Translation.cpp`, `tests/solids.cpp`):
+  - When `Simulation::translateContact()` rebases a planetoid's local grid and a stationary edge particle (such as a broken fused-solid fragment on the local grid boundary) falls outside `layer.inBounds()`, it now cleanly hands off to the free layer (`world.free`) at the same world coordinate instead of throwing `std::logic_error("Invalid contact rebase")`.
+
+### 0.21.0
+
+- **Generic table-driven Reaction System** (`src/Reactions.hpp`, `src/Reactions.cpp`, `src/Simulation.*`, `src/Gas.cpp`, `src/Solids.cpp`, `tests/reactions.cpp`):
+  - Implemented a declarative `ReactionRule` table with O(1) material dispatch (`materialHasActiveReactions()`, zero overhead for non-reactive materials), supporting 1-, 2-, and 3-participant (catalytic) reactions, configurable circular neighborhood radii (`1–4`), temperature thresholds, per-tick probabilities, delayed/countdown transformations (`Particle::pendingReaction`), chain propagation (`chainSpread` + `chainDepth`), fused-solid detachment, and an event-trigger API (`Simulation::triggerReaction(handle, reactionId, delayTicks)`) for future life/event hooks.
+  - Unified all existing countdown transformations (`Fire`, `Smoke`, `Plasma`, and ephemeral comet tails) into the reaction system.
+  - Added sparse-gas combustion (`Fire + Hydrogen + Oxygen` within radius 3 → `Fire` decaying into **`Steam`** rather than smoke).
+- **New elements** (`src/Types.hpp`, `src/Palette.hpp`, `src/Reactions.cpp`):
+  - **`WOOD`** (Powders, fuseable): burns at a medium pace in the presence of `Oxygen` (radius 4) into **75% CO2 / 25% Steam**, spontaneously ignites in `Oxygen` above `320°C`, and pyrolyzes into `Carbon` above `500°C` in the absence of oxygen.
+  - **`PLATINUM`** (Powders, rock-like density `2.75`, with molten/gaseous phases): catalyzes `Oil + Oxygen → CO2 + CO2` without being consumed.
+  - **`NITRO`** (`Nitroglycerin`, Explosives, green liquid): burns rapidly across connected pools over multiple ticks when ignited by `Fire`/`Plasma` or heat (`≥ 210°C`) without needing oxygen, releasing medium heat, medium pressure, and abundant `Fire`.
+- **Element tweaks** (`src/Palette.hpp`, `src/Types.hpp`, `src/Reactions.cpp`, `src/Simulation.cpp`):
+  - **`OIL`**: recolored from olive-green to black crude oil; now burns slowly when ignited by `Fire` in the presence of `Oxygen`.
+  - **`THERMITE`**: now behaves as a normal (fuseable!) powder until ignited by `Fire`/`Plasma` or heat (`≥ 550°C`), at which point the entire connected mass detonates within ~1 tick into superheated `MoltenIron` + `Fire` without needing oxygen.
+  - **`FIRE`**: now decays into `Smoke` **50% of the time** and vanishes the other 50% (unless carrying a reaction-specific decay like Steam or Wood CO2/Steam).
+
 ## 0.20 Fused solids
 
 ### 0.20.5

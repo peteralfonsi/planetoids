@@ -32,6 +32,7 @@ enum class Material : std::int16_t {
     Fire=36, Smoke=37, Soot=38, Bomb=39, Plasma=40, Nova=41,
     Ammonia=42, Methane=43, Chlorine=44, Gallium=45, Calorite=46,
     Quake=47, Thermite=48, Frost=49,
+    Wood=50, Platinum=51, Nitroglycerin=52, SulfuricAcid=53,
     FrozenOil=-1, MoltenIron=-2, MoltenGold=-3, MoltenGlass=-4,
     MoltenPumice=-5, MoltenQuartz=-6, MoltenAnar=-7, MoltenCarbon=-8,
     MoltenSlurry=-9, MoltenClay=-10, MoltenGrail=-11,
@@ -46,12 +47,15 @@ enum class Material : std::int16_t {
     GaseousRock=-41, GaseousPumice=-42, GaseousClay=-43, GaseousSlurry=-44,
     GaseousCarbon=-45, GaseousIridium=-46, GaseousOsmium=-47, GaseousAnar=-48,
     GaseousGrail=-49,
+    MoltenPlatinum=-50, GaseousPlatinum=-51,
+    FrozenAcid=-52, GaseousAcid=-53,
 };
 // Photon uses the next element number but lives in the radiation layer,
 // not the material grid. Reserve the ID so later materials cannot reuse it.
 inline constexpr int PhotonElementId = 24;
-inline constexpr int MaterialCount = 49;
-inline constexpr int MinMaterialId = -49;
+// Exclusive upper bound (max positive Material ID + 1) so MaterialCount + (-MinMaterialId) covers all IDs.
+inline constexpr int MaterialCount = 54;
+inline constexpr int MinMaterialId = -53;
 inline constexpr int materialId(Material m) { return static_cast<int>(m); }
 inline constexpr bool repelledByGravity(Material m) {
     return m == Material::Anar || m == Material::MoltenAnar || m == Material::GaseousAnar;
@@ -62,7 +66,8 @@ inline constexpr bool isSolid(Material material) {
 }
 
 inline constexpr bool isGas(Material material) {
-    if (material <= Material::GaseousOil && material >= Material::GaseousGrail) return true;
+    if (material == Material::GaseousPlatinum || material == Material::GaseousAcid ||
+        (material <= Material::GaseousOil && material >= Material::GaseousGrail)) return true;
     switch (material) {
         case Material::Steam: case Material::Oxygen: case Material::Nitrogen:
         case Material::Hydrogen: case Material::CO2: case Material::Helium:
@@ -87,7 +92,8 @@ inline constexpr bool isGasGiantGas(Material material) {
 
 inline constexpr bool isLiquid(Material material) {
     if (material == Material::Water || material == Material::Oil || material == Material::Lava ||
-        material == Material::MoltenGallium ||
+        material == Material::MoltenGallium || material == Material::MoltenPlatinum ||
+        material == Material::Nitroglycerin || material == Material::SulfuricAcid ||
         (material <= Material::MoltenIron && material >= Material::MoltenSulfur)) return true;
     switch (material) {
         case Material::LiquidOxygen: case Material::LiquidNitrogen:
@@ -169,15 +175,23 @@ inline constexpr MaterialProperties properties(Material material) {
         case Material::Bomb: return {1.50f, 0.72f, 0.25f, 30.0f};
         case Material::Nova: return {1.50f, 0.75f, 0.25f, 30.0f};
         case Material::Quake: return {4.20f, 0.80f, 0.12f, 25.0f};
-        case Material::Thermite: return {3.40f, 0.78f, 0.15f, 28.0f};
+        case Material::Thermite: return {2.90f, 0.76f, 2.50f, 34.0f};
         case Material::Frost: return {1.60f, 0.74f, 0.25f, 30.0f};
+        case Material::Wood: return {0.70f, 0.70f, 1.60f, 34.0f};
+        case Material::Platinum: return {2.75f, 0.72f, 3.50f, 35.0f};
+        case Material::MoltenPlatinum: return {2.65f, 0.45f, 0.20f, 0.0f, 0.04f};
+        case Material::GaseousPlatinum: return {0.32f, 0.35f, 0.0f, 0.0f, 0.0f};
+        case Material::Nitroglycerin: return {1.60f, 0.45f, 0.25f, 0.0f, 0.04f};
+        case Material::SulfuricAcid: return {1.84f, 0.44f, 0.22f, 0.0f, 0.04f};
+        case Material::FrozenAcid: return {1.95f, 0.65f, 1.4f, 32.0f};
+        case Material::GaseousAcid: return {0.28f, 0.34f, 0.0f, 0.0f, 0.0f};
         case Material::Plasma: return {0.015f, 0.55f, 0.0f, 0.0f, 0.0f};
         case Material::Ammonia: return {0.072f, 0.32f, 0.0f, 0.0f, 0.0f};
         case Material::Methane: return {0.068f, 0.32f, 0.0f, 0.0f, 0.0f};
         case Material::Chlorine: return {0.26f, 0.35f, 0.0f, 0.0f, 0.0f};
-        case Material::Gallium: return {5.91f, 0.72f, 4.2f, 32.0f};
+        case Material::Gallium: return {1.65f, 0.72f, 2.2f, 32.0f};
         case Material::Calorite: return {3.20f, 0.72f, 2.0f, 32.0f};
-        case Material::MoltenGallium: return {6.10f, 0.45f, 0.20f, 0.0f, 0.05f};
+        case Material::MoltenGallium: return {1.70f, 0.45f, 0.20f, 0.0f, 0.05f};
         case Material::LiquidOxygen: return {1.14f, 0.48f, 0.24f, 0.0f, 0.08f};
         case Material::SolidOxygen: return {1.43f, 0.65f, 1.2f, 30.0f};
         case Material::LiquidNitrogen: return {0.81f, 0.48f, 0.24f, 0.0f, 0.08f};
@@ -329,6 +343,14 @@ inline constexpr ThermalProperties thermalProperties(Material m) {
         case Material::Quake: return {.5f,1.0f,10001,-274,{},{},20.f};
         case Material::Thermite: return {.8f,1.2f,10001,-274,{},{},20.f};
         case Material::Frost: return {.65f,1.8f,10001,-274,{},{},-120.f};
+        case Material::Wood: return {.08f,1.70f,500,-274,Material::Carbon,{},20.f};
+        case Material::Platinum: return {71.6f,.133f,1768,-274,Material::MoltenPlatinum,{},20.f};
+        case Material::MoltenPlatinum: return {55.f,.18f,3825,1768,Material::GaseousPlatinum,Material::Platinum,1850.f};
+        case Material::GaseousPlatinum: return {.08f,.18f,10001,3825,{},Material::MoltenPlatinum,3950.f};
+        case Material::Nitroglycerin: return {.12f,1.50f,10001,-274,{},{},20.f};
+        case Material::SulfuricAcid: return {.35f,1.42f,337,-15,Material::GaseousAcid,Material::FrozenAcid,20.f};
+        case Material::FrozenAcid: return {.55f,1.20f,-15,-274,Material::SulfuricAcid,{},-30.f};
+        case Material::GaseousAcid: return {.03f,1.10f,10001,337,{},Material::SulfuricAcid,380.f};
         case Material::Plasma: return {.80f,60.0f,10001,-274,{},{},8000.f};
         case Material::Oil: return {.15f,1.9f,300,-30,Material::GaseousOil,Material::FrozenOil};
         case Material::Iron: return {80.f,.45f,1538,-274,Material::MoltenIron};
@@ -359,6 +381,7 @@ struct OpticalProperties { float transmission, scattering; };
 inline constexpr OpticalProperties opticalProperties(Material m) {
     switch(m) {
         case Material::Water: return {.85f,.03f};
+        case Material::SulfuricAcid: return {.65f,.06f};
         case Material::Oil: return {.7f,.04f};
         case Material::Ice: return {.7f,.1f};
         case Material::Glass: case Material::MoltenGlass: return {.9f,.04f};
@@ -424,7 +447,6 @@ inline constexpr bool isFuseable(Material m) {
         case Material::Bomb:
         case Material::Nova:
         case Material::Quake:
-        case Material::Thermite:
         case Material::Frost:
             return false;
         default:
@@ -443,15 +465,16 @@ inline constexpr float fractureStrength(Material m) {
         case Material::SolidChlorine: case Material::FrozenOil:
             return 22.0f;
         case Material::Sand: case Material::Soil: case Material::Slurry:
-        case Material::Sandstone: case Material::Clay:
+        case Material::Sandstone: case Material::Clay: case Material::Wood:
             return 36.0f;
         case Material::Obsidian: case Material::Quartz: case Material::Carbon:
         case Material::Granite: case Material::Basalt: case Material::Olivine:
         case Material::Anar: case Material::Cryolite: case Material::Calorite:
-        case Material::Bremsstrahlite:
+        case Material::Bremsstrahlite: case Material::Thermite:
             return 58.0f;
         case Material::Iron: case Material::Gold: case Material::Lead:
         case Material::Gallium: case Material::Iridium: case Material::Osmium:
+        case Material::Platinum:
             return 95.0f;
         default:
             return 42.0f;

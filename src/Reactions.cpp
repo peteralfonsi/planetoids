@@ -1,0 +1,1134 @@
+#include "Reactions.hpp"
+#include "Simulation.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <vector>
+
+namespace sim {
+
+namespace {
+
+constexpr int MatIndexOffset = -MinMaterialId;
+constexpr int MatIndexSpan = MaterialCount - MinMaterialId + 1;
+
+// Reusable template for any flammable material ignited by Fire or Plasma in the
+// presence of Oxygen (e.g. Wood, Oil, Carbon, Soot, Sulfur, and future fuels).
+ReactionRule makeFlammableBurnRule(ReactionId id, const char* name, Material fuel,
+                                   int fuelRadius, int oxygenRadius,
+                                   std::uint16_t chancePerMille, ReactionId decayRuleId,
+                                   float burnTemp, int delayMin, int delayMax,
+                                   bool detachFused = true) {
+    return ReactionRule{
+        .id = id,
+        .name = name,
+        .primary = Material::Fire,
+        .primaryMatch = ReagentMatch::FireOrPlasma,
+        .chancePerMille = chancePerMille,
+        .primaryOutcome = {
+            .kind = ReactionOutcomeKind::Keep,
+            .minTemp = 1200.0f,
+        },
+        .reagent1 = {
+            .match = ReagentMatch::Exact,
+            .material = fuel,
+            .radius = fuelRadius,
+            .outcome = {
+                .kind = ReactionOutcomeKind::TransformArm,
+                .matA = Material::Fire,
+                .minTemp = burnTemp,
+                .pendingRuleId = decayRuleId,
+                .delayMin = delayMin,
+                .delayMax = delayMax,
+                .detachFused = detachFused,
+            },
+        },
+        .reagent2 = {
+            .match = ReagentMatch::Exact,
+            .material = Material::Oxygen,
+            .radius = oxygenRadius,
+            .outcome = {
+                .kind = ReactionOutcomeKind::TransformArm,
+                .matA = Material::Fire,
+                .minTemp = 1100.0f,
+                .pendingRuleId = RxFireDecaySmoke,
+                .delayMin = 25,
+                .delayMax = 50,
+            },
+        },
+    };
+}
+
+// Reusable template for Platinum-catalyzed rock cycle transmutations.
+ReactionRule makePlatinumRockRule(ReactionId id, const char* name, Material from, Material to) {
+    return ReactionRule{
+        .id = id,
+        .name = name,
+        .primary = Material::Platinum,
+        .chancePerMille = 5,
+        .primaryOutcome = { .kind = ReactionOutcomeKind::Keep },
+        .reagent1 = {
+            .match = ReagentMatch::Exact,
+            .material = from,
+            .radius = 2,
+            .outcome = {
+                .kind = ReactionOutcomeKind::Transform,
+                .matA = to,
+                .detachFused = false,
+            },
+        },
+    };
+}
+
+// Reusable template for Sulfuric Acid corrosion (consumes 1 reaction charge per hit;
+// after 4 reactions, the acid pixel reverts to Sulfur; reaches radius 2 and can swap
+// positions with dissolved victims so it tunnels through sand/crusts!).
+ReactionRule makeAcidRule(ReactionId id, const char* name, Material victim,
+                          Material prodA, Material prodB, std::uint8_t prodAChance,
+                          std::uint16_t chancePerMille, float deltaTemp = 15.0f) {
+    return ReactionRule{
+        .id = id,
+        .name = name,
+        .primary = Material::SulfuricAcid,
+        .chancePerMille = chancePerMille,
+        .swapWithReagent1Pct = 35,
+        .primaryOutcome = {
+            .kind = ReactionOutcomeKind::Keep,
+            .deltaTemp = deltaTemp,
+            .decrementCharge = true,
+            .defaultCharge = 4,
+            .exhaustedMat = Material::Sulfur,
+        },
+        .reagent1 = {
+            .match = ReagentMatch::Exact,
+            .material = victim,
+            .radius = 2,
+            .outcome = {
+                .kind = ReactionOutcomeKind::Transform,
+                .matA = prodA,
+                .matB = prodB,
+                .matAChance = prodAChance,
+                .deltaTemp = deltaTemp,
+                .detachFused = true,
+            },
+        },
+    };
+}
+
+// Build the master table of all reactions (countdown/event-only + active rules).
+const std::array<ReactionRule, RxCount>& makeReactionTable() {
+    static const std::array<ReactionRule, RxCount> table = [] {
+        std::array<ReactionRule, RxCount> t{};
+
+        // --- Event-only / countdown transformations ---
+        t[RxFireDecaySmoke] = ReactionRule{
+            .id = RxFireDecaySmoke,
+            .name = "Fire decay (50% Smoke / 50% vanish)",
+            .primary = Material::Fire,
+            .eventOnly = true,
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::Transform,
+                .matA = Material::Smoke,
+                .matB = Material{},
+                .matAChance = 50,
+            },
+        };
+        t[RxFireDecaySteam] = ReactionRule{
+            .id = RxFireDecaySteam,
+            .name = "H2+O2 fire decay (Steam)",
+            .primary = Material::Fire,
+            .eventOnly = true,
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::Transform,
+                .matA = Material::Steam,
+                .matAChance = 100,
+                .minTemp = 160.0f,
+            },
+        };
+        t[RxFireDecayWood] = ReactionRule{
+            .id = RxFireDecayWood,
+            .name = "Wood fire decay (75% CO2 / 25% Steam)",
+            .primary = Material::Fire,
+            .eventOnly = true,
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::Transform,
+                .matA = Material::CO2,
+                .matB = Material::Steam,
+                .matAChance = 75,
+                .minTemp = 160.0f,
+            },
+        };
+        t[RxFireDecayOil] = ReactionRule{
+            .id = RxFireDecayOil,
+            .name = "Oil fire decay (65% Smoke / 35% CO2)",
+            .primary = Material::Fire,
+            .eventOnly = true,
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::Transform,
+                .matA = Material::Smoke,
+                .matB = Material::CO2,
+                .matAChance = 65,
+                .minTemp = 180.0f,
+            },
+        };
+        t[RxFireDecayMethane] = ReactionRule{
+            .id = RxFireDecayMethane,
+            .name = "Methane fire decay (50% CO2 / 50% Steam)",
+            .primary = Material::Fire,
+            .eventOnly = true,
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::Transform,
+                .matA = Material::CO2,
+                .matB = Material::Steam,
+                .matAChance = 50,
+                .minTemp = 160.0f,
+            },
+        };
+        t[RxFireDecayCO2] = ReactionRule{
+            .id = RxFireDecayCO2,
+            .name = "Carbon/Soot ember decay (CO2)",
+            .primary = Material::Fire,
+            .eventOnly = true,
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::Transform,
+                .matA = Material::CO2,
+                .matAChance = 100,
+                .minTemp = 200.0f,
+            },
+        };
+        t[RxFireDecaySulfur] = ReactionRule{
+            .id = RxFireDecaySulfur,
+            .name = "Sulfur fire decay (Smoke)",
+            .primary = Material::Fire,
+            .eventOnly = true,
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::Transform,
+                .matA = Material::Smoke,
+                .matAChance = 100,
+                .minTemp = 180.0f,
+            },
+        };
+        t[RxFireDecayNitrogen] = ReactionRule{
+            .id = RxFireDecayNitrogen,
+            .name = "Ammonia fire decay (Nitrogen)",
+            .primary = Material::Fire,
+            .eventOnly = true,
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::Transform,
+                .matA = Material::Nitrogen,
+                .matAChance = 100,
+                .minTemp = 90.0f,
+            },
+        };
+        t[RxFireDecayWater] = ReactionRule{
+            .id = RxFireDecayWater,
+            .name = "Ammonia+O2 fire decay (Water)",
+            .primary = Material::Fire,
+            .eventOnly = true,
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::Transform,
+                .matA = Material::Water,
+                .matAChance = 100,
+                .minTemp = 65.0f,
+            },
+        };
+        t[RxSmokeDecay] = ReactionRule{
+            .id = RxSmokeDecay,
+            .name = "Smoke decay (95% CO2 / 5% Soot)",
+            .primary = Material::Smoke,
+            .eventOnly = true,
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::Transform,
+                .matA = Material::CO2,
+                .matB = Material::Soot,
+                .matAChance = 95,
+            },
+        };
+        t[RxPlasmaDecay] = ReactionRule{
+            .id = RxPlasmaDecay,
+            .name = "Plasma dissipation",
+            .primary = Material::Plasma,
+            .eventOnly = true,
+            .primaryOutcome = { .kind = ReactionOutcomeKind::Erase },
+        };
+        t[RxCometTailDecay] = ReactionRule{
+            .id = RxCometTailDecay,
+            .name = "Comet tail dissipation",
+            .primary = Material{},
+            .eventOnly = true,
+            .primaryOutcome = { .kind = ReactionOutcomeKind::Erase },
+        };
+        t[RxThermiteBurn] = ReactionRule{
+            .id = RxThermiteBurn,
+            .name = "Thermite tunneling burn -> MoltenIron",
+            .primary = Material::Thermite,
+            .eventOnly = true,
+            .chainSpread = true,
+            .chainDepth = 64,
+            .pendingTick = {
+                .selfMinTemp = 2680.0f,
+                .heatRadius = 2.25f,
+                .heatTargetTemp = 2680.0f,
+                .heatStep = 280.0f,
+                .pressurePulse = 3.5f,
+                .fireChancePct = 10,
+                .fireTemp = 2400.0f,
+            },
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::Transform,
+                .matA = Material::MoltenIron,
+                .matAChance = 100,
+                .minTemp = 2650.0f,
+                .pressurePulse = 6.0f,
+                .detachFused = true,
+                .extraFireCount = 1,
+                .extraFireTemp = 2400.0f,
+                .heatBurstRadius = 2.5f,
+                .heatBurstTemp = 2700.0f,
+            },
+        };
+        t[RxNitroDetonate] = ReactionRule{
+            .id = RxNitroDetonate,
+            .name = "Nitroglycerin rapid burn -> Fire + pressure",
+            .primary = Material::Nitroglycerin,
+            .eventOnly = true,
+            .chainSpread = true,
+            .chainDepth = 2,
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::TransformArm,
+                .matA = Material::Fire,
+                .matAChance = 100,
+                .minTemp = 2200.0f,
+                .pressurePulse = 55.0f,
+                .pendingRuleId = RxFireDecaySmoke,
+                .delayMin = 35,
+                .delayMax = 75,
+                .detachFused = true,
+                .extraFireCount = 3,
+                .extraFireTemp = 2200.0f,
+                .heatBurstRadius = 2.2f,
+                .heatBurstTemp = 1600.0f,
+            },
+        };
+
+        // --- Combustion & Explosives ---
+        t[RxHydrogenBurn] = ReactionRule{
+            .id = RxHydrogenBurn,
+            .name = "Hydrogen + Oxygen combustion",
+            .primary = Material::Fire,
+            .primaryMatch = ReagentMatch::FireOrPlasma,
+            .chancePerMille = 800,
+            .primaryOutcome = { .kind = ReactionOutcomeKind::Keep, .minTemp = 950.0f, .pressurePulse = 2.5f },
+            .reagent1 = {
+                .match = ReagentMatch::Exact, .material = Material::Hydrogen, .radius = 3,
+                .outcome = {
+                    .kind = ReactionOutcomeKind::TransformArm, .matA = Material::Fire,
+                    .minTemp = 950.0f, .pressurePulse = 1.5f,
+                    .pendingRuleId = RxFireDecaySteam, .delayMin = 30, .delayMax = 55,
+                },
+            },
+            .reagent2 = {
+                .match = ReagentMatch::Exact, .material = Material::Oxygen, .radius = 3,
+                .outcome = {
+                    .kind = ReactionOutcomeKind::TransformArm, .matA = Material::Fire,
+                    .minTemp = 950.0f,
+                    .pendingRuleId = RxFireDecaySteam, .delayMin = 30, .delayMax = 55,
+                },
+            },
+        };
+        t[RxMethaneBurn] = ReactionRule{
+            .id = RxMethaneBurn,
+            .name = "Methane + Oxygen combustion",
+            .primary = Material::Fire,
+            .primaryMatch = ReagentMatch::FireOrPlasma,
+            .chancePerMille = 720,
+            .primaryOutcome = { .kind = ReactionOutcomeKind::Keep, .minTemp = 1650.0f, .pressurePulse = 8.0f },
+            .reagent1 = {
+                .match = ReagentMatch::Exact, .material = Material::Methane, .radius = 3,
+                .outcome = {
+                    .kind = ReactionOutcomeKind::TransformArm, .matA = Material::Fire,
+                    .minTemp = 1650.0f, .pressurePulse = 6.0f,
+                    .pendingRuleId = RxFireDecayMethane, .delayMin = 35, .delayMax = 65,
+                },
+            },
+            .reagent2 = {
+                .match = ReagentMatch::Exact, .material = Material::Oxygen, .radius = 3,
+                .outcome = {
+                    .kind = ReactionOutcomeKind::TransformArm, .matA = Material::Fire,
+                    .minTemp = 1600.0f,
+                    .pendingRuleId = RxFireDecayMethane, .delayMin = 35, .delayMax = 65,
+                },
+            },
+        };
+        t[RxAmmoniaBurn] = ReactionRule{
+            .id = RxAmmoniaBurn,
+            .name = "Ammonia + Oxygen combustion (any state -> Nitrogen + Water)",
+            .primary = Material::Fire,
+            .primaryMatch = ReagentMatch::FireOrPlasma,
+            .chancePerMille = 450,
+            .primaryOutcome = { .kind = ReactionOutcomeKind::Keep, .deltaTemp = 120.0f, .minTemp = 950.0f, .pressurePulse = 2.5f },
+            .reagent1 = {
+                .match = ReagentMatch::AnyAmmonia, .radius = 3,
+                .outcome = {
+                    .kind = ReactionOutcomeKind::TransformArm, .matA = Material::Fire,
+                    .deltaTemp = 180.0f, .minTemp = 850.0f,
+                    .pendingRuleId = RxFireDecayNitrogen, .delayMin = 28, .delayMax = 52, .detachFused = true,
+                },
+            },
+            .reagent2 = {
+                .match = ReagentMatch::AnyOxygen, .radius = 3,
+                .outcome = {
+                    .kind = ReactionOutcomeKind::TransformArm, .matA = Material::Fire,
+                    .deltaTemp = 180.0f, .minTemp = 850.0f,
+                    .pendingRuleId = RxFireDecayWater, .delayMin = 28, .delayMax = 52, .detachFused = true,
+                },
+            },
+        };
+        // Sulfur + Fire/Plasma + Hydrogen -> SulfuricAcid + Steam (checked on Sulfur before Fire burns it to Smoke)
+        t[RxSulfurAcidBurn] = ReactionRule{
+            .id = RxSulfurAcidBurn,
+            .name = "Sulfur + Hydrogen combustion -> SulfuricAcid",
+            .primary = Material::Sulfur,
+            .chancePerMille = 350,
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::Transform,
+                .matA = Material::SulfuricAcid,
+                .minTemp = 140.0f,
+                .detachFused = true,
+            },
+            .reagent1 = {
+                .match = ReagentMatch::FireOrPlasma, .radius = 2,
+                .outcome = { .kind = ReactionOutcomeKind::Keep },
+            },
+            .reagent2 = {
+                .match = ReagentMatch::Exact, .material = Material::Hydrogen, .radius = 4,
+                .outcome = { .kind = ReactionOutcomeKind::Transform, .matA = Material::Steam, .minTemp = 160.0f },
+            },
+        };
+        t[RxSulfurFireBurn] = makeFlammableBurnRule(
+            RxSulfurFireBurn, "Sulfur combustion (Fire/Plasma + Oxygen)",
+            Material::Sulfur, 2, 4, 90, RxFireDecaySulfur, 1150.0f, 45, 85, true);
+        t[RxSulfurAutoIgnite] = ReactionRule{
+            .id = RxSulfurAutoIgnite,
+            .name = "Sulfur spontaneous ignition (>=250 C + Oxygen)",
+            .primary = Material::Sulfur,
+            .minTemp = 250.0f,
+            .chancePerMille = 100,
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::TransformArm, .matA = Material::Fire,
+                .minTemp = 1150.0f, .pendingRuleId = RxFireDecaySulfur, .delayMin = 45, .delayMax = 85,
+            },
+            .reagent1 = {
+                .match = ReagentMatch::Exact, .material = Material::Oxygen, .radius = 4,
+                .outcome = {
+                    .kind = ReactionOutcomeKind::TransformArm, .matA = Material::Fire,
+                    .minTemp = 1000.0f, .pendingRuleId = RxFireDecaySmoke, .delayMin = 25, .delayMax = 50,
+                },
+            },
+        };
+        t[RxWoodFireBurn] = makeFlammableBurnRule(
+            RxWoodFireBurn, "Wood combustion (Fire/Plasma + Oxygen)",
+            Material::Wood, 2, 4, 160, RxFireDecayWood, 700.0f, 45, 85, true);
+        t[RxWoodFireBurn].primaryOutcome.minTemp = 750.0f;
+        t[RxWoodFireBurn].reagent2.outcome.minTemp = 650.0f;
+        t[RxWoodAutoIgnite] = ReactionRule{
+            .id = RxWoodAutoIgnite,
+            .name = "Wood spontaneous ignition (heat + Oxygen)",
+            .primary = Material::Wood,
+            .minTemp = 320.0f,
+            .chancePerMille = 120,
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::TransformArm, .matA = Material::Fire,
+                .minTemp = 700.0f, .pendingRuleId = RxFireDecayWood, .delayMin = 45, .delayMax = 85, .detachFused = true,
+            },
+            .reagent1 = {
+                .match = ReagentMatch::Exact, .material = Material::Oxygen, .radius = 4,
+                .outcome = {
+                    .kind = ReactionOutcomeKind::TransformArm, .matA = Material::Fire,
+                    .minTemp = 650.0f, .pendingRuleId = RxFireDecaySmoke, .delayMin = 25, .delayMax = 50,
+                },
+            },
+        };
+        t[RxOilFireBurn] = makeFlammableBurnRule(
+            RxOilFireBurn, "Oil combustion (slow, Fire/Plasma + Oxygen)",
+            Material::Oil, 2, 4, 80, RxFireDecayOil, 1350.0f, 55, 100, false);
+        t[RxCarbonFireBurn] = makeFlammableBurnRule(
+            RxCarbonFireBurn, "Carbon slow ember burn (Fire/Plasma + Oxygen)",
+            Material::Carbon, 2, 4, 40, RxFireDecayCO2, 1500.0f, 70, 120, true);
+        t[RxSootFireBurn] = makeFlammableBurnRule(
+            RxSootFireBurn, "Soot slow ember burn (Fire/Plasma + Oxygen)",
+            Material::Soot, 2, 4, 55, RxFireDecayCO2, 1400.0f, 60, 100, true);
+
+        t[RxNitroFire] = ReactionRule{
+            .id = RxNitroFire,
+            .name = "Nitroglycerin ignition (Fire/Plasma)",
+            .primary = Material::Nitroglycerin,
+            .chancePerMille = 1000,
+            .chainSpread = true,
+            .chainDepth = 2,
+            .primaryOutcome = { .kind = ReactionOutcomeKind::ArmPending, .pendingRuleId = RxNitroDetonate, .delayMin = 1, .delayMax = 3 },
+            .reagent1 = { .match = ReagentMatch::FireOrPlasma, .radius = 2, .outcome = { .kind = ReactionOutcomeKind::Keep } },
+        };
+        t[RxNitroHeat] = ReactionRule{
+            .id = RxNitroHeat,
+            .name = "Nitroglycerin thermal detonation",
+            .primary = Material::Nitroglycerin,
+            .minTemp = 210.0f,
+            .chancePerMille = 600,
+            .chainSpread = true,
+            .chainDepth = 2,
+            .primaryOutcome = { .kind = ReactionOutcomeKind::ArmPending, .pendingRuleId = RxNitroDetonate, .delayMin = 1, .delayMax = 3 },
+        };
+        t[RxThermiteFire] = ReactionRule{
+            .id = RxThermiteFire,
+            .name = "Thermite ignition (Fire/Plasma)",
+            .primary = Material::Thermite,
+            .chancePerMille = 1000,
+            .chainSpread = true,
+            .chainDepth = 64,
+            .primaryOutcome = { .kind = ReactionOutcomeKind::ArmPending, .pendingRuleId = RxThermiteBurn, .delayMin = 45, .delayMax = 70, .detachFused = true },
+            .reagent1 = { .match = ReagentMatch::FireOrPlasma, .radius = 2, .outcome = { .kind = ReactionOutcomeKind::Keep } },
+        };
+        t[RxThermiteHeat] = ReactionRule{
+            .id = RxThermiteHeat,
+            .name = "Thermite thermal ignition",
+            .primary = Material::Thermite,
+            .minTemp = 550.0f,
+            .chancePerMille = 1000,
+            .chainSpread = true,
+            .chainDepth = 64,
+            .primaryOutcome = { .kind = ReactionOutcomeKind::ArmPending, .pendingRuleId = RxThermiteBurn, .delayMin = 45, .delayMax = 70, .detachFused = true },
+        };
+
+        // --- Slurry, Corrosion & Mineral Carbonation ---
+        t[RxWaterClaySlurry] = ReactionRule{
+            .id = RxWaterClaySlurry,
+            .name = "Clay + Water -> Slurry",
+            .primary = Material::Clay,
+            .chancePerMille = 10,
+            .primaryOutcome = { .kind = ReactionOutcomeKind::Transform, .matA = Material::Slurry, .detachFused = true },
+            .reagent1 = {
+                .match = ReagentMatch::Exact, .material = Material::Water, .radius = 1,
+                .outcome = { .kind = ReactionOutcomeKind::Transform, .matA = Material::Slurry },
+            },
+        };
+        t[RxHotSandSlurry] = ReactionRule{
+            .id = RxHotSandSlurry,
+            .name = "Hot Sand (>=80 C) + Water -> Slurry",
+            .primary = Material::Sand,
+            .minTemp = 80.0f,
+            .chancePerMille = 20,
+            .primaryOutcome = { .kind = ReactionOutcomeKind::Transform, .matA = Material::Slurry, .detachFused = true },
+            .reagent1 = {
+                .match = ReagentMatch::Exact, .material = Material::Water, .radius = 1,
+                .outcome = { .kind = ReactionOutcomeKind::Transform, .matA = Material::Slurry },
+            },
+        };
+        t[RxHotSoilSlurry] = ReactionRule{
+            .id = RxHotSoilSlurry,
+            .name = "Hot Soil (>=80 C) + Water -> Slurry",
+            .primary = Material::Soil,
+            .minTemp = 80.0f,
+            .chancePerMille = 25,
+            .primaryOutcome = { .kind = ReactionOutcomeKind::Transform, .matA = Material::Slurry, .detachFused = true },
+            .reagent1 = {
+                .match = ReagentMatch::Exact, .material = Material::Water, .radius = 1,
+                .outcome = { .kind = ReactionOutcomeKind::Transform, .matA = Material::Slurry },
+            },
+        };
+        t[RxWaterSootSlurry] = ReactionRule{
+            .id = RxWaterSootSlurry,
+            .name = "Soot + Water -> Slurry",
+            .primary = Material::Soot,
+            .chancePerMille = 75,
+            .primaryOutcome = { .kind = ReactionOutcomeKind::Transform, .matA = Material::Slurry, .detachFused = true },
+            .reagent1 = {
+                .match = ReagentMatch::Exact, .material = Material::Water, .radius = 1,
+                .outcome = { .kind = ReactionOutcomeKind::Transform, .matA = Material::Slurry },
+            },
+        };
+        t[RxChlorineIron] = ReactionRule{
+            .id = RxChlorineIron,
+            .name = "Chlorine + Iron -> rust corrosion",
+            .primary = Material::Chlorine,
+            .chancePerMille = 22,
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::Transform, .matA = Material::Chlorine, .matB = Material::Smoke, .matAChance = 55,
+            },
+            .reagent1 = {
+                .match = ReagentMatch::Exact, .material = Material::Iron, .radius = 1,
+                .outcome = { .kind = ReactionOutcomeKind::Transform, .matA = Material::Soil, .deltaTemp = 15.0f, .detachFused = true },
+            },
+        };
+        t[RxCarbonateBasalt] = ReactionRule{
+            .id = RxCarbonateBasalt,
+            .name = "Mineral carbonation (CO2 + Water + Basalt -> Sandstone)",
+            .primary = Material::CO2,
+            .chancePerMille = 5,
+            .primaryOutcome = { .kind = ReactionOutcomeKind::Erase },
+            .reagent1 = { .match = ReagentMatch::Exact, .material = Material::Water, .radius = 2, .outcome = { .kind = ReactionOutcomeKind::Keep } },
+            .reagent2 = {
+                .match = ReagentMatch::Exact, .material = Material::Basalt, .radius = 2,
+                .outcome = { .kind = ReactionOutcomeKind::Transform, .matA = Material::Sandstone, .detachFused = false },
+            },
+        };
+        t[RxCarbonateOlivine] = ReactionRule{
+            .id = RxCarbonateOlivine,
+            .name = "Mineral carbonation (CO2 + Water + Olivine -> Sandstone)",
+            .primary = Material::CO2,
+            .chancePerMille = 6,
+            .primaryOutcome = { .kind = ReactionOutcomeKind::Erase },
+            .reagent1 = { .match = ReagentMatch::Exact, .material = Material::Water, .radius = 2, .outcome = { .kind = ReactionOutcomeKind::Keep } },
+            .reagent2 = {
+                .match = ReagentMatch::Exact, .material = Material::Olivine, .radius = 2,
+                .outcome = { .kind = ReactionOutcomeKind::Transform, .matA = Material::Sandstone, .detachFused = false },
+            },
+        };
+
+        // --- Platinum Catalysis ---
+        t[RxPlatinumOilCat] = ReactionRule{
+            .id = RxPlatinumOilCat,
+            .name = "Platinum catalysis (Oil + Oxygen -> CO2)",
+            .primary = Material::Platinum,
+            .chancePerMille = 120,
+            .primaryOutcome = { .kind = ReactionOutcomeKind::Keep, .deltaTemp = 25.0f },
+            .reagent1 = { .match = ReagentMatch::Exact, .material = Material::Oil, .radius = 2, .outcome = { .kind = ReactionOutcomeKind::Transform, .matA = Material::CO2, .deltaTemp = 40.0f } },
+            .reagent2 = { .match = ReagentMatch::Exact, .material = Material::Oxygen, .radius = 3, .outcome = { .kind = ReactionOutcomeKind::Transform, .matA = Material::CO2, .deltaTemp = 40.0f } },
+        };
+        t[RxPlatinumAcidCat] = ReactionRule{
+            .id = RxPlatinumAcidCat,
+            .name = "Platinum catalysis (Sulfur + Hydrogen -> SulfuricAcid)",
+            .primary = Material::Platinum,
+            .chancePerMille = 100,
+            .primaryOutcome = { .kind = ReactionOutcomeKind::Keep, .deltaTemp = 20.0f },
+            .reagent1 = { .match = ReagentMatch::Exact, .material = Material::Sulfur, .radius = 2, .outcome = { .kind = ReactionOutcomeKind::Transform, .matA = Material::SulfuricAcid, .deltaTemp = 30.0f, .detachFused = true } },
+            .reagent2 = { .match = ReagentMatch::Exact, .material = Material::Hydrogen, .radius = 3, .outcome = { .kind = ReactionOutcomeKind::Transform, .matA = Material::Water, .deltaTemp = 25.0f } },
+        };
+        t[RxPlatinumRock1] = makePlatinumRockRule(RxPlatinumRock1, "Platinum rock cycle: Sandstone -> Granite", Material::Sandstone, Material::Granite);
+        t[RxPlatinumRock2] = makePlatinumRockRule(RxPlatinumRock2, "Platinum rock cycle: Granite -> Basalt", Material::Granite, Material::Basalt);
+        t[RxPlatinumRock3] = makePlatinumRockRule(RxPlatinumRock3, "Platinum rock cycle: Basalt -> Olivine", Material::Basalt, Material::Olivine);
+        t[RxPlatinumRock4] = makePlatinumRockRule(RxPlatinumRock4, "Platinum rock cycle: Olivine -> Pumice", Material::Olivine, Material::Pumice);
+        t[RxPlatinumRock5] = makePlatinumRockRule(RxPlatinumRock5, "Platinum rock cycle: Pumice -> Sandstone", Material::Pumice, Material::Sandstone);
+        t[RxPlatinumSabatier] = ReactionRule{
+            .id = RxPlatinumSabatier,
+            .name = "Platinum Sabatier (CO2 + H2 -> Methane + Water)",
+            .primary = Material::Platinum,
+            .chancePerMille = 95,
+            .primaryOutcome = { .kind = ReactionOutcomeKind::Keep, .deltaTemp = 20.0f },
+            .reagent1 = { .match = ReagentMatch::Exact, .material = Material::CO2, .radius = 3, .outcome = { .kind = ReactionOutcomeKind::Transform, .matA = Material::Methane, .deltaTemp = 20.0f } },
+            .reagent2 = { .match = ReagentMatch::Exact, .material = Material::Hydrogen, .radius = 3, .outcome = { .kind = ReactionOutcomeKind::Transform, .matA = Material::Water, .deltaTemp = 20.0f } },
+        };
+        t[RxPlatinumHaber] = ReactionRule{
+            .id = RxPlatinumHaber,
+            .name = "Platinum Haber-Bosch (N2 + H2 -> Ammonia)",
+            .primary = Material::Platinum,
+            .chancePerMille = 80,
+            .primaryOutcome = { .kind = ReactionOutcomeKind::Keep, .deltaTemp = 15.0f },
+            .reagent1 = { .match = ReagentMatch::Exact, .material = Material::Nitrogen, .radius = 3, .outcome = { .kind = ReactionOutcomeKind::Transform, .matA = Material::Ammonia, .deltaTemp = 15.0f } },
+            .reagent2 = { .match = ReagentMatch::Exact, .material = Material::Hydrogen, .radius = 3, .outcome = { .kind = ReactionOutcomeKind::Transform, .matA = Material::Ammonia, .deltaTemp = 15.0f } },
+        };
+        t[RxPlatinumSplit] = ReactionRule{
+            .id = RxPlatinumSplit,
+            .name = "Hot Platinum Steam Splitting (>=400 C -> H2 + O2)",
+            .primary = Material::Platinum,
+            .minTemp = 400.0f,
+            .chancePerMille = 85,
+            .primaryOutcome = { .kind = ReactionOutcomeKind::Keep, .deltaTemp = -15.0f },
+            .reagent1 = { .match = ReagentMatch::Exact, .material = Material::Steam, .radius = 2, .outcome = { .kind = ReactionOutcomeKind::Transform, .matA = Material::Hydrogen } },
+            .reagent2 = { .match = ReagentMatch::Exact, .material = Material::Steam, .radius = 3, .outcome = { .kind = ReactionOutcomeKind::Transform, .matA = Material::Oxygen } },
+        };
+        t[RxPlatinumAlchemy] = ReactionRule{
+            .id = RxPlatinumAlchemy,
+            .name = "Platinum Alchemy (>=300 C: Lead -> Gold)",
+            .primary = Material::Platinum,
+            .minTemp = 300.0f,
+            .chancePerMille = 30,
+            .primaryOutcome = { .kind = ReactionOutcomeKind::Keep },
+            .reagent1 = {
+                .match = ReagentMatch::Exact, .material = Material::Lead, .radius = 2,
+                .outcome = { .kind = ReactionOutcomeKind::Transform, .matA = Material::Gold, .detachFused = false },
+            },
+        };
+
+        // --- Sulfuric Acid Corrosion (consumes 1 charge per reaction; reverts to Sulfur) ---
+        t[RxAcidWood]      = makeAcidRule(RxAcidWood,      "Acid + Wood -> Carbon",        Material::Wood,      Material::Carbon, Material{},         100, 90, 25.0f);
+        t[RxAcidIron]      = makeAcidRule(RxAcidIron,      "Acid + Iron -> Soil/H2",       Material::Iron,      Material::Soil,   Material::Hydrogen,  70, 55, 30.0f);
+        t[RxAcidLead]      = makeAcidRule(RxAcidLead,      "Acid + Lead -> Soil/H2",       Material::Lead,      Material::Soil,   Material::Hydrogen,  50, 40, 20.0f);
+        t[RxAcidGallium]   = makeAcidRule(RxAcidGallium,   "Acid + Gallium -> Soil/H2",    Material::Gallium,   Material::Soil,   Material::Hydrogen,  50, 70, 25.0f);
+        t[RxAcidSandstone] = makeAcidRule(RxAcidSandstone, "Acid + Sandstone -> Sand/CO2", Material::Sandstone, Material::Sand,   Material::CO2,       65, 40, 15.0f);
+        t[RxAcidGranite]   = makeAcidRule(RxAcidGranite,   "Acid + Granite -> Sand/CO2",   Material::Granite,   Material::Sand,   Material::CO2,       65, 30, 15.0f);
+        t[RxAcidBasalt]    = makeAcidRule(RxAcidBasalt,    "Acid + Basalt -> Sand/CO2",    Material::Basalt,    Material::Sand,   Material::CO2,       65, 30, 15.0f);
+        t[RxAcidOlivine]   = makeAcidRule(RxAcidOlivine,   "Acid + Olivine -> Sand/CO2",   Material::Olivine,   Material::Sand,   Material::CO2,       65, 30, 15.0f);
+        t[RxAcidPumice]    = makeAcidRule(RxAcidPumice,    "Acid + Pumice -> Sand/CO2",    Material::Pumice,    Material::Sand,   Material::CO2,       65, 55, 15.0f);
+        t[RxAcidClay]      = makeAcidRule(RxAcidClay,      "Acid + Clay -> Sand/CO2",      Material::Clay,      Material::Sand,   Material::CO2,       65, 50, 15.0f);
+        t[RxAcidSoil]      = makeAcidRule(RxAcidSoil,      "Acid + Soil -> CO2/Water",     Material::Soil,      Material::CO2,    Material::Water,     50, 65, 20.0f);
+        t[RxAcidSlurry]    = makeAcidRule(RxAcidSlurry,    "Acid + Slurry -> CO2/Water",   Material::Slurry,    Material::CO2,    Material::Water,     50, 65, 20.0f);
+        t[RxAcidIce]       = makeAcidRule(RxAcidIce,       "Acid + Ice -> Water",          Material::Ice,       Material::Water,  Material{},         100, 95, 20.0f);
+        t[RxAcidOil]       = makeAcidRule(RxAcidOil,       "Acid + Oil -> Carbon/Smoke",   Material::Oil,       Material::Carbon, Material::Smoke,     60, 50, 20.0f);
+
+        // --- Exotic: Molten Gallium liquid-metal embrittlement of ALL fused solids ---
+        t[RxGalliumEmbrittle] = ReactionRule{
+            .id = RxGalliumEmbrittle,
+            .name = "Molten Gallium embrittles fused solids into powder",
+            .primary = Material::MoltenGallium,
+            .chancePerMille = 120,
+            .primaryOutcome = { .kind = ReactionOutcomeKind::Keep },
+            .reagent1 = {
+                .match = ReagentMatch::AnyFusedSolid,
+                .radius = 2,
+                .outcome = { .kind = ReactionOutcomeKind::DetachFused },
+            },
+        };
+
+        return t;
+    }();
+    return table;
+}
+
+struct MaterialRuleBucket {
+    std::array<std::int16_t, 24> ids{};
+    std::uint8_t count = 0;
+};
+
+const std::array<MaterialRuleBucket, MatIndexSpan>& activeRuleIndex() {
+    static const std::array<MaterialRuleBucket, MatIndexSpan> idx = [] {
+        std::array<MaterialRuleBucket, MatIndexSpan> map{};
+        const auto& t = makeReactionTable();
+        auto addToSlot = [&](Material m, std::int16_t id) {
+            const int slot = materialId(m) + MatIndexOffset;
+            if (slot < 0 || slot >= MatIndexSpan) return;
+            auto& bucket = map[slot];
+            if (bucket.count < bucket.ids.size()) {
+                bucket.ids[bucket.count++] = id;
+            }
+        };
+        for (std::size_t i = 0; i < t.size(); ++i) {
+            const auto& r = t[i];
+            if (r.eventOnly) continue;
+            if (r.primaryMatch == ReagentMatch::FireOrPlasma) {
+                addToSlot(Material::Fire, r.id);
+                addToSlot(Material::Plasma, r.id);
+            } else if (r.primary != Material{}) {
+                addToSlot(r.primary, r.id);
+            }
+        }
+        return map;
+    }();
+    return idx;
+}
+
+// Precomputed circular offset tables for radii 1..4 (radius 1 = 8-connected neighbors).
+const std::vector<Cell>& ringOffsets(int radius) {
+    static const std::array<std::vector<Cell>, 5> rings = [] {
+        std::array<std::vector<Cell>, 5> r{};
+        for (int rad = 1; rad <= 4; ++rad) {
+            const int r2Max = (rad == 1) ? 2 : (rad * rad + 1);
+            for (int dy = -rad; dy <= rad; ++dy) {
+                for (int dx = -rad; dx <= rad; ++dx) {
+                    const int d2 = dx * dx + dy * dy;
+                    if (d2 > 0 && d2 <= r2Max) r[rad].push_back({dx, dy});
+                }
+            }
+            std::sort(r[rad].begin(), r[rad].end(), [](Cell a, Cell b) {
+                return (a.x * a.x + a.y * a.y) < (b.x * b.x + b.y * b.y);
+            });
+        }
+        return r;
+    }();
+    return rings[std::clamp(radius, 1, 4)];
+}
+
+bool matchesReagent(const ReagentSpec& spec, const Particle& q) {
+    switch (spec.match) {
+        case ReagentMatch::Exact: return q.material == spec.material;
+        case ReagentMatch::FireOrPlasma: return q.material == Material::Fire || q.material == Material::Plasma;
+        case ReagentMatch::AnyFusedSolid: return q.solidGroup != 0;
+        case ReagentMatch::AnyAmmonia:
+            return q.material == Material::Ammonia || q.material == Material::LiquidAmmonia || q.material == Material::SolidAmmonia;
+        case ReagentMatch::AnyOxygen:
+            return q.material == Material::Oxygen || q.material == Material::LiquidOxygen || q.material == Material::SolidOxygen;
+        case ReagentMatch::None: return false;
+    }
+    return false;
+}
+
+} // namespace
+
+const ReactionRule* reactionTable(std::size_t& outCount) {
+    const auto& t = makeReactionTable();
+    outCount = t.size();
+    return t.data();
+}
+
+const ReactionRule* reactionById(int id) {
+    const auto& t = makeReactionTable();
+    if (id < 0 || id >= static_cast<int>(t.size())) return nullptr;
+    return &t[static_cast<std::size_t>(id)];
+}
+
+bool materialHasActiveReactions(Material m) {
+    const int slot = materialId(m) + MatIndexOffset;
+    if (slot < 0 || slot >= MatIndexSpan) return false;
+    return activeRuleIndex()[static_cast<std::size_t>(slot)].count > 0;
+}
+
+void Simulation::triggerReaction(ParticleHandle handle, int reactionId, int delayTicks) {
+    Particle* p = particles_.get(handle);
+    if (!p) return;
+    const ReactionRule* rule = reactionById(reactionId);
+    if (!rule) return;
+    if (delayTicks <= 0) {
+        p->pendingReaction = RxNone;
+        p->countdown = -1;
+        applyReactionOutcome(handle, *p, rule->primaryOutcome, rule);
+    } else {
+        p->pendingReaction = static_cast<std::int16_t>(reactionId);
+        p->countdown = delayTicks;
+        if (p->material == Material::Fire || p->material == Material::Plasma || p->material == Material::Smoke)
+            p->aux0 = delayTicks;
+        planetoid_.grid.layer(p->owner).disturb(p->local.x, p->local.y);
+    }
+}
+
+void Simulation::spreadReactionChain(ParticleHandle seedHandle, Material mat,
+                                     std::int16_t pendingRuleId, int delayMin, int delayMax,
+                                     int maxDepth) {
+    if (maxDepth <= 0 || pendingRuleId < 0) return;
+    struct Node { ParticleHandle h; int depth; };
+    std::vector<Node> queue;
+    queue.reserve(static_cast<std::size_t>(std::min(maxDepth * 8, 256)));
+    queue.push_back({seedHandle, 0});
+    constexpr int MaxVisited = 2048;
+    std::size_t head = 0;
+    while (head < queue.size() && static_cast<int>(queue.size()) < MaxVisited) {
+        const auto [curH, depth] = queue[head++];
+        if (depth >= maxDepth) continue;
+        const Particle* cur = particles_.get(curH);
+        if (!cur) continue;
+        const int cx = cur->x(), cy = cur->y();
+        for (Cell d : {Cell{1,0}, Cell{-1,0}, Cell{0,1}, Cell{0,-1},
+                       Cell{1,1}, Cell{-1,1}, Cell{1,-1}, Cell{-1,-1}}) {
+            const int nx = cx + d.x, ny = cy + d.y;
+            if (!planetoid_.grid.inBounds(nx, ny)) continue;
+            const ParticleHandle nh = planetoid_.grid.at(nx, ny);
+            if (!nh) continue;
+            Particle* np = particles_.get(nh);
+            if (!np || np->material != mat || np->pendingReaction >= 0) continue;
+            const int span = std::max(0, delayMax - delayMin);
+            const int delay = delayMin + (span > 0 ? static_cast<int>(rng_() % static_cast<unsigned>(span + 1)) : 0);
+            np->pendingReaction = pendingRuleId;
+            np->countdown = delay;
+            if (np->solidGroup != 0) detachFromSolidGroup(nh, *np);
+            planetoid_.grid.layer(np->owner).disturb(np->local.x, np->local.y);
+            planetoid_.grid.disturb(nx, ny, np->owner);
+            queue.push_back({nh, depth + 1});
+            if (static_cast<int>(queue.size()) >= MaxVisited) break;
+        }
+    }
+}
+
+bool Simulation::applyReactionOutcome(ParticleHandle handle, Particle& particle,
+                                      const ReactionOutcome& out, const ReactionRule* sourceRule) {
+    const int px = particle.x(), py = particle.y();
+
+    // 1. Pressure pulse & radial heat burst
+    if (out.pressurePulse != 0.0f) {
+        pressure_.addPressure(px, py, out.pressurePulse);
+    }
+    if (out.heatBurstRadius > 0.0f && out.heatBurstTemp > AmbientTemperature) {
+        const int r = static_cast<int>(std::ceil(out.heatBurstRadius));
+        const float r2Max = out.heatBurstRadius * out.heatBurstRadius;
+        for (int dy = -r; dy <= r; ++dy) {
+            for (int dx = -r; dx <= r; ++dx) {
+                const float d2 = float(dx * dx + dy * dy);
+                if (d2 <= 0.0f || d2 > r2Max) continue;
+                const int nx = px + dx, ny = py + dy;
+                if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                Particle* q = particles_.get(planetoid_.grid.at(nx, ny));
+                if (!q || q->material == Material::Cryolite) continue;
+                const float falloff = 1.0f - std::sqrt(d2) / (out.heatBurstRadius + 0.5f);
+                const float target = AmbientTemperature + (out.heatBurstTemp - AmbientTemperature) * falloff;
+                if (q->temperature < target) {
+                    q->temperature = std::min(MaxTemperature, target);
+                    planetoid_.grid.markThermalDirty(nx, ny, q->owner);
+                    planetoid_.grid.layer(q->owner).setHotThermal(q->local.x, q->local.y, true);
+                    thermalActive_ = true;
+                    ++thermalRevision_;
+                }
+            }
+        }
+    }
+
+    // 2. Extra Fire spawning in empty adjacent cells
+    if (out.extraFireCount > 0) {
+        int spawned = 0;
+        const auto& ring = ringOffsets(2);
+        const std::size_t start = ring.empty() ? 0 : (rng_() % ring.size());
+        for (std::size_t i = 0; i < ring.size() && spawned < out.extraFireCount; ++i) {
+            const Cell d = ring[(start + i) % ring.size()];
+            const int nx = px + d.x, ny = py + d.y;
+            if (!planetoid_.grid.inBounds(nx, ny) || planetoid_.grid.at(nx, ny)) continue;
+            if (spawn(Material::Fire, nx, ny)) {
+                setTemperature(nx, ny, out.extraFireTemp);
+                ++spawned;
+            }
+        }
+    }
+
+    // 3. Temperature update on this particle
+    if (out.deltaTemp != 0.0f || out.minTemp > -900.0f) {
+        float t = particle.temperature + out.deltaTemp;
+        if (out.minTemp > -900.0f) t = std::max(t, out.minTemp);
+        particle.temperature = std::clamp(t, MinTemperature, MaxTemperature);
+        planetoid_.grid.markThermalDirty(px, py, particle.owner);
+        if (particle.temperature > 120.0f)
+            planetoid_.grid.layer(particle.owner).setHotThermal(particle.local.x, particle.local.y, true);
+        thermalActive_ = true;
+        ++thermalRevision_;
+    }
+
+    // 4. Chain propagation to touching same-material neighbors
+    const Material oldMat = particle.material;
+    if (sourceRule && sourceRule->chainSpread && sourceRule->chainDepth > 0) {
+        const std::int16_t chainRule = (out.kind == ReactionOutcomeKind::ArmPending)
+            ? out.pendingRuleId
+            : sourceRule->id;
+        const int cMin = (out.kind == ReactionOutcomeKind::ArmPending) ? out.delayMin : 1;
+        const int cMax = (out.kind == ReactionOutcomeKind::ArmPending) ? out.delayMax : 2;
+        spreadReactionChain(handle, oldMat, chainRule, cMin, cMax, sourceRule->chainDepth);
+    }
+
+    // 5. Per-reaction charge consumption (e.g. SulfuricAcid reverts to Sulfur after N reactions)
+    if (out.decrementCharge) {
+        if (particle.aux1 <= 0) particle.aux1 = static_cast<std::int32_t>(out.defaultCharge);
+        if (--particle.aux1 <= 0 && out.exhaustedMat != Material{}) {
+            if (particle.solidGroup != 0) detachFromSolidGroup(handle, particle);
+            particle.material = out.exhaustedMat;
+            particle.mass = defaultParticleMass(out.exhaustedMat);
+            particle.compressed = false;
+            particle.aux1 = 0;
+            particle.motionX = particle.motionY = 0.0f;
+            particle.blockedTicks = 0;
+            initGasState(particle);
+            planetoid_.grid.layer(particle.owner).replace(particle.local.x, particle.local.y, handle, out.exhaustedMat);
+            planetoid_.grid.disturb(px, py, particle.owner);
+            ++visualRevision_;
+            return true;
+        }
+    }
+
+    // 6. Apply material / countdown / detach / erase outcome
+    switch (out.kind) {
+        case ReactionOutcomeKind::Keep:
+            return false;
+
+        case ReactionOutcomeKind::DetachFused:
+            if (particle.solidGroup != 0) {
+                detachFromSolidGroup(handle, particle);
+                particle.blockedTicks = 0;
+                planetoid_.grid.layer(particle.owner).disturb(particle.local.x, particle.local.y);
+                planetoid_.grid.disturb(px, py, particle.owner);
+                scheduleUnfused(handle, particle);
+                ++visualRevision_;
+                return true;
+            }
+            return false;
+
+        case ReactionOutcomeKind::Erase:
+            if (particle.solidGroup != 0) detachFromSolidGroup(handle, particle);
+            eraseAt(px, py);
+            ++visualRevision_;
+            return true;
+
+        case ReactionOutcomeKind::ArmPending: {
+            if (out.detachFused && particle.solidGroup != 0) {
+                detachFromSolidGroup(handle, particle);
+            }
+            const int span = std::max(0, out.delayMax - out.delayMin);
+            const int delay = out.delayMin + (span > 0 ? static_cast<int>(rng_() % static_cast<unsigned>(span + 1)) : 0);
+            if (delay <= 0 && out.pendingRuleId >= 0) {
+                const ReactionRule* nextRule = reactionById(out.pendingRuleId);
+                particle.pendingReaction = RxNone;
+                particle.countdown = -1;
+                if (nextRule) return applyReactionOutcome(handle, particle, nextRule->primaryOutcome, nextRule);
+                return false;
+            }
+            particle.pendingReaction = out.pendingRuleId;
+            particle.countdown = delay;
+            planetoid_.grid.layer(particle.owner).disturb(particle.local.x, particle.local.y);
+            return false;
+        }
+
+        case ReactionOutcomeKind::Transform:
+        case ReactionOutcomeKind::TransformArm: {
+            Material next = out.matA;
+            if (out.matAChance < 100) {
+                if ((rng_() % 100U) >= out.matAChance) next = out.matB;
+            }
+            if (next == Material{}) {
+                if (particle.solidGroup != 0) detachFromSolidGroup(handle, particle);
+                eraseAt(px, py);
+                ++visualRevision_;
+                return true;
+            }
+            if (out.detachFused && particle.solidGroup != 0) {
+                detachFromSolidGroup(handle, particle);
+            }
+            const bool wasGas = isGas(particle.material);
+            particle.material = next;
+            particle.compressed = false;
+            particle.aux1 = (next == Material::SulfuricAcid) ? 4 : 0;
+            if (!isGas(next)) {
+                particle.mass = defaultParticleMass(next);
+                particle.motionX = particle.motionY = 0.0f;
+                particle.blockedTicks = 0;
+            } else if (!wasGas) {
+                particle.mass = defaultParticleMass(next);
+                particle.motionX = particle.motionY = 0.0f;
+                particle.blockedTicks = 0;
+            }
+            if (out.kind == ReactionOutcomeKind::TransformArm && out.pendingRuleId >= 0) {
+                const int span = std::max(0, out.delayMax - out.delayMin);
+                const int delay = std::max(1, out.delayMin + (span > 0 ? static_cast<int>(rng_() % static_cast<unsigned>(span + 1)) : 0));
+                particle.pendingReaction = out.pendingRuleId;
+                particle.countdown = delay;
+                particle.aux0 = delay;
+            } else {
+                initGasState(particle);
+            }
+            planetoid_.grid.layer(particle.owner).replace(particle.local.x, particle.local.y, handle, next);
+            planetoid_.grid.disturb(px, py, particle.owner);
+            ++visualRevision_;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle) {
+    // 1. Handle any armed/pending countdown reaction first
+    if (particle.pendingReaction >= 0) {
+        const ReactionRule* pendingRule = reactionById(particle.pendingReaction);
+        if (--particle.countdown <= 0) {
+            particle.pendingReaction = RxNone;
+            particle.countdown = -1;
+            if (pendingRule) {
+                return applyReactionOutcome(handle, particle, pendingRule->primaryOutcome, pendingRule);
+            }
+        } else {
+            if (particle.material == Material::Fire || particle.material == Material::Plasma) {
+                ++visualRevision_;
+            }
+            if (pendingRule && pendingRule->pendingTick.heatRadius > 0.0f) {
+                const auto& pt = pendingRule->pendingTick;
+                const int px = particle.x(), py = particle.y();
+                planetoid_.grid.layer(particle.owner).disturb(particle.local.x, particle.local.y);
+                if (pt.selfMinTemp > -900.0f && particle.temperature < pt.selfMinTemp) {
+                    particle.temperature = std::min(MaxTemperature, pt.selfMinTemp);
+                    planetoid_.grid.markThermalDirty(px, py, particle.owner);
+                    planetoid_.grid.layer(particle.owner).setHotThermal(particle.local.x, particle.local.y, true);
+                    thermalActive_ = true;
+                    ++thermalRevision_;
+                }
+                if (pt.pressurePulse != 0.0f && (particle.countdown & 7) == 0) {
+                    pressure_.addPressure(px, py, pt.pressurePulse);
+                }
+                const int r = static_cast<int>(std::ceil(pt.heatRadius));
+                const float r2Max = pt.heatRadius * pt.heatRadius;
+                for (int dy = -r; dy <= r; ++dy) {
+                    for (int dx = -r; dx <= r; ++dx) {
+                        const float d2 = float(dx * dx + dy * dy);
+                        if (d2 <= 0.0f || d2 > r2Max) continue;
+                        const int nx = px + dx, ny = py + dy;
+                        if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                        Particle* q = particles_.get(planetoid_.grid.at(nx, ny));
+                        if (!q || q->material == Material::Cryolite) continue;
+                        if (q->temperature < pt.heatTargetTemp) {
+                            q->temperature = std::min(pt.heatTargetTemp, q->temperature + pt.heatStep / d2);
+                            planetoid_.grid.markThermalDirty(nx, ny, q->owner);
+                            planetoid_.grid.layer(q->owner).setHotThermal(q->local.x, q->local.y, true);
+                            thermalActive_ = true;
+                            ++thermalRevision_;
+                        }
+                    }
+                }
+                if (pt.fireChancePct > 0 && (rng_() % 100U) < pt.fireChancePct) {
+                    constexpr Cell dirs[4] = {{1,0},{-1,0},{0,1},{0,-1}};
+                    const Cell d = dirs[rng_() % 4U];
+                    const int nx = px + d.x, ny = py + d.y;
+                    if (planetoid_.grid.inBounds(nx, ny) && !planetoid_.grid.at(nx, ny)) {
+                        if (spawn(Material::Fire, nx, ny)) setTemperature(nx, ny, pt.fireTemp);
+                    }
+                }
+                ++visualRevision_;
+            }
+        }
+        if (!isGas(particle.material)) return false;
+    }
+
+    // 2. O(1) fast-path: non-reactive materials return immediately (~1 ns).
+    const int slot = materialId(particle.material) + MatIndexOffset;
+    if (slot < 0 || slot >= MatIndexSpan) return false;
+    const auto& bucket = activeRuleIndex()[static_cast<std::size_t>(slot)];
+    if (bucket.count == 0) return false;
+
+    const auto& table = makeReactionTable();
+    const int px = particle.x(), py = particle.y();
+
+    auto findReagent = [&](const ReagentSpec& spec, ParticleHandle exclude) -> ParticleHandle {
+        const auto& offsets = ringOffsets(spec.radius);
+        if (offsets.empty()) return 0;
+        const std::size_t start = rng_() % offsets.size();
+        for (std::size_t i = 0; i < offsets.size(); ++i) {
+            const Cell d = offsets[(start + i) % offsets.size()];
+            const int nx = px + d.x, ny = py + d.y;
+            if (!planetoid_.grid.inBounds(nx, ny)) continue;
+            const ParticleHandle nh = planetoid_.grid.at(nx, ny);
+            if (!nh || nh == exclude || nh == handle) continue;
+            const Particle* q = particles_.get(nh);
+            if (q && matchesReagent(spec, *q)) return nh;
+        }
+        return 0;
+    };
+
+    for (std::uint8_t ri = 0; ri < bucket.count; ++ri) {
+        const ReactionRule& rule = table[static_cast<std::size_t>(bucket.ids[ri])];
+        if (particle.temperature < rule.minTemp || particle.temperature > rule.maxTemp) continue;
+        if (rule.chancePerMille < 1000 && (rng_() % 1000U) >= rule.chancePerMille) continue;
+
+        ParticleHandle h1 = 0, h2 = 0;
+        if (rule.reagent1.match != ReagentMatch::None) {
+            h1 = findReagent(rule.reagent1, 0);
+            if (!h1) continue;
+        }
+        if (rule.reagent2.match != ReagentMatch::None) {
+            h2 = findReagent(rule.reagent2, h1);
+            if (!h2) continue;
+        }
+
+        if (h1) {
+            if (Particle* p1 = particles_.get(h1)) {
+                applyReactionOutcome(h1, *p1, rule.reagent1.outcome, nullptr);
+            }
+        }
+        if (h2) {
+            if (Particle* p2 = particles_.get(h2)) {
+                applyReactionOutcome(h2, *p2, rule.reagent2.outcome, nullptr);
+            }
+        }
+        Particle* self = particles_.get(handle);
+        if (!self) return true;
+        const bool primaryChanged = applyReactionOutcome(handle, *self, rule.primaryOutcome, &rule);
+        if (rule.swapWithReagent1Pct > 0 && h1 && (rng_() % 100U) < rule.swapWithReagent1Pct) {
+            if (particles_.get(handle) && particles_.get(h1)) {
+                swapParticles(handle, h1);
+                ++visualRevision_;
+            }
+        }
+        return primaryChanged;
+    }
+    return false;
+}
+
+} // namespace sim
