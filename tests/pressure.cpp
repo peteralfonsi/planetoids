@@ -441,6 +441,108 @@ int main() {
     CHECK(minNovaP < -20.0f && maxNovaP > 60.0f);
     CHECK(sawNovaPlasma > 0 && sawNovaFire > 0 && maxNovaPhotons >= 10);
 
+    // 14. Quake seismic charge actively burrows deep into crust and unleashes a massive subsurface pressure wave.
+    Simulation quakeSim(512, 512);
+    quakeSim.clearSpace(); quakeSim.setSeed(71); quakeSim.setRadiationEnabled(false); quakeSim.setHeatConductivityScale(0);
+    for (int y = -28; y <= 28; ++y) for (int x = -28; x <= 28; ++x)
+        if (x * x + y * y <= 28 * 28) quakeSim.spawn(Material::Basalt, 256 + x, 256 + y);
+    for (int t = 0; t < 20; ++t) quakeSim.step();
+    for (int y = -2; y <= 2; ++y) for (int x = -2; x <= 2; ++x)
+        if (x * x + y * y <= 5) quakeSim.spawn(Material::Quake, 256 + x, 256 - 30 + y);
+    float peakQuakeP = 0.0f;
+    float minQuakeDistToCenter = 1e9f;
+    for (int t = 0; t < 90; ++t) {
+        quakeSim.step();
+        for (int py = 224; py <= 248; py += 8)
+            peakQuakeP = std::max(peakQuakeP, quakeSim.pressure().sample(256, py).p);
+        for (auto h : quakeSim.particles().activeHandles()) {
+            if (const auto* q = quakeSim.particles().get(h); q && q->material == Material::Quake) {
+                const float d = std::hypot(float(q->x() - 256), float(q->y() - 256));
+                minQuakeDistToCenter = std::min(minQuakeDistToCenter, d);
+            }
+        }
+    }
+    int remQuake = 0;
+    for (auto h : quakeSim.particles().activeHandles())
+        if (const auto* q = quakeSim.particles().get(h); q && q->material == Material::Quake) ++remQuake;
+    CHECK(remQuake == 0);
+    CHECK(minQuakeDistToCenter < 20.0f); // burrowed > 8 cells into solid Basalt!
+    CHECK(peakQuakeP > 40.0f);
+
+    // 15. Thermite burns intensely through rock and leaves white-hot MoltenIron.
+    Simulation thermSim(512, 512);
+    thermSim.clearSpace(); thermSim.setSeed(72); thermSim.setRadiationEnabled(false);
+    for (int y = -24; y <= 24; ++y) for (int x = -24; x <= 24; ++x)
+        if (x * x + y * y <= 24 * 24) thermSim.spawn(Material::Basalt, 256 + x, 256 + y);
+    for (int t = 0; t < 15; ++t) thermSim.step();
+    for (int y = -2; y <= 2; ++y) for (int x = -2; x <= 2; ++x)
+        if (x * x + y * y <= 5) thermSim.spawn(Material::Thermite, 256 + x, 256 - 26 + y);
+    for (int t = 0; t < 130; ++t) thermSim.step();
+    int moltenIronCount = 0, lavaCount = 0;
+    for (auto h : thermSim.particles().activeHandles()) {
+        if (const auto* q = thermSim.particles().get(h)) {
+            if (q->material == Material::MoltenIron || q->material == Material::Iron) ++moltenIronCount;
+            if (q->material == Material::Lava) ++lavaCount;
+        }
+    }
+    CHECK(moltenIronCount >= 8);
+    CHECK(lavaCount >= 5);
+
+    // 16. Steam & non-gas-giant gases are excluded from gas-giant compression.
+    CHECK(!isGasGiantGas(Material::Steam));
+    CHECK(!isGasGiantGas(Material::GaseousRock));
+    CHECK(!isGasGiantGas(Material::Sandstone));
+    CHECK(isGasGiantGas(Material::Hydrogen) && isGasGiantGas(Material::Helium));
+
+    // 17. FROST cryo-implosion flash-freezes water/lava with a negative-then-positive shockwave.
+    Simulation frostSim(512, 512);
+    frostSim.clearSpace(); frostSim.setSeed(73); frostSim.setRadiationEnabled(false);
+    for (int y = -20; y <= 20; ++y) for (int x = -20; x <= 20; ++x) {
+        const int d2 = x * x + y * y;
+        if (d2 <= 10 * 10) frostSim.spawn(Material::Basalt, 256 + x, 256 + y);
+        else if (d2 <= 20 * 20) frostSim.spawn(Material::Water, 256 + x, 256 + y);
+    }
+    for (int t = 0; t < 15; ++t) frostSim.step();
+    for (int y = -2; y <= 2; ++y) for (int x = -2; x <= 2; ++x)
+        if (x * x + y * y <= 5) frostSim.spawn(Material::Frost, 256 + x, 256 - 22 + y);
+    float minFrostP = 0.0f, maxFrostP = 0.0f;
+    for (int t = 0; t < 65; ++t) {
+        frostSim.step();
+        const float p = frostSim.pressure().sample(256, 234).p;
+        if (t < 26) minFrostP = std::min(minFrostP, p);
+        else maxFrostP = std::max(maxFrostP, p);
+    }
+    int remFrost = 0, iceFrozen = 0;
+    for (auto h : frostSim.particles().activeHandles()) {
+        if (const auto* q = frostSim.particles().get(h)) {
+            if (q->material == Material::Frost) ++remFrost;
+            if (q->material == Material::Ice) ++iceFrozen;
+        }
+    }
+    CHECK(remFrost == 0);
+    CHECK(minFrostP < -15.0f && maxFrostP > 30.0f);
+    CHECK(iceFrozen >= 40);
+
+    // 18. Comet spawns as an icy body and outgasses a glowing coma/tail in flight.
+    Simulation cometSim(1024, 1024);
+    cometSim.clearSpace(); cometSim.setSeed(74); cometSim.setRadiationEnabled(false);
+    CHECK(cometSim.spawnComet({300.f, 512.f}, {1.f, 0.2f}));
+    bool foundComet = false;
+    for (const auto& g : cometSim.field().grids) {
+        if (g.isComet && g.name.rfind("Comet ", 0) == 0) foundComet = true;
+    }
+    CHECK(foundComet);
+    for (int t = 0; t < 40; ++t) cometSim.step();
+    int tailGas = 0;
+    for (auto h : cometSim.particles().activeHandles()) {
+        if (const auto* q = cometSim.particles().get(h)) {
+            if (q->material == Material::Oxygen || q->material == Material::Steam ||
+                q->material == Material::CO2 || q->material == Material::Methane)
+                ++tailGas;
+        }
+    }
+    CHECK(tailGas >= 10);
+
     std::cout << "Pressure & explosion checks passed (push deltaX=" << (afterX - beforeX)
               << ", sandOn=" << sandOn << ", bombP=" << peakBombPressure
               << ", airlessEjecta=" << peakAirborne << ", stuckInAir=" << stuckInAir
@@ -448,5 +550,11 @@ int main() {
               << ", coastDelta=" << (xAfterCoast - xAfterGust)
               << ", waterSteamDrop=" << (maxWaterRBefore - maxWaterRAfter)
               << ", novaP=" << minNovaP << "->" << maxNovaP
-              << ", novaPhotons=" << maxNovaPhotons << ")\n";
+              << ", novaPhotons=" << maxNovaPhotons
+              << ", quakeBurrowR=" << minQuakeDistToCenter
+              << ", quakeP=" << peakQuakeP
+              << ", thermiteFe=" << moltenIronCount
+              << ", frostP=" << minFrostP << "->" << maxFrostP
+              << ", frostIce=" << iceFrozen
+              << ", cometTail=" << tailGas << ")\n";
 }

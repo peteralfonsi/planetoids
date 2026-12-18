@@ -13,7 +13,7 @@
 namespace sim {
 
 enum class TimingCategory : std::size_t {
-    Powder, Liquid, Gas, Pressure, Debris, Conduction, PhaseChanges, Radiation, NBody,
+    Powder, Liquid, Gas, Solids, Pressure, Debris, Conduction, PhaseChanges, Radiation, NBody,
     Sources, Transport, Ownership, Scheduling, Other, Count
 };
 struct SimulationTimings {
@@ -110,6 +110,11 @@ public:
     void seedDemo(bool allMaterials = false);
 
     bool spawn(Material material, int x, int y, std::uint32_t seed = 0, Material origin = {});
+    bool spawnFused(Material material, int x, int y, std::uint32_t seed = 0, Material origin = {});
+    bool fuseExisting(int x, int y);
+    void detachFromSolidGroup(ParticleHandle handle, Particle& particle);
+    std::size_t solidClusterCount() const { return solidClusters_.size(); }
+    static constexpr int MaxSolidClusterSize = 128;
     bool mixPair(int x, int y, int nx, int ny);
     bool eraseAt(int x, int y);
     std::size_t eraseConnected(int x,int y);
@@ -143,6 +148,7 @@ public:
     }
     bool placePlanetoid(int x, int y);
     int spawnMeteorShower(Vec2 start, Vec2 direction, int count);
+    bool spawnComet(Vec2 start, Vec2 direction);
     void seedPlanetoids(std::uint32_t seed=0);
     void seedGasGiant(std::uint32_t seed=0);
 
@@ -195,6 +201,32 @@ private:
     void applyPressureToMatter();
     void detonateBomb(ParticleHandle handle, Particle& particle);
     bool updateNova(ParticleHandle handle, Particle& particle);
+    bool updateQuake(ParticleHandle handle, Particle& particle);
+    bool updateThermite(ParticleHandle handle, Particle& particle);
+    bool updateFrost(ParticleHandle handle, Particle& particle);
+    void updateComets();
+    struct SolidCluster {
+        std::uint32_t id = 0;
+        std::vector<ParticleHandle> members;
+        int owner = -1;
+        float motionX = 0.0f, motionY = 0.0f;
+        float vx = 0.0f, vy = 0.0f;
+        int quietTicks = 0;
+        int toppleCooldown = 0;
+        std::uint64_t sleepRevision = 0;
+        bool asleep = false;
+        bool needsSplit = false;
+    };
+    std::vector<SolidCluster> solidClusters_;
+    std::uint32_t nextSolidGroup_ = 1;
+    SolidCluster* findSolidCluster(std::uint32_t id);
+    void updateSolids();
+    void scheduleUnfused(ParticleHandle handle, const Particle& particle);
+    void splitSolidCluster(std::size_t idx);
+    bool tryShiftSolidCluster(SolidCluster& cluster, int dx, int dy, float meanDensity,
+                              std::vector<std::uint8_t>* movedMask = nullptr);
+    bool tryToppleSolidCluster(SolidCluster& cluster, int pivX, int pivY, int rotDir, float gx, float gy, float meanDensity);
+    void fractureSolidOverhang(SolidCluster& cluster, float tx, float ty, float refX, float refY, float cutT, int heavySide);
     void orbitalKick();
     void advanceDebris(ParticleHandle h, Particle& p);
     struct DebrisStep { ParticleHandle handle; int dx,dy,projection; };
@@ -216,12 +248,14 @@ private:
         bool pureGas = false;
         bool hasGas = false;
         bool settledPowder = false;
+        std::int8_t gasParity = -1; // 0 or 1 for pre-interleaved pure-gas halves
     };
     std::vector<ScheduledChunk> scheduledChunks_;
     bool scheduleDirty_ = false;
     Vec2 previousCenter_{};
     SimulationSettings previousSettings_{};
     std::uint64_t tickCount_ = 0;
+    std::uint64_t clearTick_ = 0;
 
     bool tryMove(ParticleHandle handle, Particle& particle, int dx, int dy);
     bool swapParticles(ParticleHandle first, ParticleHandle second);

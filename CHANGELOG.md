@@ -1,6 +1,63 @@
 # Planetoids changelog
 
+## 0.20 Fused solids
+
+### 0.20.2
+
+- **Solid-based planetary generation features** (`src/Planetoids.cpp`, `tests/planetoids_scenario.cpp`):
+  - **Caves** (30% on non-ocean, non-molten worlds with `radius >= 22`): Carves 3–9 compact elliptical underground chambers (`7–9 × 5–7` cells) crowned by a 2-pixel-thick fused solid arch roof resting on both rock walls, with a 40% chance of a small ceiling stalactite; kept free of atmosphere gas in ~90% of worlds.
+  - **Boulders** (30% on non-ocean, non-molten worlds): Places 6–18 compact rounded fused rock/metal boulders (`Basalt`, `Granite`, `Olivine`, `Sandstone`, `Iron`, `Obsidian`) interspersed both on the surface (~55%) and embedded subsurface (~45%).
+  - **Quartz crystals** (10% on non-ocean, non-molten worlds): Places 6–18 chunky, canted fused `Quartz` crystal spires (`5 px` wide rooted base tapering to a tip, tilted `12°–32°` off radial, with a 75% chance of 1–2 angled side-prongs), biased ~75% toward the surface and ~25% subsurface.
+  - Updated `placePlanetoid()` to preserve fused `solidGroup` membership when copying generated worlds into the live simulation, and expanded `tests/planetoids_scenario.cpp` to verify generated fused solids and quartz crystals.
+
+### 0.20.1
+
+- **Solids profiler section** (`src/Simulation.hpp`, `src/Simulation.cpp`, `src/main.cpp`): Added `TimingCategory::Solids` and a dedicated **Solids** row in the `P` frame timings panel right below **Gas**.
+- **Fixed 90° toppling on flat ground & in liquids** (`src/Solids.cpp`, `tests/solids.cpp`): Updated `tryToppleSolidCluster()` to try a 0–2 cell anti-gravity corner lift so overhanging bottom edges clear flat terrain when pivoting, and allowed toppling clusters to displace less-dense liquids in addition to free gas. Added a flat-ground + gas-atmosphere toppling regression test in `tests/solids.cpp`.
+- **Easier fracture & harder diagonal sliding** (`src/Types.hpp`, `src/Solids.cpp`): Lowered material `fractureStrength()` by ~30–35% (`22`–`95`), lowered blast fracture/shatter thresholds (`0.55×` / `1.05×`), tightened `BalanceMargin` to `1.2 px`, added an overhang-length cantilever fracture check (`> 6.5 px` past support), removed pure-sideways sliding, and restricted diagonal ledge-sliding to small pebbles/boulders (`<= 16 px`) so larger structures topple or fracture instead.
+
+### 0.20.0
+
+- **Fused Solids (`SolidCluster` system)** (`src/Solids.cpp`, `src/Types.hpp`, `src/ParticlePool.hpp`, `src/Simulation.*`, `src/Thermal.cpp`, `src/Density.cpp`, `src/Flow.cpp`):
+  - Added per-particle `solidGroup` membership so **any powder** can exist as a movable, coherent, destructible fused solid (up to `MaxSolidClusterSize = 128` connected pixels per cluster; mixed materials weld together at creation time, while colliding clusters stay distinct).
+  - **Physics, buoyancy & sleep**: Clusters accelerate under local gravity, move atomically while displacing free gas and less-dense liquids (so fused `Pumice`/`Ice` floats on `Water` while fused `Iron`/`Basalt` sinks), ride along on moving planetoid local grids at zero extra cost, and sleep when settled.
+  - **Balance, 90° toppling & overhang fracture**: When supported, clusters evaluate their mass-weighted center of mass against their gravity-tangent support span (with a `1.6 px` cantilever margin for tree canopies, eaves, and crystal overhangs). Unbalanced clusters first attempt a **90° topple** around the support edge pivot, then a diagonal **slide off the ledge**, and finally **fracture** the overhanging section into a separate falling fused chunk (or loose powder for tiny fragments).
+  - **Destructibility & splitting**: Added material-specific `fractureStrength()` (`Glass`/`Ice` brittle, `Sandstone`/`Clay` medium, `Basalt`/`Granite` tough, `Iron`/`Gold`/`Iridium` strongest). Moderate blasts fracture clusters into smaller chunks and toss them; heavy blasts shatter hit pixels back into loose powder. Erasing or melting through a cluster automatically splits disconnected pieces via 4-neighbor BFS.
+- **UI & crisp solid visuals** (`src/Palette.hpp`, `src/Brush.hpp`, `src/ChunkRenderer.hpp`, `src/main.cpp`):
+  - Added **FUSED** as a 4th mutually-exclusive checkbox in the bottom-right phase selector (`FROZEN`, `MOLTEN`, `GASEOUS`, `FUSED`) to paint any powder directly as a fused solid.
+  - Appended ` (fused)` to the cursor hover readout and added subtle edge-bevel shading in `ChunkRenderer.hpp` so fused structures read cleanly as solid next to loose powder.
+- **Tests** (`tests/solids.cpp`): Added 7 unit tests covering mixed-material welding & 128-pixel cap, balanced overhangs, coherent falling, 90° toppling, pinned cantilever fracture, mid-bridge cutting/splitting, and `Bomb` shattering.
+
 ## 0.19 Planetary diversity
+
+### 0.19.13
+
+- **Comets (`COMET` tool + worldgen visitors)** (`src/Gravity.hpp`, `src/Meteor.cpp`, `src/Simulation.*`, `src/Planetoids.cpp`, `src/Palette.hpp`, `src/main.cpp`):
+  - Added `Simulation::spawnComet()`: creates an irregular icy/dusty comet nucleus (`Ice`, `DryIce`, `SolidMethane`, `SolidAmmonia`, and rocky dust wrapped around a small dense refractory core) named `Comet A–Z` with an icy cyan trail/label.
+  - Added `Simulation::updateComets()`: active comets in flight or passing near planetoids continuously outgas a softly glowing, ephemeral coma and swept-back `Oxygen`/`CO2`/`Methane` tail (dissipating cleanly into vacuum after ~75–120 ticks so comets never litter permanent gas chunks across the map) plus subtle ice-blue shimmer photons.
+  - **Steady-state & rendering perf hotfix** (`src/ChunkRenderer.hpp`, `src/ChunkGrid.cpp`, `src/Gas.cpp`, `src/Simulation.cpp`): skipped `ChunkRenderer::prepare()` cold-chunk temperature scans when `!r.hotThermal && glowSignature == 0`, switched `spawn()` O(1) schedule append to trigger above 15k live particles, stopped `ChunkGrid::updateSleep()` from forcing schedule rebuilds when gas exits an asleep chunk, and extended smooth per-particle gas interleaving to 3-way above 28k gas (`--planetoids-20`: `12.57 ms → 11.31 ms`, `88.4 FPS`).
+  - Added the **COMET** tool in **Tools** (swipe to launch on a trajectory, or click to place stationary) and added 1–2 wandering worldgen comets to the **Planetoids** scenario.
+- **FROST cryo-implosion explosive** (`src/Types.hpp`, `src/Palette.hpp`, `src/ChunkRenderer.hpp`, `src/Simulation.*`):
+  - Added **FROST** (ID 49) to **Explosives**: the cryo mirror of **NOVA**—arms on contact or heat, pulls nearby matter inward with a chilling `-20` negative-pressure implosion halo, then detonates with a `+155` shattering shockwave, ice-blue photon flash, and deep flash-freeze aura (`r <= 10`) that quenches lava/water into jagged `Ice`/`Obsidian` craters and cold `Nitrogen`/`CO2` cryo-fog.
+- **Tuned QUAKE active burrowing & seismic heave** (`src/Simulation.cpp`):
+  - Fixed **QUAKE** failing to sink into high-`stratificationResistance` rock: armed charges now actively burrow every 2 ticks along local gravity by swapping through crust (bypassing rock stratification/swap intervals) over a `38–50` tick fuse before unleashing a `+240` subterranean shockwave and anti-gravity upward crust heave (`r = 9`).
+- **Fixed buried-liquid sloshing in solid mantles** (`src/Flow.cpp`):
+  - Tightened `canDisplaceInto()` so lighter powders are only treated as displaceable by denser liquids when the powder itself touches open air or free gas (preserving floating `Pumice`/`Ice` islands on oceans while stopping buried `MoltenGallium` in `Olivine`, `MoltenLead` in rock, and `LiquidCO2` in bulk `Ice` from endlessly sloshing through solid interiors).
+- **Tests** (`tests/pressure.cpp`): Added unit coverage for `Quake` active burrowing depth, `FROST` cryo-implosion & flash-freezing, and `Comet` spawning & tail outgassing.
+
+### 0.19.12
+
+- **Smooth gas motion & tighter gas-giant compression** (`src/Types.hpp`, `src/Gas.cpp`, `src/Simulation.*`, `src/Gravity.cpp`, `src/Thermal.cpp`, `src/main.cpp`):
+  - Replaced chunk-level 1-in-4 gas striding (which caused entire 64×64 regions of gas to freeze for several ticks and jump in lockstep) with pre-partitioned 2-parity per-particle interleaving (`visualSeed & 1`) on large gas clouds (`>12k` gas pixels): 50% of every region advances smoothly every tick at 60 FPS with zero lockstep stutter and zero skipped-particle cache misses.
+  - Added `isGasGiantGas()` (`Hydrogen`, `Helium`, `Methane`, `Ammonia`, `Nitrogen`) and restricted deep-atmosphere compression (`canCompressGas()` / `shouldDecompressGas()` / `" (compressed)"` tooltip) strictly to gas-giant-forming gases, preventing `Steam` (boiled ocean worlds) or rock vapors (`Sandstone`, etc.) from ever compressing. Raised compression thresholds (`mass >= 22,000`, `rc = min(0.48 * sqrt(m), 0.58 * inner)`, `>= 3` neighbors, `T < 400 + depthFrac * 300`).
+- **Two new explosives (`Quake` & `Thermite`)** (`src/Types.hpp`, `src/Palette.hpp`, `src/Simulation.*`, `tests/pressure.cpp`):
+  - **QUAKE** (ID 47, crimson-amber): burrowing seismic charge that arms on contact with non-gases or heat, sinks into crust during a 30–40 tick rumbling fuse, and detonates with a massive `+210` pressure shockwave, outward velocity ring, and direct crust ballistic heave.
+  - **THERMITE** (ID 48, sparkly rust-orange): high-temperature (`2,650 °C`) incendiary breach that burns downward through rock and metal for 75–105 ticks, spitting `Fire` sparks and leaving white-hot `MoltenIron` puddles behind.
+- **Benchmaxx chaos stress-test suite & cross-system optimizations (`--benchmaxx`: `13.65 ms → 10.79 ms`, −21.0%, `73.3 → 92.7 FPS`)** (`tests/benchmark.cpp`, `src/Simulation.cpp`, `src/Flow.cpp`, `src/Gravity.cpp`, `src/PressureGrid.hpp`, `src/Thermal.cpp`, `src/SelfGravity.cpp`):
+  - Added `--benchmaxx` with 4 chaos scenes: `Chaos Bombing` (227k particles w/ Quake, Nova, Thermite, Bomb: `26.64 → 18.84 ms`, −29.3%), `GasGiant Bomb` (57k: `10.62 → 8.65 ms`, −18.5%), `Ocean Collision` (44k: `7.71 → 7.18 ms`, −6.9%), and `Thermite Inferno` (38k + Bremsstrahlite: `9.62 → 8.47 ms`, −12.0%).
+  - Stopped `applyPressureToMatter()`, `updateNova()`, and `updateQuake()` from dirtying the chunk schedule when chunks are already awake, gated `eraseAt()` discovery pings to non-gas on `<= 50k` worlds, and added O(1) schedule append in `Simulation::spawn()` on `>30k` worlds.
+  - Added sqrt-free monotonic `d2` exit comparison and compressed-mantle `SearchMode::Sort` cap in `Flow.cpp`, extended `GravityField::sample()` solo-body 1-`sqrt` fast-path to isolated multi-planet bodies, replaced `std::unordered_map` in `SelfGravity.cpp` `concentrations()` with a zero-allocation `thread_local` flat bin array, added `!anyWave_` fast-return in `PressureGrid::sample()`, and lowered `updatePhases()` 30 Hz cadence threshold to `>25k` particles.
+  - `--planetoids-20` steady state improved to `10.18 ms` (`98.2 FPS`) even with smooth 2-parity gas enabled.
 
 ### 0.19.11
 

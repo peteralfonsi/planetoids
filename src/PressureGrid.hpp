@@ -52,7 +52,7 @@ public:
     void addPressure(int wx, int wy, float delta);
     void addVelocity(int wx, int wy, float dvx, float dvy);
     PressureSample sample(int wx, int wy) const {
-        if (active_.empty() || !inWorld(wx, wy)) return {};
+        if (!anyWave_ || active_.empty() || !inWorld(wx, wy)) return {};
         const Chunk* chunk = getChunk(wx >> 6, wy >> 6);
         if (!chunk) return {};
         const int lx = (wx >> 3) & 7, ly = (wy >> 3) & 7;

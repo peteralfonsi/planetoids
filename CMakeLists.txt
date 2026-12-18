@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(planetoid_prototype VERSION 0.19.11 LANGUAGES C CXX)
+project(planetoid_prototype VERSION 0.20.2 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -26,6 +26,7 @@ set(SIM_SOURCES
     src/Flow.cpp
     src/Gas.cpp
     src/PressureGrid.cpp
+    src/Solids.cpp
 )
 add_library(planetoid-sim STATIC ${SIM_SOURCES})
 target_include_directories(planetoid-sim PUBLIC src)
@@ -185,4 +186,7 @@ if(PLANETOID_BUILD_TESTS)
     add_executable(materials tests/materials.cpp)
     target_link_libraries(materials PRIVATE planetoid-sim)
     add_test(NAME materials COMMAND materials)
+    add_executable(solids tests/solids.cpp)
+    target_link_libraries(solids PRIVATE planetoid-sim)
+    add_test(NAME solids COMMAND solids)
 endif()

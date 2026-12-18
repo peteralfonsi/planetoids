@@ -31,6 +31,7 @@ enum class Material : std::int16_t {
     Steam=30, Oxygen=31, Nitrogen=32, Hydrogen=33, CO2=34, Helium=35,
     Fire=36, Smoke=37, Soot=38, Bomb=39, Plasma=40, Nova=41,
     Ammonia=42, Methane=43, Chlorine=44, Gallium=45, Calorite=46,
+    Quake=47, Thermite=48, Frost=49,
     FrozenOil=-1, MoltenIron=-2, MoltenGold=-3, MoltenGlass=-4,
     MoltenPumice=-5, MoltenQuartz=-6, MoltenAnar=-7, MoltenCarbon=-8,
     MoltenSlurry=-9, MoltenClay=-10, MoltenGrail=-11,
@@ -49,7 +50,7 @@ enum class Material : std::int16_t {
 // Photon uses the next element number but lives in the radiation layer,
 // not the material grid. Reserve the ID so later materials cannot reuse it.
 inline constexpr int PhotonElementId = 24;
-inline constexpr int MaterialCount = 47;
+inline constexpr int MaterialCount = 49;
 inline constexpr int MinMaterialId = -49;
 inline constexpr int materialId(Material m) { return static_cast<int>(m); }
 inline constexpr bool repelledByGravity(Material m) {
@@ -67,6 +68,18 @@ inline constexpr bool isGas(Material material) {
         case Material::Hydrogen: case Material::CO2: case Material::Helium:
         case Material::Fire: case Material::Smoke: case Material::Plasma:
         case Material::Ammonia: case Material::Methane: case Material::Chlorine:
+            return true;
+        default: return false;
+    }
+}
+
+// Only gas-giant-forming gases can compress into a supercritical liquid-like
+// mantle under extreme depth/mass (never Steam, rock vapor, or ordinary solids).
+inline constexpr bool isGasGiantGas(Material material) {
+    switch (material) {
+        case Material::Hydrogen: case Material::Helium:
+        case Material::Methane: case Material::Ammonia:
+        case Material::Nitrogen:
             return true;
         default: return false;
     }
@@ -155,6 +168,9 @@ inline constexpr MaterialProperties properties(Material material) {
         case Material::Soot: return {0.85f, 0.80f, 0.04f, 32.0f, 0.02f};
         case Material::Bomb: return {1.50f, 0.72f, 0.25f, 30.0f};
         case Material::Nova: return {1.50f, 0.75f, 0.25f, 30.0f};
+        case Material::Quake: return {4.20f, 0.80f, 0.12f, 25.0f};
+        case Material::Thermite: return {3.40f, 0.78f, 0.15f, 28.0f};
+        case Material::Frost: return {1.60f, 0.74f, 0.25f, 30.0f};
         case Material::Plasma: return {0.015f, 0.55f, 0.0f, 0.0f, 0.0f};
         case Material::Ammonia: return {0.072f, 0.32f, 0.0f, 0.0f, 0.0f};
         case Material::Methane: return {0.068f, 0.32f, 0.0f, 0.0f, 0.0f};
@@ -310,6 +326,9 @@ inline constexpr ThermalProperties thermalProperties(Material m) {
         case Material::Soot: return {.5f,.71f,3550,-274,Material::MoltenCarbon,{},20.f};
         case Material::Bomb: return {.4f,1.0f,10001,-274,{},{},20.f};
         case Material::Nova: return {.5f,1.0f,10001,-274,{},{},20.f};
+        case Material::Quake: return {.5f,1.0f,10001,-274,{},{},20.f};
+        case Material::Thermite: return {.8f,1.2f,10001,-274,{},{},20.f};
+        case Material::Frost: return {.65f,1.8f,10001,-274,{},{},-120.f};
         case Material::Plasma: return {.80f,60.0f,10001,-274,{},{},8000.f};
         case Material::Oil: return {.15f,1.9f,300,-30,Material::GaseousOil,Material::FrozenOil};
         case Material::Iron: return {80.f,.45f,1538,-274,Material::MoltenIron};
@@ -394,6 +413,50 @@ struct SimulationSettings {
 
 inline constexpr int MaxLiquidSearchDistance = 64;
 inline constexpr int MaxDelay = 12;
+
+inline constexpr bool isPowderMaterial(Material m) {
+    return m != Material{} && !isSolid(m) && !isLiquid(m) && !isGas(m);
+}
+
+inline constexpr bool isFuseable(Material m) {
+    if (!isPowderMaterial(m)) return false;
+    switch (m) {
+        case Material::Bomb:
+        case Material::Nova:
+        case Material::Quake:
+        case Material::Thermite:
+        case Material::Frost:
+            return false;
+        default:
+            return true;
+    }
+}
+
+// Blast-pressure fracture threshold for fused solid clusters.
+inline constexpr float fractureStrength(Material m) {
+    switch (m) {
+        case Material::Glass: case Material::Ice: case Material::DryIce:
+        case Material::Pumice: case Material::Soot: case Material::Sulfur:
+        case Material::SolidNitrogen: case Material::SolidOxygen:
+        case Material::SolidHydrogen: case Material::SolidHelium:
+        case Material::SolidMethane: case Material::SolidAmmonia:
+        case Material::SolidChlorine: case Material::FrozenOil:
+            return 22.0f;
+        case Material::Sand: case Material::Soil: case Material::Slurry:
+        case Material::Sandstone: case Material::Clay:
+            return 36.0f;
+        case Material::Obsidian: case Material::Quartz: case Material::Carbon:
+        case Material::Granite: case Material::Basalt: case Material::Olivine:
+        case Material::Anar: case Material::Cryolite: case Material::Calorite:
+        case Material::Bremsstrahlite:
+            return 58.0f;
+        case Material::Iron: case Material::Gold: case Material::Lead:
+        case Material::Gallium: case Material::Iridium: case Material::Osmium:
+            return 95.0f;
+        default:
+            return 42.0f;
+    }
+}
 
 inline int clampLiquidSearchDistance(int distance) {
     return std::clamp(distance, 0, MaxLiquidSearchDistance);

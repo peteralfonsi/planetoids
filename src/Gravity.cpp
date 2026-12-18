@@ -54,19 +54,26 @@ FieldSample GravityField::sample(float x, float y, Vec2 fallback, int frame, boo
 #ifdef SIM_PROFILE
     profile::Scope scope(profile::Field);
 #endif
-    // Solo-body fast-path: a single unblended radial source without tool or
-    // frame acceleration needs only one sqrt instead of two.
-    if (grids.size() == 1 && !grids[0].blendLeft && (!includeTool || !tool.sign) &&
-        !excludeGroup && !approach &&
-        (frame < 0 || !grids[0].natural() || (!grids[0].framePull.x && !grids[0].framePull.y))) {
-        const auto& g = grids[0];
-        const auto o = g.origin();
+    // Solo-body / isolated-body fast-path: a single unblended radial source
+    // without tool or frame acceleration needs only one sqrt instead of two.
+    const auto* local = frame>=0 ? &grids[frame] : nullptr;
+    const GravityGrid* solo = nullptr;
+    if ((!includeTool || !tool.sign) && !excludeGroup && !approach) {
+        if (local && (grids.size() == 1 || local->nearby.size() == 1 || local->exclusive(x, y)) &&
+            !local->blendLeft && (!local->natural() || (!local->framePull.x && !local->framePull.y))) {
+            solo = local;
+        } else if (!local && grids.size() == 1 && !grids[0].blendLeft) {
+            solo = &grids[0];
+        }
+    }
+    if (solo) {
+        const auto o = solo->origin();
         const float dx = o.x - x, dy = o.y - y;
         const float d2 = dx * dx + dy * dy;
-        const float range = float(g.rail.range);
+        const float range = float(solo->rail.range);
         if (range && d2 >= range * range) return {};
         const float d = std::sqrt(d2);
-        const float force = range ? g.rail.strength * (1.0f - d / range) : g.rail.strength;
+        const float force = range ? solo->rail.strength * (1.0f - d / range) : solo->rail.strength;
         FieldSample s;
         s.potential = range ? -0.5f * force * (range - d) : d;
         s.distance = d;
@@ -79,7 +86,6 @@ FieldSample GravityField::sample(float x, float y, Vec2 fallback, int frame, boo
         }
         return s;
     }
-    const auto* local = frame>=0 ? &grids[frame] : nullptr;
     // Multi-body 4x4 coarse field cache: during chaotic multi-planet collisions
     // (2+ overlapping grids), reuse the smooth combined field across each 4x4
     // tile away from cores, linearly interpolating potential within the tile.
@@ -430,8 +436,8 @@ void Simulation::refreshOwners(bool awakeOnly) {
         if (awakeOnly && activeGasStride_ > 1) {
             for (std::size_t ci = 0; ci < scheduledChunks_.size(); ++ci) {
                 const auto& chunk = scheduledChunks_[ci];
-                if (chunk.pureGas &&
-                    ((ci + tickCount_) % static_cast<std::size_t>(activeGasStride_)) != 0 &&
+                if (chunk.pureGas && chunk.gasParity >= 0 &&
+                    chunk.gasParity != static_cast<std::int8_t>(tickCount_ & 1U) &&
                     !pressure_.chunkHasBlast(chunk.wx >> 6, chunk.wy >> 6))
                     continue;
                 for (std::size_t i = chunk.begin; i < chunk.end; ++i)
@@ -475,8 +481,8 @@ void Simulation::refreshOwners(bool awakeOnly) {
                 (((ci + tickCount_) & 7U) != 0) &&
                 !pressure_.chunkHasBlast(chunk.wx >> 6, chunk.wy >> 6))
                 continue;
-            if (activeGasStride_ > 1 && chunk.pureGas &&
-                ((ci + tickCount_) % static_cast<std::size_t>(activeGasStride_)) != 0 &&
+            if (activeGasStride_ > 1 && chunk.pureGas && chunk.gasParity >= 0 &&
+                chunk.gasParity != static_cast<std::int8_t>(tickCount_ & 1U) &&
                 !pressure_.chunkHasBlast(chunk.wx >> 6, chunk.wy >> 6))
                 continue;
             // Fast chunk-level skip: if a chunk belongs to an isolated body

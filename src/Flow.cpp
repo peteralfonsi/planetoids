@@ -20,10 +20,12 @@ bool Simulation::tryTangentialSearch(ParticleHandle handle, Particle& particle, 
     const bool sorting = mode == SearchMode::Sort;
     const bool displacing = mode == SearchMode::Displace;
     const bool powder = !isLiquidLike(particle);
+    if (particle.compressed && sorting && ((particle.visualSeed ^ static_cast<std::uint32_t>(tickCount_)) & 1U) != 0)
+        return false;
     // Powder pressure has its own short reach, independent of liquid tuning.
     constexpr int powderReach = 12;
     int maxDistance = powder ? (sorting ? settings_.powderSearchDistance : powderReach)
-        : (particle.compressed ? std::min(10, settings_.liquidSearchDistance) : settings_.liquidSearchDistance);
+        : (particle.compressed ? std::min(sorting ? 6 : 10, settings_.liquidSearchDistance) : settings_.liquidSearchDistance);
     if (!powder && scheduled_.size() > 30000) maxDistance = std::min(maxDistance, 12);
     if (maxDistance <= 0) return false;
 
@@ -39,6 +41,31 @@ bool Simulation::tryTangentialSearch(ParticleHandle handle, Particle& particle, 
         return grid.at(px, py);
     };
     const float ownDensity = properties(particle.material).density;
+    const auto isFloatingSurfacePowder = [&](int px, int py) -> bool {
+        // Only treat a lighter powder as displaceable when it actually touches
+        // open air or free gas (e.g., floating Pumice/Ice islands on an ocean).
+        // Buried rock/ice surrounding a molten core or underground liquid pocket
+        // must stay solid so liquids settle and sleep instead of sloshing.
+        constexpr int dirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        for (const auto& d : dirs) {
+            const int nx = px + d[0], ny = py + d[1];
+            if (!grid.inBounds(nx, ny)) continue;
+            if (fastLayer) {
+                const Material nm = fastLayer->materialAt(nx - fastOx, ny - fastOy);
+                if (nm == Material{}) return true;
+                if (isGas(nm)) {
+                    const auto* np = particles_.get(fastLayer->at(nx - fastOx, ny - fastOy));
+                    if (np && !np->compressed) return true;
+                }
+            } else {
+                const auto nh = gridAt(nx, ny);
+                if (!nh) return true;
+                const auto* np = particles_.get(nh);
+                if (np && isFreeGas(*np)) return true;
+            }
+        }
+        return false;
+    };
     const auto canDisplaceInto = [&](int px, int py) {
         if (!grid.inBounds(px, py)) return false;
         if (fastLayer && !powder) {
@@ -49,7 +76,10 @@ bool Simulation::tryTangentialSearch(ParticleHandle handle, Particle& particle, 
                 return p && !p->compressed;
             }
             if (!isLiquid(m) && !isSolid(m) && m != Material::Clay &&
-                properties(m).density < ownDensity) return true;
+                properties(m).density < ownDensity && isFloatingSurfacePowder(px, py)) {
+                const auto* p = particles_.get(fastLayer->at(px - fastOx, py - fastOy));
+                return p && p->solidGroup == 0;
+            }
             return false;
         }
         const auto h = gridAt(px, py);
@@ -59,7 +89,8 @@ bool Simulation::tryTangentialSearch(ParticleHandle handle, Particle& particle, 
         if (isFreeGas(*p)) return true;
         if (powder) return isLiquidLike(*p);
         return !isLiquidLike(*p) && !isSolid(p->material) && p->material != Material::Clay &&
-               properties(p->material).density < ownDensity;
+               p->solidGroup == 0 && properties(p->material).density < ownDensity &&
+               isFloatingSurfacePowder(px, py);
     };
     if (mode == SearchMode::Surface && std::none_of(NeighborOffsets.begin(), NeighborOffsets.end(), [&](auto offset) {
         return canDisplaceInto(x + offset[0], y + offset[1]);
@@ -106,6 +137,17 @@ bool Simulation::tryTangentialSearch(ParticleHandle handle, Particle& particle, 
     const Vec2 soloFramePull = (soloGrid && soloGrid->natural()) ? soloGrid->framePull : Vec2{};
     const float soloCx = soloGrid ? float(soloGrid->center.x) : 0.f;
     const float soloCy = soloGrid ? float(soloGrid->center.y) : 0.f;
+    // When governed by a single un-accelerated attractive source (99% of cases),
+    // potential is strictly monotonically increasing with d^2 inside soloRange,
+    // allowing sqrt-free d^2 comparisons in the 8-neighbor exit loop.
+    const bool monoD2 = soloGrid && !repelled && soloRange > 0.f && soloStrength > 0.f &&
+                        !soloFramePull.x && !soloFramePull.y;
+    const auto potToD2 = [&](float pot) -> float {
+        if (pot >= 0.f) return soloRange2;
+        const float rem = std::sqrt(std::max(0.f, -2.f * pot * soloRange / soloStrength));
+        const float r = std::max(0.f, soloRange - rem);
+        return r * r;
+    };
     const auto fastPotential = [&](int px, int py) -> float {
         if (soloGrid) {
             const float sx = px + 0.5f, sy = py + 0.5f;
@@ -223,21 +265,40 @@ bool Simulation::tryTangentialSearch(ParticleHandle handle, Particle& particle, 
             const float levelTolerance = powder ? 1.45f : 0.65f;
             float lowest = displacing ? height + levelTolerance : height - (corridor ? 0.25f : 0.01f);
             bool found = corridor && fastPotential(path.destination.x,path.destination.y) < lowest;
-            for (const auto& offset : NeighborOffsets) {
-                const int ex = nx + offset[0], ey = ny + offset[1];
-                // Overlapping 3x3 probes already rejected these exits.
-                // Entering an empty corridor can only tighten the cutoff.
-                if (probed && std::abs(ex-prior.x)<=1 && std::abs(ey-prior.y)<=1) continue;
-                if (sorting) {
-                    if (fastLayer && !powder) {
-                        if (!lighterLiquidAt(ex, ey)) continue;
-                    } else if (!lighterNeighbor(gridAt(ex, ey))) continue;
-                } else if (!canDisplaceInto(ex, ey)) continue;
-                const float r = fastPotential(ex,ey);
-                if (r >= lowest) continue;
-                lowest = r;
-                if (!corridor) path.destination = {ex, ey};
-                found = true;
+            if (monoD2) {
+                float lowestD2 = potToD2(lowest);
+                for (const auto& offset : NeighborOffsets) {
+                    const int ex = nx + offset[0], ey = ny + offset[1];
+                    if (probed && std::abs(ex - prior.x) <= 1 && std::abs(ey - prior.y) <= 1) continue;
+                    if (sorting) {
+                        if (fastLayer && !powder) {
+                            if (!lighterLiquidAt(ex, ey)) continue;
+                        } else if (!lighterNeighbor(gridAt(ex, ey))) continue;
+                    } else if (!canDisplaceInto(ex, ey)) continue;
+                    const float ddx = soloOx - (ex + 0.5f), ddy = soloOy - (ey + 0.5f);
+                    const float d2 = ddx * ddx + ddy * ddy;
+                    if (d2 >= lowestD2) continue;
+                    lowestD2 = d2;
+                    if (!corridor) path.destination = {ex, ey};
+                    found = true;
+                }
+            } else {
+                for (const auto& offset : NeighborOffsets) {
+                    const int ex = nx + offset[0], ey = ny + offset[1];
+                    // Overlapping 3x3 probes already rejected these exits.
+                    // Entering an empty corridor can only tighten the cutoff.
+                    if (probed && std::abs(ex-prior.x)<=1 && std::abs(ey-prior.y)<=1) continue;
+                    if (sorting) {
+                        if (fastLayer && !powder) {
+                            if (!lighterLiquidAt(ex, ey)) continue;
+                        } else if (!lighterNeighbor(gridAt(ex, ey))) continue;
+                    } else if (!canDisplaceInto(ex, ey)) continue;
+                    const float r = fastPotential(ex,ey);
+                    if (r >= lowest) continue;
+                    lowest = r;
+                    if (!corridor) path.destination = {ex, ey};
+                    found = true;
+                }
             }
             probed = true;
             // A distant lower exit only advances the chain to the first

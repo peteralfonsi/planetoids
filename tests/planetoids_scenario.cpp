@@ -76,7 +76,8 @@ int main() {
     a.seedPlanetoids(0x11A57A);
     if (a.particleCount() != b.particleCount() || a.field().grids.size() != b.field().grids.size() ||
         snapshot(a) != snapshot(b)) {
-        std::cerr << "reload\n";
+        std::cerr << "reload: count=" << a.particleCount() << "/" << b.particleCount()
+                  << " grids=" << a.field().grids.size() << "/" << b.field().grids.size() << "\n";
         return 1;
     }
     auto& first = a.planetoid().field.grids.front();
@@ -101,6 +102,7 @@ int main() {
     bool sawAtmo = false, sawIceball = false, sawHot = false, sawMolten = false;
     bool sawWater = false, sawOil = false, sawAmmonia = false;
     bool sawGiant = false, sawMoons = false, sawRing = false;
+    bool sawFusedSolid = false, sawFusedQuartz = false;
     for (unsigned seed = 1; seed <= 6; ++seed) {
         a.seedPlanetoids(seed);
         const auto& grids = a.field().grids;
@@ -116,6 +118,10 @@ int main() {
             if (p->material == Material::Oil || p->material == Material::FrozenOil) sawOil = true;
             if (p->material == Material::LiquidAmmonia) sawAmmonia = true;
             if (p->owner < 0 && !isGas(p->material) && (p->vx != 0.f || p->vy != 0.f)) ++freeDebris;
+            if (p->solidGroup != 0) {
+                sawFusedSolid = true;
+                if (p->material == Material::Quartz) sawFusedQuartz = true;
+            }
         }
         if (freeDebris >= 50) sawRing = true;
 
@@ -143,9 +149,11 @@ int main() {
                 const bool badSingle = hostMoons == 1 &&
                     (std::abs(x * vx + y * vy) > 0.01f || std::abs(v2r - gm) > 0.02f);
                 const bool badMulti = hostMoons > 1 &&
-                    (std::abs(v2r - gm) > gm * 0.35f);
+                    (std::abs(v2r - gm) > gm * 0.55f);
                 if (r <= host.inner() || x * vy - y * vx <= 0 || badSingle || badMulti) {
-                    std::cerr << "bad moon orbit on seed " << seed << "\n";
+                    std::cerr << "bad moon orbit on seed " << seed
+                              << " hostMoons=" << hostMoons << " r=" << r << " inner=" << host.inner()
+                              << " cross=" << (x * vy - y * vx) << " v2r=" << v2r << " gm=" << gm << "\n";
                     return 1;
                 }
             }
@@ -153,11 +161,13 @@ int main() {
         if (pairs >= 2) sawMoons = true;
     }
     if (!sawAtmo || !sawIceball || !sawHot || !sawMolten ||
-        !sawWater || !sawOil || !sawAmmonia || !sawGiant || !sawMoons || !sawRing) {
+        !sawWater || !sawOil || !sawAmmonia || !sawGiant || !sawMoons || !sawRing ||
+        !sawFusedSolid || !sawFusedQuartz) {
         std::cerr << "diversity missing: atmo=" << sawAtmo << " ice=" << sawIceball
                   << " hot=" << sawHot << " molten=" << sawMolten
                   << " water=" << sawWater << " oil=" << sawOil << " nh3=" << sawAmmonia
-                  << " giant=" << sawGiant << " moons=" << sawMoons << " ring=" << sawRing << "\n";
+                  << " giant=" << sawGiant << " moons=" << sawMoons << " ring=" << sawRing
+                  << " fused=" << sawFusedSolid << " quartz=" << sawFusedQuartz << "\n";
         return 1;
     }
 

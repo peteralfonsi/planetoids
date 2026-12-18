@@ -264,7 +264,7 @@ void Simulation::conductHeatScheduled() {
 void Simulation::updatePhases() {
     const bool thermalDirty = (thermalRevision_ != lastPhaseRevision_);
     if (!thermalDirty && !hasLava_) return;
-    const bool largeWorld = particleCount() > 50000;
+    const bool largeWorld = particleCount() > 25000;
     const int coolStep = largeWorld ? ((!thermalDirty && hasLava_) ? 4 : 2) : 1;
     if (coolStep == 4 && (tickCount_ & 3U) != 0) return;
     if (coolStep == 2 && (tickCount_ & 1U) != 0) return;
@@ -280,7 +280,7 @@ void Simulation::updatePhases() {
     for (std::size_t idx = 0; idx < n; ++idx) {
         auto& p = slots[idx];
         if (!p.alive) continue;
-        if (p.compressed && p.temperature > 650.0f && shouldDecompressGas(p)) {
+        if (p.compressed && (!isGasGiantGas(p.material) || p.temperature > 450.0f) && shouldDecompressGas(p)) {
             p.compressed = false;
             p.blockedTicks = 0;
             planetoid_.grid.layer(p.owner).disturb(p.local.x, p.local.y);
@@ -319,6 +319,7 @@ void Simulation::updatePhases() {
         p.blockedTicks = 0;
         p.failedSurface = p.failedSort = 0;
         const ParticleHandle h = makeHandle(static_cast<std::uint32_t>(idx), p.generation);
+        if (p.solidGroup != 0 && !isPowderMaterial(result)) detachFromSolidGroup(h, p);
         auto& layer = planetoid_.grid.layer(p.owner);
         layer.replace(p.local.x, p.local.y, h, result);
         planetoid_.grid.disturb(p.x(), p.y(), p.owner);

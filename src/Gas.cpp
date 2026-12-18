@@ -43,12 +43,12 @@ void Simulation::initGasState(Particle& particle) {
 }
 
 float Simulation::gasCompressionRadius(const GravityGrid& g) const {
-    if (!g.natural() || !g.gasDominated || g.mass() < 15000.0f) return 0.0f;
-    return std::min(0.52f * std::sqrt(g.mass()), 0.65f * g.inner());
+    if (!g.natural() || !g.gasDominated || g.mass() < 22000.0f) return 0.0f;
+    return std::min(0.48f * std::sqrt(g.mass()), 0.58f * g.inner());
 }
 
 bool Simulation::canCompressGas(const Particle& p) const {
-    if (!isGas(p.material) || p.compressed || p.countdown >= 0) return false;
+    if (!isGasGiantGas(p.material) || p.compressed || p.countdown >= 0) return false;
     const auto& grids = planetoid_.field.grids;
     if (p.owner < 0 || p.owner >= int(grids.size())) return false;
     const auto& g = grids[p.owner];
@@ -59,7 +59,7 @@ bool Simulation::canCompressGas(const Particle& p) const {
     if (r2 >= rc * rc) return false;
     const float r = std::sqrt(r2);
     const float depthFrac = 1.0f - r / rc;
-    if (p.temperature >= 600.0f + depthFrac * 400.0f) return false;
+    if (p.temperature >= 400.0f + depthFrac * 300.0f) return false;
     const auto& layer = *g.local;
     const int lx = p.local.x, ly = p.local.y;
     int neighbors = 0;
@@ -67,32 +67,34 @@ bool Simulation::canCompressGas(const Particle& p) const {
     if (layer.at(lx - 1, ly)) ++neighbors;
     if (layer.at(lx, ly + 1)) ++neighbors;
     if (layer.at(lx, ly - 1)) ++neighbors;
-    return neighbors >= 2;
+    return neighbors >= 3;
 }
 
 bool Simulation::shouldDecompressGas(const Particle& p) const {
-    if (!p.compressed || !isGas(p.material)) return false;
+    if (!p.compressed) return false;
+    if (!isGasGiantGas(p.material)) return true;
     const auto& grids = planetoid_.field.grids;
     if (p.owner < 0 || p.owner >= int(grids.size())) return true;
     const auto& g = grids[p.owner];
-    if (!g.natural() || !g.gasDominated || g.mass() < 14000.0f) return true;
-    const float rc = std::min(0.52f * std::sqrt(g.mass()), 0.65f * g.inner());
+    if (!g.natural() || !g.gasDominated || g.mass() < 20000.0f) return true;
+    const float rc = std::min(0.48f * std::sqrt(g.mass()), 0.58f * g.inner());
     const float dx = float(p.x()) - g.origin().x, dy = float(p.y()) - g.origin().y;
     const float r2 = dx * dx + dy * dy;
     const float limit = rc + 4.0f;
     if (r2 > limit * limit) return true;
-    if (p.temperature <= 650.0f) return false;
+    if (p.temperature <= 450.0f) return false;
     const float depthFrac = std::max(0.0f, 1.0f - std::sqrt(r2) / std::max(1.0f, rc));
-    return p.temperature > 650.0f + depthFrac * 400.0f;
+    return p.temperature > 450.0f + depthFrac * 300.0f;
 }
 
 void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
-    // Fast early-out for massive gas clouds (>12k gas: 1-in-2 ticks; >28k gas:
-    // 1-in-3 ticks). Pure-gas chunks are already strided at the chunk level in
-    // Simulation::step() when no blasts are active; mixed chunks stride per-particle.
-    const int gasStride = (gasCountCache_ > 28000) ? 4 : ((gasCountCache_ > 12000) ? 2 : 1);
+    // Smooth 2-parity per-particle striding for large gas clouds (>12k gas):
+    // pure-gas chunks are already pre-partitioned by (visualSeed & 1) in
+    // Simulation::step(), so half of every region moves smoothly every tick
+    // without chunk-lockstep stuttering.
+    const int gasStride = (gasCountCache_ > 28000) ? 3 : ((gasCountCache_ > 12000) ? 2 : 1);
     const bool skipStride = !inPureGasChunk_ && (gasStride > 1) &&
-        (((particle.visualSeed + static_cast<std::uint32_t>(tickCount_)) & static_cast<std::uint32_t>(gasStride - 1)) != 0);
+        (((particle.visualSeed + static_cast<std::uint32_t>(tickCount_)) % static_cast<std::uint32_t>(gasStride)) != 0U);
     if (skipStride && particle.countdown < 0 &&
         !pressure_.chunkHasBlast(particle.x() >> 6, particle.y() >> 6)) {
         return;
@@ -130,6 +132,13 @@ void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
             if (!isGas(next)) return;
         } else if (particle.material == Material::Fire || particle.material == Material::Plasma) {
             ++visualRevision_;
+        }
+    } else if (particle.aux0 == 2 && particle.countdown > 0) {
+        // Ephemeral comet-tail gas dissipates cleanly into vacuum after its finite lifetime.
+        if (--particle.countdown <= 0) {
+            eraseAt(particle.x(), particle.y());
+            ++visualRevision_;
+            return;
         }
     }
 
@@ -215,8 +224,8 @@ void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
     const Vec2 iso = kUnitCircle[noise & (CircleDirs - 1)];
     float wiggle = 1.05f + std::clamp(heat / 320.0f, 0.0f, 0.55f);
     if (gasStride > 1 && particle.countdown < 0 && lowBlast) {
-        wiggle *= (gasStride == 4 ? 1.45f : 1.15f);
-        radial *= (gasStride == 4 ? 1.75f : 1.35f);
+        wiggle *= 1.15f;
+        radial *= 1.35f;
     }
     int maxStep = 2;
     float maxMotion = 2.5f;

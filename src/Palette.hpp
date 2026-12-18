@@ -99,6 +99,25 @@ inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsign
             const bool glint = ((x + frame * 7U) % 41U) < 2U;
             return glint ? rgb(225, 235, 255) : rgb(94 + v, 72 + v, 188 + v);
         }
+        case sim::Material::Quake: {
+            const bool pulse = ((x + frame * 9U) % 23U) < 3U;
+            return pulse ? rgb(255, 196, 74) : rgb(168 + v, 44 + v / 2, 34 + v / 2);
+        }
+        case sim::Material::Thermite: {
+            const bool spark = ((x + frame * 11U) % 29U) < 2U;
+            return spark ? rgb(255, 232, 160) : rgb(196 + v, 98 + v / 2, 46 + v / 2);
+        }
+        case sim::Material::Frost: {
+            if (fireLife < 0.99f) {
+                // Armed cryo-implosion: flashes from icy cyan to crisp frost-white.
+                const float u = std::clamp(1.f - fireLife, 0.f, 1.f);
+                return rgb(int(std::lround(120.f + 135.f * u)),
+                           int(std::lround(215.f + 40.f * u)),
+                           255);
+            }
+            const bool glint = ((x + frame * 7U) % 37U) < 2U;
+            return glint ? rgb(235, 250, 255) : rgb(108 + v, 198 + v, 242 + v / 2);
+        }
         case sim::Material::Plasma: {
             const int pulse = ((int((x + frame * 13U) % 19U) - 9) * 3);
             return rgba(std::clamp(196+v/2+pulse,0,255), std::clamp(74+v/2+pulse/2,0,255), 255, 205);
@@ -251,6 +270,9 @@ constexpr Element Elements[] = {
     {sim::Material::Soot, Powders, "SOOT"},
     {sim::Material::Bomb, Explosives, "BOMB"},
     {sim::Material::Nova, Explosives, "NOVA"},
+    {sim::Material::Quake, Explosives, "QUAKE"},
+    {sim::Material::Thermite, Explosives, "THERMITE"},
+    {sim::Material::Frost, Explosives, "FROST"},
     {sim::Material::Ammonia, Gases, "AMMONIA"},
     {sim::Material::Methane, Gases, "METHANE"},
     {sim::Material::Chlorine, Gases, "CHLORINE"},
@@ -316,7 +338,7 @@ inline const char* materialName(sim::Material m) {
 }
 
 class Palette {
-    static constexpr const char* ToolNames[] = {"HEAT", "COOL", "MIX", "PGRV  +", "NGRV  -", "PUSH", "STOP", "PLANET", "SET TEMP", "METEORS", "PRESS +", "PRESS -", "WIND"};
+    static constexpr const char* ToolNames[] = {"HEAT", "COOL", "MIX", "PGRV  +", "NGRV  -", "PUSH", "STOP", "PLANET", "SET TEMP", "METEORS", "PRESS +", "PRESS -", "WIND", "COMET"};
     int category = Powders;
     std::array<int, std::size(Categories)> selected{};
     std::array<Texture2D, std::size(Elements)> tiles{};
@@ -327,9 +349,9 @@ class Palette {
     double photonWeight_=1.;
     int meteorCount_=3;
     static constexpr int PhaseWidth=112;
-    static Rectangle phaseBox(int i,int w,int h) { return {float(w-PhaseWidth+8),float(h-Strip+4+i*16),float(PhaseWidth-16),14}; }
+    static Rectangle phaseBox(int i,int w,int h) { return {float(w-PhaseWidth+8),float(h-Strip+2+i*14),float(PhaseWidth-16),12}; }
     sim::Material variant(sim::Material base) const {
-        if(!phase) return base;
+        if(!phase || phase==4) return base;
         if(phase==1) {
             if(!sim::isLiquid(base) && !sim::isGas(base)) return base;
             sim::Material cur=base;
@@ -395,6 +417,7 @@ public:
     }
     int thermalSign() const { return category==Tools ? (selected[Tools]==0 ? 1 : selected[Tools]==1 ? -1 : 0) : 0; }
     bool isToolCategory() const { return category==Tools; }
+    bool fusedSelected() const { return phase==4; }
     bool photonTool() const { return category==Radioactive && photonSelected_; }
     bool setTemperatureTool() const { return category==Tools && selected[Tools]==8; }
     float targetTemperature() const { return targetTemperature_; }
@@ -420,6 +443,7 @@ public:
         return selected[Tools] == 10 ? 1 : selected[Tools] == 11 ? -1 : 0;
     }
     bool windTool() const { return category == Tools && selected[Tools] == 12; }
+    bool cometTool() const { return category == Tools && selected[Tools] == 13; }
     int gravitySign() const {
         if (category != Tools) return 0;
         return selected[Tools] == 3 ? 1 : selected[Tools] == 4 ? -1 : 0;
@@ -454,7 +478,7 @@ public:
             }
         }
         if(mouse.x>=w-PhaseWidth && mouse.y>=h-Strip) {
-            for(int i=1;i<=3;++i) if(click && CheckCollisionPointRec(mouse,phaseBox(i-1,w,h))) {
+            for(int i=1;i<=4;++i) if(click && CheckCollisionPointRec(mouse,phaseBox(i-1,w,h))) {
                 phase=phase==i ? 0 : i;
                 for(int n=0;n<int(tiles.size());++n) refresh(n,lastFrame);
             }
@@ -491,7 +515,7 @@ public:
         DrawLine(Sidebar - 1, 0, Sidebar - 1, h, PanelEdge);
         DrawLine(Sidebar, h - Strip, w, h - Strip, PanelEdge);
         label("PLANETOIDS", 16, 14, TextMain, 26);
-        label("0.19.11", 148, 19, Accent, 18);
+        label("0.20.2", 148, 19, Accent, 18);
         label("PALETTE", 16, 51, TextMuted);
         for (int i = 0; i < int(selected.size()); ++i) {
             auto rect = tab(i);
@@ -535,7 +559,7 @@ public:
             const auto& e = Elements[i];
             if (e.category != category) continue;
             if (category == Radioactive && slot == 1) ++slot;
-            if ((e.material == sim::Material::Adamantite || e.material == sim::Material::Quartz || e.material == sim::Material::Glass || e.material == sim::Material::Obsidian || e.material == sim::Material::Iridium || e.material == sim::Material::Osmium || e.material == sim::Material::Nova || e.material == sim::Material::Gallium || e.material == sim::Material::Calorite) && frame != lastFrame) refresh(i, frame);
+            if ((e.material == sim::Material::Adamantite || e.material == sim::Material::Quartz || e.material == sim::Material::Glass || e.material == sim::Material::Obsidian || e.material == sim::Material::Iridium || e.material == sim::Material::Osmium || e.material == sim::Material::Nova || e.material == sim::Material::Quake || e.material == sim::Material::Thermite || e.material == sim::Material::Frost || e.material == sim::Material::Gallium || e.material == sim::Material::Calorite) && frame != lastFrame) refresh(i, frame);
             const Rectangle r = tile(slot++, h);
             const int x = int(r.x), y = int(r.y);
             DrawTextureEx(tiles[i], {r.x, r.y}, 0, 2, WHITE);
@@ -555,12 +579,12 @@ public:
         EndScissorMode();
         DrawRectangle(w-PhaseWidth,h-Strip,PhaseWidth,Strip,Panel);
         DrawLine(w-PhaseWidth,h-Strip,w-PhaseWidth,h,PanelEdge);
-        for(int i=1;i<=3;++i) {
+        for(int i=1;i<=4;++i) {
             const auto r=phaseBox(i-1,w,h);
-            DrawRectangleLines(int(r.x),int(r.y)+1,11,11,phase==i?Accent:TextMuted);
-            if(phase==i) DrawRectangle(int(r.x)+3,int(r.y)+4,5,5,Accent);
-            const char* caption = i==1 ? "FROZEN" : i==2 ? "MOLTEN" : "GASEOUS";
-            label(caption,int(r.x)+17,int(r.y)-1,TextMain,15);
+            DrawRectangleLines(int(r.x),int(r.y)+1,10,10,phase==i?Accent:TextMuted);
+            if(phase==i) DrawRectangle(int(r.x)+3,int(r.y)+4,4,4,Accent);
+            const char* caption = i==1 ? "FROZEN" : i==2 ? "MOLTEN" : i==3 ? "GASEOUS" : "FUSED";
+            label(caption,int(r.x)+15,int(r.y)-1,TextMain,14);
         }
     }
 };

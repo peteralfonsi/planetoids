@@ -85,6 +85,9 @@ struct FeatureSpec {
     bool caloriteDeposits = false;
     bool dramaticMountains = false;
     bool dustRing = false;
+    bool caves = false;
+    bool boulders = false;
+    bool quartzCrystals = false;
     Material ringMaterial = Material::Sand;
 };
 
@@ -513,6 +516,9 @@ PlanetRecipe makePlanetRecipe(std::mt19937& rng, bool isMoon, float maxMass = 10
     rec.features.cryoliteDeposits  = (rng() % 100U < 5U);
     rec.features.caloriteDeposits  = (rng() % 100U < 5U);
     rec.features.dramaticMountains = !isOcean && (rng() % 100U < 20U);
+    rec.features.caves             = !isOcean && rec.tempRegime != TempRegime::Molten && (rng() % 100U < 30U);
+    rec.features.boulders          = !isOcean && rec.tempRegime != TempRegime::Molten && (rng() % 100U < 30U);
+    rec.features.quartzCrystals    = !isOcean && rec.tempRegime != TempRegime::Molten && (rng() % 100U < 13U);
     rec.features.dustRing          = allowRings && !isMoon && (rng() % 100U < 5U);
     if (rec.features.dustRing) {
         constexpr Material ringMats[] = {
@@ -573,6 +579,7 @@ void buildPlanetInto(Simulation& world, const PlanetRecipe& rec, Cell c, std::mt
         if (!grid.inBounds(wx, wy) || grid.at(wx, wy)) return 0;
         if (!world.spawn(m, wx, wy)) return 0;
         const ParticleHandle h = grid.at(wx, wy);
+        if (auto* p = pool.get(h); p && isPowderMaterial(m)) p->blockedTicks = MaxDelay;
         if (spawnedOut && h) spawnedOut->push_back(h);
         return h;
     };
@@ -841,11 +848,218 @@ void buildPlanetInto(Simulation& world, const PlanetRecipe& rec, Cell c, std::mt
         }
     }
 
+    // Helper for post-mix solid features (caves, boulders, quartz crystals):
+    // replaces any existing non-solid pixel at (wx, wy) with a fused powder pixel.
+    auto placeFused = [&](Material m, int wx, int wy) {
+        if (!grid.inBounds(wx, wy)) return;
+        if (const auto existing = grid.at(wx, wy)) {
+            const auto* ep = pool.get(existing);
+            if (!ep || isSolid(ep->material)) return;
+            world.eraseAt(wx, wy);
+        }
+        if (world.spawnFused(m, wx, wy)) {
+            const auto h = grid.at(wx, wy);
+            bodyHandles.push_back(h);
+            if (spawnedOut) spawnedOut->push_back(h);
+        }
+    };
+
+    // 1. Caves (30% on non-ocean, non-molten worlds): compact hollow chambers with
+    //    a 2-px thick fused solid arch roof resting on both left & right rock walls.
+    if (rec.features.caves && radius >= 22) {
+        const int caveCount = std::clamp(radius / 10, 3, 9);
+        std::vector<Cell> caveCenters;
+        const Material archMat = isPowderMaterial(rec.baseRock) ? rec.baseRock : Material::Basalt;
+        for (int ci = 0; ci < caveCount; ++ci) {
+            for (int trial = 0; trial < 24; ++trial) {
+                const float ang = randRange(rng, 0.f, 2.f * std::numbers::pi_v<float>);
+                const float landR = rockRadius * (1.0f + evalRelief(ang));
+                const float rMin = std::max(coreOuter + 8.f, landR * 0.48f);
+                const float rMax = landR - 7.f;
+                if (rMax <= rMin + 2.f) break;
+                const float cr = randRange(rng, rMin, rMax);
+                const float ux = std::cos(ang), uy = std::sin(ang); // outward radial normal
+                const float tx = -uy, ty = ux;                      // tangent along crust
+                const Cell cc{c.x + int(std::lround(ux * cr)), c.y + int(std::lround(uy * cr))};
+                bool spaced = true;
+                for (Cell prev : caveCenters) {
+                    if (std::hypot(float(cc.x - prev.x), float(cc.y - prev.y)) < 13.f) { spaced = false; break; }
+                }
+                if (!spaced) continue;
+                // Keep caves inside dry rock (avoid carving into oceans).
+                if (rec.ocean.enabled && landR < sea + 3.f) continue;
+
+                const int halfW = 3 + int(rng() % 2U); // 7-9 cells wide (stays well under overhang snap limit)
+                const int halfH = 2 + int(rng() % 2U); // 5-7 cells tall
+                const int bound = halfW + 4;
+                // First carve the compact elliptical cavity.
+                for (int dy = -bound; dy <= bound; ++dy) {
+                    for (int dx = -bound; dx <= bound; ++dx) {
+                        const int wx = cc.x + dx, wy = cc.y + dy;
+                        if (!grid.inBounds(wx, wy)) continue;
+                        const float dTan = float(dx) * tx + float(dy) * ty;
+                        const float dRad = float(dx) * ux + float(dy) * uy;
+                        const float ell = (dTan * dTan) / float(halfW * halfW) +
+                                          (dRad * dRad) / float(halfH * halfH);
+                        if (ell < 0.92f) {
+                            if (const auto h = grid.at(wx, wy)) {
+                                if (const auto* ep = pool.get(h); ep && !isSolid(ep->material))
+                                    world.eraseAt(wx, wy);
+                            }
+                        }
+                    }
+                }
+                // Then build the 2-px thick fused solid arch roof + side piers resting on solid rock.
+                for (int dy = -bound; dy <= bound; ++dy) {
+                    for (int dx = -bound; dx <= bound; ++dx) {
+                        const int wx = cc.x + dx, wy = cc.y + dy;
+                        if (!grid.inBounds(wx, wy)) continue;
+                        const float dTan = float(dx) * tx + float(dy) * ty;
+                        const float dRad = float(dx) * ux + float(dy) * uy;
+                        // Arch covers the upper roof (dRad >= -0.5) and extends slightly down the sides
+                        // so both left and right piers rest squarely on rock underneath!
+                        if (dRad < -1.0f) continue;
+                        const float ellInner = (dTan * dTan) / float(halfW * halfW) +
+                                               (dRad * dRad) / float(halfH * halfH);
+                        const float outerW = float(halfW) + 2.2f;
+                        const float outerH = float(halfH) + 2.1f;
+                        const float ellOuter = (dTan * dTan) / (outerW * outerW) +
+                                               (dRad * dRad) / (outerH * outerH);
+                        if (ellInner >= 0.88f && ellOuter <= 1.0f) {
+                            placeFused(archMat, wx, wy);
+                        }
+                    }
+                }
+                // Occasional tiny fused stalactite hanging from the center of the cave ceiling!
+                if (rng() % 100U < 40U) {
+                    const int stalLen = 2 + int(rng() % 2U);
+                    for (int s = 0; s < stalLen; ++s) {
+                        const int sx = cc.x + int(std::lround(ux * (float(halfH) - 0.3f - float(s))));
+                        const int sy = cc.y + int(std::lround(uy * (float(halfH) - 0.3f - float(s))));
+                        placeFused(archMat, sx, sy);
+                    }
+                }
+                caveCenters.push_back(cc);
+                break;
+            }
+        }
+    }
+
+    // 2. Boulders (30% on non-ocean, non-molten worlds): compact rounded fused clumps
+    //    interspersed both on the surface (~55%) and embedded subsurface (~45%).
+    if (rec.features.boulders) {
+        const int boulderCount = std::clamp(radius / 5, 6, 18);
+        constexpr Material boulderMats[] = {
+            Material::Basalt, Material::Granite, Material::Olivine,
+            Material::Sandstone, Material::Iron, Material::Obsidian
+        };
+        std::vector<Cell> boulderCenters;
+        for (int bi = 0; bi < boulderCount; ++bi) {
+            for (int trial = 0; trial < 12; ++trial) {
+                const float ang = randRange(rng, 0.f, 2.f * std::numbers::pi_v<float>);
+                const float landR = rockRadius * (1.0f + evalRelief(ang));
+                const bool onSurface = (rng() % 100U) < 55U;
+                if (onSurface && rec.ocean.enabled && landR < sea + 1.5f) continue;
+                const float br = onSurface
+                    ? (landR + randRange(rng, 0.2f, 1.5f))
+                    : randRange(rng, std::max(coreOuter + 5.f, landR * 0.40f), std::max(coreOuter + 6.f, landR - 4.f));
+                const Cell bc{c.x + int(std::lround(std::cos(ang) * br)),
+                              c.y + int(std::lround(std::sin(ang) * br))};
+                bool spaced = true;
+                for (Cell prev : boulderCenters) {
+                    if (std::hypot(float(bc.x - prev.x), float(bc.y - prev.y)) < 8.5f) { spaced = false; break; }
+                }
+                if (!spaced) continue;
+                const Material bMat = boulderMats[rng() % std::size(boulderMats)];
+                const float bRad = 2.0f + randRange(rng, 0.f, 1.8f);
+                const float bPhase = randRange(rng, 0.f, 6.283f);
+                const int bLim = int(std::ceil(bRad)) + 1;
+                for (int dy = -bLim; dy <= bLim; ++dy) {
+                    for (int dx = -bLim; dx <= bLim; ++dx) {
+                        const float a = std::atan2(float(dy), float(dx));
+                        const float lim = bRad * (1.0f + 0.18f * std::cos(2.f * a + bPhase) + 0.10f * std::sin(3.f * a - bPhase));
+                        if (std::hypot(float(dx), float(dy)) <= lim) {
+                            placeFused(bMat, bc.x + dx, bc.y + dy);
+                        }
+                    }
+                }
+                boulderCenters.push_back(bc);
+                break;
+            }
+        }
+    }
+
+    // 3. Quartz Crystals (~10% of all worlds): chunky, angled fused Quartz crystal
+    //    spires & clusters biased toward the surface (~75% surface, ~25% subsurface).
+    //    Uses 0.5-cell sub-stepping so angled shafts/tips are strictly 4-connected!
+    if (rec.features.quartzCrystals) {
+        const int crystalCount = std::clamp(radius / 5, 6, 18);
+        std::vector<Cell> crystalBases;
+        auto drawCrystalShaft = [&](Cell origin, float dxDir, float dyDir, int len, int baseHalfW) {
+            const float txDir = -dyDir, tyDir = dxDir;
+            for (int s2 = 0; s2 <= len * 2; ++s2) {
+                const float step = float(s2) * 0.5f;
+                const float frac = step / float(std::max(1, len));
+                const int halfThick = (baseHalfW >= 2 && frac < 0.48f) ? 2
+                                    : (frac < 0.82f ? 1 : 0);
+                for (int w2 = -halfThick * 2; w2 <= halfThick * 2; ++w2) {
+                    const float side = float(w2) * 0.5f;
+                    const int wx = origin.x + int(std::lround(dxDir * step + txDir * side));
+                    const int wy = origin.y + int(std::lround(dyDir * step + tyDir * side));
+                    placeFused(Material::Quartz, wx, wy);
+                }
+            }
+        };
+        for (int qi = 0; qi < crystalCount; ++qi) {
+            for (int trial = 0; trial < 16; ++trial) {
+                const float ang = randRange(rng, 0.f, 2.f * std::numbers::pi_v<float>);
+                const float landR = rockRadius * (1.0f + evalRelief(ang));
+                const bool onSurface = (rng() % 100U) < 75U;
+                if (onSurface && rec.ocean.enabled && landR < sea + 1.5f) continue;
+                const float baseR = onSurface
+                    ? (landR - 3.0f)
+                    : randRange(rng, std::max(coreOuter + 5.f, landR * 0.45f), std::max(coreOuter + 6.f, landR - 6.f));
+                const float ux = std::cos(ang), uy = std::sin(ang);
+                const Cell base{c.x + int(std::lround(ux * baseR)), c.y + int(std::lround(uy * baseR))};
+                bool spaced = true;
+                for (Cell prev : crystalBases) {
+                    if (std::hypot(float(base.x - prev.x), float(base.y - prev.y)) < 9.5f) { spaced = false; break; }
+                }
+                if (!spaced) continue;
+
+                // Main chunky spire canted ±12° to ±28° off radial.
+                const float mainSign = (rng() & 1U) ? 1.0f : -1.0f;
+                const float mainTilt = mainSign * randRange(rng, 0.20f, 0.48f);
+                const float dxDir = ux * std::cos(mainTilt) - uy * std::sin(mainTilt);
+                const float dyDir = ux * std::sin(mainTilt) + uy * std::cos(mainTilt);
+                const int spireLen = 8 + int(rng() % 5U); // 8-12 px tall
+                drawCrystalShaft(base, dxDir, dyDir, spireLen, 2);
+
+                // 80% chance of 1-2 chunky angled counter-balancing side-prongs!
+                if (rng() % 100U < 80U) {
+                    const int prongCount = (rng() % 100U < 45U) ? 2 : 1;
+                    for (int pr = 0; pr < prongCount; ++pr) {
+                        const float sideSign = (pr == 0) ? -mainSign : mainSign;
+                        const float tilt = sideSign * randRange(rng, 0.46f, 0.85f);
+                        const float pxDir = ux * std::cos(tilt) - uy * std::sin(tilt);
+                        const float pyDir = ux * std::sin(tilt) + uy * std::cos(tilt);
+                        const int prongLen = 5 + int(rng() % 4U); // 5-8 px
+                        drawCrystalShaft(base, pxDir, pyDir, prongLen, 1);
+                    }
+                }
+                crystalBases.push_back(base);
+                break;
+            }
+        }
+    }
+
     // Atmosphere pass: spawn a fluffy, tapered gas envelope outside the surface.
+    // Keep underground caves free of atmosphere gas in ~90% of worlds!
     if (rec.atmo.enabled && !rec.atmo.primaries.empty()) {
         const float surfaceR = std::max(sea, rockRadius * (1.0f + maxRelief * 0.65f));
         const int atmoThick = std::clamp(int(float(radius) * 0.28f), 10, 22);
         const int outerAtmo = int(std::ceil(surfaceR)) + atmoThick;
+        const bool allowSubsurfaceGas = (rng() % 100U) < 10U;
         float totalPrimaryW = 0.f;
         for (float w : rec.atmo.weights) totalPrimaryW += w;
         const bool hasTrace = (rec.atmo.trace != Material{});
@@ -854,6 +1068,10 @@ void buildPlanetInto(Simulation& world, const PlanetRecipe& rec, Cell c, std::mt
             for (int x = -outerAtmo; x <= outerAtmo; ++x) {
                 const float r = std::hypot(float(x) + 0.5f, float(y) + 0.5f);
                 if (r > surfaceR + float(atmoThick)) continue;
+                if (!allowSubsurfaceGas) {
+                    const float localSurface = std::max(sea, rockRadius * (1.0f + evalRelief(std::atan2(float(y) + 0.5f, float(x) + 0.5f))));
+                    if (r < localSurface - 1.0f) continue;
+                }
                 const int wx = c.x + x, wy = c.y + y;
                 if (!grid.inBounds(wx, wy) || grid.at(wx, wy)) continue;
                 const float alt = std::max(0.f, r - surfaceR);
@@ -993,10 +1211,13 @@ bool Simulation::placePlanetoid(int x, int y) {
         orbitR += 135.f + randRange(gen, 0.f, 45.f);
     }
 
-    // Copy primary particles with temperature, phaseOrigin, and visualSeed preserved.
+    // Copy primary particles with temperature, phaseOrigin, visualSeed, and fused state preserved.
     auto copyParticle = [&](const Particle& src) {
         const int wx = x + src.x() - sc.x, wy = y + src.y() - sc.y;
-        if (!spawn(src.material, wx, wy, src.visualSeed)) return;
+        const bool ok = (src.solidGroup != 0)
+            ? spawnFused(src.material, wx, wy, src.visualSeed)
+            : spawn(src.material, wx, wy, src.visualSeed);
+        if (!ok) return;
         if (auto* dst = particles_.get(planetoid_.grid.at(wx, wy))) {
             dst->phaseOrigin = src.phaseOrigin;
             dst->compressed = src.compressed;
@@ -1183,6 +1404,35 @@ void Simulation::seedPlanetoids(std::uint32_t seed) {
             }
         }
     }
+    // Spawn 1 (65% chance) or 2 (15% chance) wandering comets at worldgen time
+    // on sweeping trajectories across the system (not spawning from the edges later).
+    if (wide) {
+        const unsigned cometRoll = gen() % 100U;
+        const int cometCount = cometRoll < 15U ? 2 : (cometRoll < 65U ? 1 : 0);
+        for (int cIdx = 0; cIdx < cometCount; ++cIdx) {
+            for (int trial = 0; trial < 30; ++trial) {
+                const float angle = randRange(gen, 0.f, 2.f * std::numbers::pi_v<float>);
+                const float dist = randRange(gen, 1200.f, float(std::min(w, h)) * 0.42f);
+                const Vec2 pos{
+                    std::clamp(w * 0.5f + std::cos(angle) * dist, 240.f, float(w - 240)),
+                    std::clamp(h * 0.5f + std::sin(angle) * dist, 240.f, float(h - 240))
+                };
+                bool clear = true;
+                for (const auto& g : planetoid_.field.grids) {
+                    if (std::hypot(pos.x - float(g.center.x), pos.y - float(g.center.y)) < std::max(450.f, g.inner() + 260.f)) {
+                        clear = false;
+                        break;
+                    }
+                }
+                if (!clear) continue;
+                // Aim roughly across the system with a gentle tangential offset so it performs a sweeping flyby.
+                const float aimX = (w * 0.5f - pos.x) + randRange(gen, -900.f, 900.f);
+                const float aimY = (h * 0.5f - pos.y) + randRange(gen, -900.f, 900.f);
+                if (spawnComet(pos, {aimX, aimY})) break;
+            }
+        }
+    }
+    particles_.compactActiveList();
 }
 
 void Simulation::seedGasGiant(std::uint32_t seed) {

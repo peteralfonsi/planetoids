@@ -346,7 +346,7 @@ bool ChunkGrid::updateSleep(int reach, bool wakeAll) {
         c->quiet = wake ? 0 : std::min(c->quiet + 1, SleepTicks);
         const bool nowAsleep = c->quiet >= SleepTicks;
         const bool hasGas = c->gasCount > 0;
-        rebuild |= (asleep != nowAsleep) || (nowAsleep && (c->hadGas != hasGas));
+        rebuild |= (asleep != nowAsleep) || (nowAsleep && !c->hadGas && hasGas);
         c->hadGas = hasGas;
     }
     // Retire only after neighbors have seen all changes. An empty chunk

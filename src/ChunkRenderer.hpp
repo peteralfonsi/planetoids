@@ -23,7 +23,7 @@ struct ChunkImage {
                  bool showBlobs, unsigned sparkle, unsigned accents, bool showTemperature=false, std::uint64_t heatVersion=0, TemperatureScale heatScale={}, bool showIncandescent=false) {
         bool glowChanged=false, signatureComputed=false;
         std::uint64_t nextSignature=0;
-        if(showIncandescent && !showTemperature && (thermalVersion!=heatVersion || version!=r.version || !incandescent)) {
+        if(showIncandescent && !showTemperature && (thermalVersion!=heatVersion || version!=r.version || !incandescent) && (r.hotThermal || glowSignature!=0)) {
             // Scan temperatures on a heat update, but only rebuild/upload a
             // tile when one of its quantized hot colors actually changes.
             signatureComputed=true;
@@ -56,18 +56,40 @@ struct ChunkImage {
             const float fireLife = (p->material == sim::Material::Fire && p->aux0 > 0)
                 ? float(p->countdown) / float(p->aux0)
                 : (p->material == sim::Material::Nova && p->aux0 == 1)
-                ? std::clamp(float(p->countdown) / 54.f, 0.f, 0.98f) : 1.f;
+                ? std::clamp(float(p->countdown) / 54.f, 0.f, 0.98f)
+                : (p->material == sim::Material::Frost && p->aux0 == 1)
+                ? std::clamp(float(p->countdown) / 38.f, 0.f, 0.98f) : 1.f;
             auto color = temperature ? scale.color(p->temperature) : grain(p->material,p->visualSeed,frame,liquidFrame,p->material==sim::Material::Bremsstrahlite && p->countdown==0,fireLife);
             if (!temperature && p->compressed) {
                 color.r = static_cast<unsigned char>(color.r * 0.85f);
                 color.g = static_cast<unsigned char>(color.g * 0.85f);
                 color.b = static_cast<unsigned char>(color.b * 0.92f);
                 color.a = 255;
+            } else if (!temperature && p->solidGroup != 0) {
+                const int lx = x - r.x, ly = y - r.y;
+                auto sameGroup = [&](int nx, int ny) {
+                    if (nx < 0 || ny < 0 || nx >= sim::ChunkGrid::ChunkSize || ny >= sim::ChunkGrid::ChunkSize) return true;
+                    const auto nh = r.cells[ny * sim::ChunkGrid::ChunkSize + nx];
+                    const auto* np = nh ? pool.get(nh) : nullptr;
+                    return np && np->solidGroup == p->solidGroup;
+                };
+                const bool edge = !sameGroup(lx + 1, ly) || !sameGroup(lx - 1, ly) ||
+                                  !sameGroup(lx, ly + 1) || !sameGroup(lx, ly - 1);
+                if (edge) {
+                    color.r = static_cast<unsigned char>(color.r * 0.78f);
+                    color.g = static_cast<unsigned char>(color.g * 0.78f);
+                    color.b = static_cast<unsigned char>(color.b * 0.82f);
+                } else {
+                    color.r = static_cast<unsigned char>(std::min(255, int(color.r) + 10));
+                    color.g = static_cast<unsigned char>(std::min(255, int(color.g) + 10));
+                    color.b = static_cast<unsigned char>(std::min(255, int(color.b) + 10));
+                }
+                color.a = 255;
             }
             if(showIncandescent && !temperature && p->material!=sim::Material::Fire) color=blackbodyTint(color,p->temperature);
             const int at = (y-r.y+1)*Width + x-r.x+1;
             pixels[at+Side] = color;
-            animated |= p->material == sim::Material::Adamantite || p->material == sim::Material::Quartz || p->material == sim::Material::Glass || p->material == sim::Material::Obsidian || p->material == sim::Material::Iridium || p->material == sim::Material::Osmium || p->material == sim::Material::Fire || p->material == sim::Material::Plasma || p->material == sim::Material::Nova || p->material == sim::Material::Gallium || p->material == sim::Material::Calorite;
+            animated |= p->material == sim::Material::Adamantite || p->material == sim::Material::Quartz || p->material == sim::Material::Glass || p->material == sim::Material::Obsidian || p->material == sim::Material::Iridium || p->material == sim::Material::Osmium || p->material == sim::Material::Fire || p->material == sim::Material::Plasma || p->material == sim::Material::Nova || p->material == sim::Material::Frost || p->material == sim::Material::Gallium || p->material == sim::Material::Calorite;
             if (!sim::isLiquidLike(*p)) return;
             liquid = true;
             liquidAnimated |= (p->visualSeed%5)==0;

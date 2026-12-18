@@ -47,15 +47,15 @@ struct Timings {
         smooth(present,(end-drawn)*1000);
     }
     void display(int x) const {
-        DrawRectangle(x,12,254,466,Color{15,20,31,239});
+        DrawRectangle(x,12,254,488,Color{15,20,31,239});
         label("FRAME TIME / ms",x+12,18,Accent,19);
-        const char* names[]={"Simulation total","Powder","Liquid","Gas","Pressure","Free debris", "Conduction", "Phase changes", "Radiation",
+        const char* names[]={"Simulation total","Powder","Liquid","Gas","Solids","Pressure","Free debris", "Conduction", "Phase changes", "Radiation",
             "N-body gravity","Sources / merging","Grid transport","Ownership","Sleep / schedule","Other",
             "World pixels","Upload","Draw + input","Present + wait"};
         const double values[]={simulation,categories[0],categories[1],categories[2],categories[3],categories[4],
-            categories[5],categories[6],categories[7],categories[8],categories[9],categories[10],categories[11],categories[12],categories[13],pixels,upload,draw,present};
-        for(int i=0;i<19;++i) {
-            const int y=45+i*22+(i>=15?8:0);
+            categories[5],categories[6],categories[7],categories[8],categories[9],categories[10],categories[11],categories[12],categories[13],categories[14],pixels,upload,draw,present};
+        for(int i=0;i<20;++i) {
+            const int y=45+i*22+(i>=16?8:0);
             label(names[i],x+12,y,i==0?Accent:TextMain,18);
             label(TextFormat("%.2f",values[i]),x+189,y,TextMuted,18);
         }
@@ -624,7 +624,7 @@ void drawStarfield(Texture2D clouds,const Camera2D& camera,int width,int height)
 int main() {
     SetTraceLogLevel(LOG_WARNING);
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
-    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.19.11");
+    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.20.2");
     SetExitKey(KEY_NULL);
     SetWindowMinSize(670, 604);
     SetTargetFPS(60);
@@ -842,22 +842,31 @@ int main() {
         simulation.setGravityTool(int(std::floor(cursor.x)), int(std::floor(cursor.y)), brushRadius,
                                   held ? sign : 0);
         simulation.pushTool({cursor.x,cursor.y}, held && palette.pushing() ? brushRadius : 0);
-        if(leftPress && held && palette.meteorTool()) {
+        if(leftPress && held && (palette.meteorTool() || palette.cometTool())) {
             meteorStart=cursor;
             meteorDragging=true;
             meteorLaunched=false;
         }
-        if(meteorDragging && palette.meteorTool() && !modal && !shift && !erasing) {
+        if(meteorDragging && (palette.meteorTool() || palette.cometTool()) && !modal && !shift && !erasing) {
             const bool down=IsMouseButtonDown(MOUSE_BUTTON_LEFT);
             const Vector2 delta{cursor.x-meteorStart.x,cursor.y-meteorStart.y};
             const float screenDist=std::hypot(delta.x,delta.y)*camera.zoom;
-            if(!meteorLaunched && ((down && screenDist>=8.f) || (!down && screenDist>=3.f))) {
-                const Vector2 origin{
-                    std::clamp(meteorStart.x,0.f,float(grid.width()-1)),
-                    std::clamp(meteorStart.y,0.f,float(grid.height()-1))
-                };
-                simulation.spawnMeteorShower({origin.x,origin.y},{delta.x,delta.y},palette.meteorCount());
-                meteorLaunched=true;
+            const Vector2 origin{
+                std::clamp(meteorStart.x,0.f,float(grid.width()-1)),
+                std::clamp(meteorStart.y,0.f,float(grid.height()-1))
+            };
+            if(palette.meteorTool()) {
+                if(!meteorLaunched && ((down && screenDist>=8.f) || (!down && screenDist>=3.f))) {
+                    simulation.spawnMeteorShower({origin.x,origin.y},{delta.x,delta.y},palette.meteorCount());
+                    meteorLaunched=true;
+                }
+            } else {
+                // COMET tool: swipe to launch on a trajectory, or simple click to place stationary.
+                if(!meteorLaunched && ((down && screenDist>=8.f) || !down)) {
+                    const sim::Vec2 dir = (screenDist>=3.f) ? sim::Vec2{delta.x,delta.y} : sim::Vec2{0.f,0.f};
+                    simulation.spawnComet({origin.x,origin.y}, dir);
+                    meteorLaunched=true;
+                }
             }
             if(!down) meteorDragging=false;
         } else {
@@ -1182,9 +1191,9 @@ int main() {
                     DrawRectangle(hx-4,hy-2,width(hint,17)+8,21,Color{12,17,29,220});
                     label(hint,hx,hy,TextMuted,17);
                 }
-                if (allowed && (erasing || (!sign && !palette.pushing() && !palette.stopping() && !palette.planetTool() && !palette.meteorTool() && !palette.thermalSign() && !palette.pressureSign() && !palette.windTool() && !shift && painting))) {
+                if (allowed && (erasing || (!sign && !palette.pushing() && !palette.stopping() && !palette.planetTool() && !palette.meteorTool() && !palette.cometTool() && !palette.thermalSign() && !palette.pressureSign() && !palette.windTool() && !shift && painting))) {
                     brush.stroke(simulation, palette.paintMaterial(), erasing, cellX, cellY, brushRadius, palette.mixing(),palette.paintOrigin(),palette.photonTool(),
-                                 palette.setTemperatureTool(),palette.targetTemperature(),palette.photonWeight());
+                                 palette.setTemperatureTool(),palette.targetTemperature(),palette.photonWeight(),palette.fusedSelected());
                     if(!erasing && paused && palette.setTemperatureTool()) simulation.updatePhases();
                     stroked = true;
                 }
@@ -1200,7 +1209,8 @@ int main() {
             const auto* light=simulation.photonAt(wx,wy);
             const char* name="Empty";
             if(hovered) name=materialName(hovered->material);
-            if(hovered && hovered->compressed) name=TextFormat("%s (compressed)",name);
+            if(hovered && hovered->compressed && sim::isGasGiantGas(hovered->material)) name=TextFormat("%s (compressed)",name);
+            else if(hovered && hovered->solidGroup != 0) name=TextFormat("%s (fused)",name);
             if(hovered && (hovered->material==sim::Material::Lava || hovered->material==sim::Material::GaseousRock) && hovered->phaseOrigin!=sim::Material{}) {
                 const char* prefixName = hovered->material==sim::Material::Lava ? "LAVA" : "GASEOUS ROCK";
                 for(const auto& e:Elements) if(e.material==hovered->phaseOrigin) { name=TextFormat("%s (%s)",prefixName,e.name); break; }

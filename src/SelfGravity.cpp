@@ -147,70 +147,93 @@ void separate(Moment total, const ParticlePool& pool, const WorldGrid& world,
 }
 
 std::vector<Moment> concentrations(const ParticlePool& pool, const WorldGrid& world, int threshold, bool& hasGasOut) {
-    auto packKey = [](int bx, int by) -> std::uint32_t {
-        return (static_cast<std::uint32_t>(bx) << 16) | static_cast<std::uint32_t>(by);
-    };
-    std::unordered_map<std::uint32_t, Moment> allBins;
-    allBins.reserve(1024);
+    const int binsW = (world.width() + Bin - 1) / Bin;
+    const int binsH = (world.height() + Bin - 1) / Bin;
+    const std::size_t gridTotal = static_cast<std::size_t>(binsW) * static_cast<std::size_t>(binsH);
+
+    // Reusable flat bin index & pooled Moment storage: zero hash-map allocations
+    // and zero per-tick vector reallocations across updateSources() calls.
+    thread_local std::vector<int> gridIdx;
+    thread_local std::vector<Moment> binPool;
+    thread_local std::vector<int> usedCells;
+    thread_local std::vector<unsigned char> isSeed;
+    if (gridIdx.size() < gridTotal) gridIdx.assign(gridTotal, -1);
+    usedCells.clear();
+
     hasGasOut = false;
     const auto& slots = pool.slots();
     for (std::size_t idx = 0; idx < slots.size(); ++idx) {
         const auto& p = slots[idx];
         if (!p.alive || isSolid(p.material)) continue;
         if (isGas(p.material)) hasGasOut = true;
+        const int bx = p.x() / Bin, by = p.y() / Bin;
+        if (bx < 0 || bx >= binsW || by < 0 || by >= binsH) continue;
+        const int cell = by * binsW + bx;
+        int bi = gridIdx[static_cast<std::size_t>(cell)];
+        if (bi < 0) {
+            bi = static_cast<int>(usedCells.size());
+            gridIdx[static_cast<std::size_t>(cell)] = bi;
+            usedCells.push_back(cell);
+            if (static_cast<std::size_t>(bi) >= binPool.size()) binPool.emplace_back();
+            auto& m = binPool[static_cast<std::size_t>(bi)];
+            m.mass = m.gasMass = m.x = m.y = 0;
+            m.members.clear();
+        }
         const ParticleHandle h = makeHandle(static_cast<std::uint32_t>(idx), p.generation);
-        allBins[packKey(p.x() / Bin, p.y() / Bin)].include(h, p);
+        binPool[static_cast<std::size_t>(bi)].include(h, p);
     }
-    // Separate seed bins from sparse fringe bins and sort seed keys so traversal
-    // order stays 100% deterministic.
+
+    const std::size_t usedCount = usedCells.size();
+    isSeed.assign(usedCount, 0);
     std::vector<std::uint32_t> seedKeys;
-    seedKeys.reserve(allBins.size());
-    std::unordered_map<std::uint32_t, Moment> fringe;
-    fringe.reserve(allBins.size());
-    for (auto it = allBins.begin(); it != allBins.end();) {
-        if (it->second.mass < 800 || it->second.members.size() < 4) {
-            auto next = std::next(it);
-            fringe.emplace(it->first, std::move(it->second));
-            allBins.erase(it);
-            it = next;
-        } else {
-            seedKeys.push_back(it->first);
-            ++it;
+    seedKeys.reserve(usedCount);
+    for (std::size_t bi = 0; bi < usedCount; ++bi) {
+        const auto& m = binPool[bi];
+        if (m.mass >= 800 && m.members.size() >= 4) {
+            isSeed[bi] = 1;
+            const int cell = usedCells[bi];
+            const int bx = cell % binsW, by = cell / binsW;
+            seedKeys.push_back((static_cast<std::uint32_t>(bx) << 16) | static_cast<std::uint32_t>(by));
         }
     }
     std::sort(seedKeys.begin(), seedKeys.end());
+
     std::vector<Moment> bodies;
     std::vector<unsigned char> pending;
     std::vector<std::uint32_t> queue;
     for (std::uint32_t startKey : seedKeys) {
-        auto startIt = allBins.find(startKey);
-        if (startIt == allBins.end()) continue;
+        const int sx = static_cast<int>(startKey >> 16);
+        const int sy = static_cast<int>(startKey & 0xFFFFU);
+        const int sCell = sy * binsW + sx;
+        const int sBi = gridIdx[static_cast<std::size_t>(sCell)];
+        if (sBi < 0 || !isSeed[static_cast<std::size_t>(sBi)]) continue;
+        gridIdx[static_cast<std::size_t>(sCell)] = -1;
         queue.clear();
         queue.push_back(startKey);
-        Moment total = std::move(startIt->second);
-        allBins.erase(startIt);
+        Moment total;
+        total.add(binPool[static_cast<std::size_t>(sBi)]);
         for (std::size_t i = 0; i < queue.size(); ++i) {
             const int x = static_cast<int>(queue[i] >> 16);
             const int y = static_cast<int>(queue[i] & 0xFFFFU);
-            for (int j = y - 1; j <= y + 1; ++j) {
-                if (j < 0) continue;
-                for (int k = x - 1; k <= x + 1; ++k) {
-                    if (k < 0) continue;
-                    const std::uint32_t nk = packKey(k, j);
-                    if (auto edge = fringe.find(nk); edge != fringe.end()) {
-                        total.add(edge->second);
-                        fringe.erase(edge);
+            const int y0 = std::max(0, y - 1), y1 = std::min(binsH - 1, y + 1);
+            const int x0 = std::max(0, x - 1), x1 = std::min(binsW - 1, x + 1);
+            for (int j = y0; j <= y1; ++j) {
+                const int row = j * binsW;
+                for (int k = x0; k <= x1; ++k) {
+                    const int nCell = row + k;
+                    const int nBi = gridIdx[static_cast<std::size_t>(nCell)];
+                    if (nBi < 0) continue;
+                    gridIdx[static_cast<std::size_t>(nCell)] = -1;
+                    total.add(binPool[static_cast<std::size_t>(nBi)]);
+                    if (isSeed[static_cast<std::size_t>(nBi)]) {
+                        queue.push_back((static_cast<std::uint32_t>(k) << 16) | static_cast<std::uint32_t>(j));
                     }
-                    auto neighbor = allBins.find(nk);
-                    if (neighbor == allBins.end()) continue;
-                    queue.push_back(nk);
-                    total.add(neighbor->second);
-                    allBins.erase(neighbor);
                 }
             }
         }
         if (total.meetsCollapse(threshold)) separate(std::move(total), pool, world, threshold, bodies, pending);
     }
+    for (int cell : usedCells) gridIdx[static_cast<std::size_t>(cell)] = -1;
     std::stable_sort(bodies.begin(), bodies.end(), [](const auto& a, const auto& b) { return a.mass > b.mass; });
 
     return bodies;

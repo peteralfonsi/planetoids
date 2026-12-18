@@ -28,6 +28,8 @@ ParticleHandle ParticlePool::create(Material material, int x, int y, std::uint32
     particle.mass = defaultParticleMass(material);
     particle.blockedTicks = 0;
     particle.displacedPowder = false;
+    particle.compressed = false;
+    particle.solidGroup = 0;
     particle.lastPowderSwap = 0;
     particle.nextWaterSink = 0;
     particle.vx = 0.0f;

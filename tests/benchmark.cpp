@@ -253,6 +253,107 @@ int main(int argc,char** argv) {
                   << " other=" << sum[int(sim::TimingCategory::Other)] / ticks << '\n';
         return 0;
     }
+    if (argc>1 && std::string_view(argv[1])=="--benchmaxx") {
+        auto runScene = [&](const char* label, int warmup, int samples) {
+            liquids.setProfiling(false);
+            for (int t = 0; t < warmup; ++t) liquids.step();
+            liquids.setProfiling(true);
+            double tot = 0.0, peak = 0.0;
+            std::array<double, static_cast<std::size_t>(sim::TimingCategory::Count)> cat{};
+            for (int t = 0; t < samples; ++t) {
+                liquids.step();
+                const auto& tm = liquids.timings();
+                tot += tm.total;
+                peak = std::max(peak, tm.total);
+                for (std::size_t c = 0; c < cat.size(); ++c) cat[c] += tm.ms[c];
+            }
+            const double mean = tot / samples;
+            std::cout << std::left << std::setw(22) << label << std::right
+                      << " n=" << std::setw(6) << liquids.particleCount()
+                      << " gas=" << std::setw(5) << liquids.planetoid().grid.gasCount()
+                      << " ph=" << std::setw(5) << liquids.photons().size()
+                      << " mean=" << std::setw(6) << mean << " ms ("
+                      << std::setw(5) << (1000.0 / mean) << " fps) max=" << std::setw(6) << peak << " ms\n"
+                      << "   pow=" << cat[int(sim::TimingCategory::Powder)] / samples
+                      << " liq=" << cat[int(sim::TimingCategory::Liquid)] / samples
+                      << " gas=" << cat[int(sim::TimingCategory::Gas)] / samples
+                      << " rad=" << cat[int(sim::TimingCategory::Radiation)] / samples
+                      << " cond=" << cat[int(sim::TimingCategory::Conduction)] / samples
+                      << " phs=" << cat[int(sim::TimingCategory::PhaseChanges)] / samples
+                      << " prs=" << cat[int(sim::TimingCategory::Pressure)] / samples
+                      << " src=" << cat[int(sim::TimingCategory::Sources)] / samples
+                      << " own=" << cat[int(sim::TimingCategory::Ownership)] / samples
+                      << " sch=" << cat[int(sim::TimingCategory::Scheduling)] / samples << '\n';
+            return mean;
+        };
+
+        double sumMeans = 0.0;
+        // 1. Chaos Bombardment: Planetoids seed 101 hammered with Bomb + Nova + Quake + Thermite!
+        liquids.seedPlanetoids(101);
+        for (int t = 0; t < 20; ++t) liquids.step();
+        {
+            std::vector<std::pair<sim::Cell, float>> targets;
+            for (const auto& g : liquids.field().grids)
+                if (g.mass() >= 10000.f && targets.size() < 4) targets.push_back({g.center, g.mass()});
+            for (std::size_t pi = 0; pi < targets.size(); ++pi) {
+                const Material expMat = (pi == 0) ? Material::Quake
+                    : (pi == 1 ? Material::Nova : (pi == 2 ? Material::Thermite : Material::Bomb));
+                const int r = int(std::sqrt(targets[pi].second / 6.0f));
+                for (int dy = -3; dy <= 3; ++dy) for (int dx = -3; dx <= 3; ++dx)
+                    if (dx * dx + dy * dy <= 10)
+                        liquids.spawn(expMat, targets[pi].first.x + dx, targets[pi].first.y - r - 6 + dy);
+            }
+        }
+        sumMeans += runScene("1. Chaos Bombing", 45, 80);
+
+        // 2. Gas Giant + Quake/Nova Bombardment (60k+ gas + compressed mantle + moons)
+        liquids.seedGasGiant(777);
+        for (int t = 0; t < 30; ++t) liquids.step();
+        for (int dy = -4; dy <= 4; ++dy) for (int dx = -4; dx <= 4; ++dx) {
+            if (dx * dx + dy * dy <= 14) {
+                liquids.spawn(Material::Nova, 5120 + dx, 5120 - 110 + dy);
+                liquids.spawn(Material::Quake, 5120 + dx, 5120 + 110 + dy);
+            }
+        }
+        sumMeans += runScene("2. GasGiant Bomb", 50, 80);
+
+        // 3. Oblique Deep-Ocean Collision (40k sloshing liquid + pumice islands)
+        liquids.clearSpace(); liquids.setSeed(808); liquids.setRadiationEnabled(false);
+        auto makeOceanWorld = [&](int cx, int cy, int r) {
+            for (int y = -r; y <= r; ++y) for (int x = -r; x <= r; ++x) {
+                const int d2 = x * x + y * y;
+                if (d2 > r * r) continue;
+                Material m = (d2 < (r / 3) * (r / 3)) ? Material::Basalt
+                    : ((d2 > (r - 4) * (r - 4) && std::abs(y) < 12) ? Material::Pumice : Material::Water);
+                liquids.spawn(m, cx + x, cy + y);
+            }
+        };
+        makeOceanWorld(5000, 5090, 84);
+        makeOceanWorld(5240, 5150, 84);
+        for (int t = 0; t < 20; ++t) liquids.step();
+        for (auto& g : liquids.planetoid().field.grids)
+            g.impulse = (g.center.x < 5120) ? sim::Vec2{1.8f, 0.3f} : sim::Vec2{-1.8f, -0.3f};
+        sumMeans += runScene("3. Ocean Collision", 90, 80);
+
+        // 4. Thermite + Bremsstrahlite Inferno (70k superheated mixed body)
+        liquids.clearSpace(); liquids.setSeed(909); liquids.setRadiationEnabled(true);
+        for (int y = -110; y <= 110; ++y) for (int x = -110; x <= 110; ++x) {
+            const int d2 = x * x + y * y;
+            if (d2 > 110 * 110) continue;
+            Material m = (d2 < 35 * 35) ? Material::Iron
+                : (((x * 37 + y * 91) & 127) == 0 ? Material::Bremsstrahlite
+                : (d2 > 95 * 95 ? Material::Water : Material::Basalt));
+            liquids.spawn(m, 5120 + x, 5120 + y);
+            if (x < 0) liquids.setTemperature(5120 + x, 5120 + y, 3600.f);
+        }
+        for (int dy = -3; dy <= 3; ++dy) for (int dx = -3; dx <= 3; ++dx)
+            if (dx * dx + dy * dy <= 9) liquids.spawn(Material::Thermite, 5120 + 60 + dx, 5120 + dy);
+        sumMeans += runScene("4. Thermite Inferno", 120, 80);
+
+        std::cout << "Benchmaxx composite mean (4 chaos scenes): " << (sumMeans / 4.0)
+                  << " ms (" << (4000.0 / sumMeans) << " fps)\n";
+        return 0;
+    }
     if (argc>1 && std::string_view(argv[1])=="--planetoids-20") {
         const int numSeeds = argc > 2 ? std::max(1, std::atoi(argv[2])) : 20;
         const int warmupTicks = argc > 3 ? std::max(0, std::atoi(argv[3])) : 240;

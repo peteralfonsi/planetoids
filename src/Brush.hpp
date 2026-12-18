@@ -23,7 +23,7 @@ public:
         const int x=2*dx-(diameter%2==0), y=2*dy-(diameter%2==0);
         return x*x+y*y<=diameter*diameter;
     }
-    void stroke(sim::Simulation& world,sim::Material material,bool erase,int x,int y,int size,bool mix=false,sim::Material origin={},bool photon=false,bool setTemperature=false,float temperature=20.f,double photonWeight=1.) {
+    void stroke(sim::Simulation& world,sim::Material material,bool erase,int x,int y,int size,bool mix=false,sim::Material origin={},bool photon=false,bool setTemperature=false,float temperature=20.f,double photonWeight=1.,bool fused=false) {
         if(!erase && !mix && !photon && !setTemperature && material==sim::Material::Grail) {
             if(!active || wasErasing) world.spawn(material,x,y);
             active=true; wasErasing=false; return;
@@ -50,7 +50,8 @@ public:
                 const double angle=double(noise()%62832)/10000.;
                 const int speed=world.settings().photonSpeed;
                 world.spawnPhoton(px,py,std::cos(angle)*speed,std::sin(angle)*speed,world.settings().photonWavelength,photonWeight);
-            } else world.spawn(material,px,py,0,origin);
+            } else if(fused) world.spawnFused(material,px,py,0,origin);
+            else world.spawn(material,px,py,0,origin);
           }
         lastX=x;lastY=y;active=true;wasErasing=erase;
     }

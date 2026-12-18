@@ -34,6 +34,7 @@ struct Particle {
     bool vacancyOnly = false;
     bool displacedPowder = false;
     bool compressed = false;
+    std::uint32_t solidGroup = 0;
     std::uint64_t lastPowderSwap = 0;
     std::uint64_t nextWaterSink = 0;
 

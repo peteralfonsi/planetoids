@@ -1,0 +1,240 @@
+#include "Simulation.hpp"
+
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+#include <unordered_set>
+
+#define CHECK(cond) do { if (!(cond)) throw std::runtime_error("Check failed: " #cond); } while (0)
+
+int main() {
+    using namespace sim;
+
+    // 1. Mixed-material welding & MaxSolidClusterSize (128) cap.
+    {
+        Simulation s(256, 256);
+        s.seedCenter();
+        // Paint a 160-pixel fused bar (mixed Basalt + Soil + Olivine)
+        for (int i = 0; i < 160; ++i) {
+            const Material m = (i % 3 == 0) ? Material::Basalt : (i % 3 == 1 ? Material::Soil : Material::Olivine);
+            CHECK(s.spawnFused(m, 40 + i, 60));
+        }
+        CHECK(s.solidClusterCount() == 2); // capped at 128 + 32
+    }
+
+    // 2. Balanced overhang (T-shaped tree) rests stably on a planet without crumbling.
+    {
+        Simulation s(256, 256);
+        s.seedCenter();
+        s.setRadiationEnabled(false);
+        s.setHeatConductivityScale(0);
+        // Flat Adamantite floor below the tree (above center at 128,128 -> gravity pulls +Y)
+        for (int x = 110; x <= 146; ++x) s.spawn(Material::Adamantite, x, 90);
+        // Trunk: 3 wide x 6 tall resting on y=89..84, centered at x=128
+        for (int y = 84; y <= 89; ++y)
+            for (int x = 127; x <= 129; ++x) s.spawnFused(Material::Soil, x, y);
+        // Wide overhanging canopy: 11 wide x 3 tall (x=123..133, y=81..83)
+        for (int y = 81; y <= 83; ++y)
+            for (int x = 123; x <= 133; ++x) s.spawnFused(Material::Olivine, x, y);
+        CHECK(s.solidClusterCount() == 1);
+        for (int t = 0; t < 50; ++t) s.step();
+        CHECK(s.solidClusterCount() == 1);
+        // Overhanging canopy corner (123, 81) must still be intact and fused!
+        const auto h = s.planetoid().grid.at(123, 81);
+        CHECK(h != 0 && s.particles().get(h)->solidGroup != 0);
+    }
+
+    // 3. Coherent falling when ground underneath is removed.
+    {
+        Simulation s(256, 256);
+        s.seedCenter();
+        s.setRadiationEnabled(false);
+        s.setHeatConductivityScale(0);
+        // Spawn a 5x4 fused Basalt block suspended at y=60..63 above gravity center (128,128)
+        for (int y = 60; y <= 63; ++y)
+            for (int x = 126; x <= 130; ++x) s.spawnFused(Material::Basalt, x, y);
+        CHECK(s.solidClusterCount() == 1);
+        for (int t = 0; t < 40; ++t) s.step();
+        CHECK(s.solidClusterCount() == 1);
+        // Compute mean Y of fused pixels: must have fallen substantially toward y=128!
+        double sumY = 0.0;
+        int count = 0;
+        for (auto h : s.particles().activeHandles()) {
+            const auto* p = s.particles().get(h);
+            if (p && p->solidGroup != 0) { sumY += p->y(); ++count; }
+        }
+        CHECK(count == 20);
+        CHECK(sumY / count > 72.0);
+    }
+
+    // 4. Unbalanced tall overhang topples 90 degrees into open space!
+    {
+        Simulation s(256, 256);
+        s.seedCenter();
+        s.setRadiationEnabled(false);
+        s.setHeatConductivityScale(0);
+        // Ledge only on the left (x=115..124, y=90)
+        for (int x = 115; x <= 124; ++x) s.spawn(Material::Adamantite, x, 90);
+        // L-shaped overhang resting on x=123..124, with heavy arm extending right to x=131!
+        for (int y = 84; y <= 89; ++y)
+            for (int x = 123; x <= 124; ++x) s.spawnFused(Material::Basalt, x, y);
+        for (int y = 84; y <= 86; ++y)
+            for (int x = 125; x <= 131; ++x) s.spawnFused(Material::Basalt, x, y);
+        CHECK(s.solidClusterCount() == 1);
+        int maxYBefore = 89;
+        for (int t = 0; t < 45; ++t) s.step();
+        // The unbalanced overhang should have toppled/slid off the ledge below y=90!
+        int maxYAfter = 0;
+        for (auto h : s.particles().activeHandles()) {
+            const auto* p = s.particles().get(h);
+            if (p && p->solidGroup != 0) maxYAfter = std::max(maxYAfter, p->y());
+        }
+        CHECK(maxYAfter > maxYBefore + 2);
+    }
+
+    // 5. Pinned/wedged unbalanced overhang fractures cleanly into a separate falling chunk!
+    {
+        Simulation s(256, 256);
+        s.seedCenter();
+        s.setRadiationEnabled(false);
+        s.setHeatConductivityScale(0);
+        // Ledge on left (x=118..122, y=90), ceiling clamp (x=118..122, y=86),
+        // back wall (x=117, y=86..90), and an upward tab at (119, 86) locked in a notch
+        // plus a stopper at x=125 below so neither sliding right nor 90° toppling is possible!
+        for (int x = 118; x <= 122; ++x) s.spawn(Material::Adamantite, x, 90);
+        s.spawn(Material::Adamantite, 118, 86);
+        s.spawn(Material::Adamantite, 120, 86);
+        s.spawn(Material::Adamantite, 121, 86);
+        s.spawn(Material::Adamantite, 122, 86);
+        for (int y = 86; y <= 90; ++y) s.spawn(Material::Adamantite, 117, y);
+        for (int y = 92; y <= 104; ++y) s.spawn(Material::Adamantite, 125, y);
+        // Long horizontal cantilever beam (y=87..89, x=118..134) with a locking peg at (119, 86)
+        s.spawnFused(Material::Sandstone, 119, 86);
+        for (int y = 87; y <= 89; ++y)
+            for (int x = 118; x <= 134; ++x) s.spawnFused(Material::Sandstone, x, y);
+        CHECK(s.solidClusterCount() == 1);
+        for (int t = 0; t < 20; ++t) s.step();
+        CHECK(s.solidClusterCount() >= 2);
+    }
+
+    // 6. Cutting the middle of a fused bridge splits it into 2 independent clusters.
+    {
+        Simulation s(256, 256);
+        s.seedCenter();
+        s.setRadiationEnabled(false);
+        s.setHeatConductivityScale(0);
+        for (int x = 115; x <= 141; ++x) s.spawn(Material::Adamantite, x, 90);
+        for (int y = 87; y <= 89; ++y)
+            for (int x = 120; x <= 136; ++x) s.spawnFused(Material::Basalt, x, y);
+        CHECK(s.solidClusterCount() == 1);
+        for (int y = 87; y <= 89; ++y) s.eraseAt(128, y);
+        s.step();
+        CHECK(s.solidClusterCount() == 2);
+    }
+
+    // 7. Explosion (Bomb) shatters/fractures a fused Glass structure.
+    {
+        Simulation s(256, 256);
+        s.seedCenter();
+        s.setRadiationEnabled(false);
+        s.setHeatConductivityScale(0);
+        for (int x = 115; x <= 141; ++x) s.spawn(Material::Adamantite, x, 90);
+        for (int y = 84; y <= 89; ++y)
+            for (int x = 123; x <= 133; ++x) s.spawnFused(Material::Glass, x, y);
+        const int totalBefore = 6 * 11;
+        CHECK(s.solidClusterCount() == 1);
+        // Detonate a small Bomb cluster right beside the Glass wall!
+        for (int y = 85; y <= 87; ++y)
+            for (int x = 120; x <= 122; ++x) s.spawn(Material::Bomb, x, y);
+        for (int t = 0; t < 25; ++t) s.step();
+        int fusedAfter = 0, looseGlassAfter = 0;
+        for (auto h : s.particles().activeHandles()) {
+            const auto* p = s.particles().get(h);
+            if (!p || p->material != Material::Glass) continue;
+            if (p->solidGroup != 0) ++fusedAfter;
+            else ++looseGlassAfter;
+        }
+        CHECK(looseGlassAfter > 0 || s.solidClusterCount() >= 2);
+        CHECK(fusedAfter < totalBefore);
+    }
+
+    // 8. Tall lopsided tower on FLAT ground (with gas atmosphere) genuinely topples 90° onto its side!
+    {
+        Simulation s(256, 256);
+        s.seedCenter();
+        s.setRadiationEnabled(false);
+        s.setHeatConductivityScale(0);
+        for (int x = 105; x <= 155; ++x) s.spawn(Material::Adamantite, x, 90);
+        // Surround with Oxygen gas atmosphere to verify gas doesn't block toppling
+        for (int y = 70; y <= 89; ++y)
+            for (int x = 115; x <= 145; ++x)
+                if ((x + y) % 3 == 0) s.spawn(Material::Oxygen, x, y);
+        // Tall lopsided L-tower: 2-wide x 10-tall trunk (x=126..127, y=80..89), heavy top arm (x=128..133, y=80..82)
+        for (int y = 80; y <= 89; ++y)
+            for (int x = 126; x <= 127; ++x) { s.eraseAt(x, y); s.spawnFused(Material::Basalt, x, y); }
+        for (int y = 80; y <= 82; ++y)
+            for (int x = 128; x <= 133; ++x) { s.eraseAt(x, y); s.spawnFused(Material::Basalt, x, y); }
+        CHECK(s.solidClusterCount() == 1);
+        for (int t = 0; t < 25; ++t) s.step();
+        // After a 90° topple onto its right side, the horizontal span must be wider than the vertical span!
+        int minX = 999, maxX = 0, minY = 999, maxY = 0;
+        for (auto h : s.particles().activeHandles()) {
+            const auto* p = s.particles().get(h);
+            if (p && p->solidGroup != 0) {
+                minX = std::min(minX, p->x()); maxX = std::max(maxX, p->x());
+                minY = std::min(minY, p->y()); maxY = std::max(maxY, p->y());
+            }
+        }
+        CHECK((maxX - minX) > (maxY - minY));
+    }
+
+    // 9. Large unsupported multi-cluster fused blob (e.g. >350 px Gold circle split into
+    //    interlocking 128-px stripes) falls cleanly toward gravity without deadlocking in mid-air!
+    {
+        Simulation s(256, 256);
+        s.seedCenter();
+        s.setRadiationEnabled(false);
+        s.setHeatConductivityScale(0);
+        // Paint a radius-11 circle (~377 px) below center (128, 128) at (128, 195) -> gravity pulls -Y!
+        for (int y = -11; y <= 11; ++y)
+            for (int x = -11; x <= 11; ++x)
+                if (x * x + y * y <= 11 * 11) s.spawnFused(Material::Gold, 128 + x, 195 + y);
+        CHECK(s.solidClusterCount() >= 3);
+        for (int t = 0; t < 45; ++t) s.step();
+        double sumY = 0.0;
+        int count = 0;
+        for (auto h : s.particles().activeHandles()) {
+            const auto* p = s.particles().get(h);
+            if (p && p->solidGroup != 0) { sumY += p->y(); ++count; }
+        }
+        CHECK(count > 300);
+        CHECK(sumY / count < 180.0); // Fell upward > 15 px toward (128, 128) instead of freezing!
+    }
+
+    // 10. Current explosives cannot be fused, and painting fused solids over gas displaces the gas.
+    {
+        Simulation s(128, 128);
+        s.seedCenter();
+        CHECK(s.spawnFused(Material::Bomb, 60, 40));
+        CHECK(s.spawnFused(Material::Nova, 62, 40));
+        CHECK(s.spawnFused(Material::Quake, 64, 40));
+        CHECK(s.spawnFused(Material::Thermite, 66, 40));
+        CHECK(s.spawnFused(Material::Frost, 68, 40));
+        CHECK(s.solidClusterCount() == 0);
+        // Paint fused Basalt right on top of an Oxygen pixel -> gas displaced, Basalt fused!
+        CHECK(s.spawn(Material::Oxygen, 70, 40));
+        CHECK(s.spawnFused(Material::Basalt, 70, 40));
+        const auto* p = s.particles().get(s.planetoid().grid.at(70, 40));
+        CHECK(p && p->material == Material::Basalt && p->solidGroup != 0);
+        // Displaced Oxygen should still exist nearby!
+        int foundO2 = 0;
+        for (int dy = -3; dy <= 3; ++dy)
+            for (int dx = -3; dx <= 3; ++dx)
+                if (const auto* q = s.particles().get(s.planetoid().grid.at(70 + dx, 40 + dy)); q && q->material == Material::Oxygen)
+                    ++foundO2;
+        CHECK(foundO2 == 1);
+    }
+
+    std::cout << "All 10 fused solid checks passed!\n";
+    return 0;
+}

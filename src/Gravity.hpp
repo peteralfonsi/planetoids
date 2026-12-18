@@ -86,6 +86,7 @@ public:
     }
     bool blocked = false;
     bool gasDominated = false;
+    bool isComet = false;
     std::uint64_t body = 0;
     int contactStart = 0;
     std::uint64_t contactGroup = 0;
