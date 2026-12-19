@@ -342,6 +342,7 @@ void Simulation::updatePhases() {
         const ParticleHandle h = makeHandle(static_cast<std::uint32_t>(idx), p.generation);
         if (p.solidGroup != 0 && !isPowderMaterial(result)) detachFromSolidGroup(h, p);
         if (p.membraneId != 0 && p.membraneShell && result != original) detachFromMembrane(h, p);
+        if (p.lifeId != 0 && result != original) detachFromOrganism(h, p);
         auto& layer = planetoid_.grid.layer(p.owner);
         layer.replace(p.local.x, p.local.y, h, result);
         planetoid_.grid.disturb(p.x(), p.y(), p.owner);

@@ -7,8 +7,8 @@ int main() {
     if(!pm.warning || pm.text!="27.5 pm" || nm.warning || nm.text!="1 nm") return 8;
     sim::Simulation world(256,256); world.clearSpace();
     ui::Palette palette;
-    // Radioactive (tab 4, below Explosives) has BREMS (23, slot 0, row 0), PHOTON (24, slot 1, row 1).
-    palette.input({30,190},1280,800,true);
+    // Radioactive (tab 4: y = 70 + 4*23 = 162..183) has BREMS (23, slot 0, row 0), PHOTON (24, slot 1, row 1).
+    palette.input({30,172},1280,800,true);
     if(palette.photonTool() || palette.paintMaterial()!=sim::Material::Bremsstrahlite ||
        palette.configurationHit({260,738},1280,800)!=3 ||
        palette.configurationHit({260,762},1280,800)!=2) return 9;
@@ -16,8 +16,8 @@ int main() {
     if(!palette.photonTool()) return 10;
     palette.input({260,738},1280,800,true);
     if(palette.photonTool() || palette.paintMaterial()!=sim::Material::Bremsstrahlite) return 11;
-    // Tools (tab 6) uses the same 3-row column-major layout (SET TEMP = index 8 -> col 2 row 2; METEORS = index 9 -> col 3 row 0).
-    palette.input({30,242},1280,800,true);
+    // Tools (tab 9: y = 70 + 9*23 = 277..298) uses 3-row column-major layout (SET TEMP = index 8 -> col 2 row 2; METEORS = index 9 -> col 3 row 0).
+    palette.input({30,286},1280,800,true);
     if(palette.configurationHit({240+2*96+20,786},1280,800)!=1 ||
        palette.configurationHit({240+3*96+20,738},1280,800)!=4) return 20;
     ui::ToolEditor editor;
@@ -53,7 +53,7 @@ int main() {
 
     // Verify FROZEN / MOLTEN / GASEOUS checkboxes are mutually exclusive and apply to gases too.
     // Phase boxes at w=1280, h=800 (Strip=94, DescBarHeight=18): x=1176..1272, y = 736/754/772/790.
-    palette.input({30,138},1280,800,true); // Gases (tab 2)
+    palette.input({30,126},1280,800,true); // Gases (tab 2: y = 70 + 2*23 = 116..137)
     palette.input({260,762},1280,800,true); // Oxygen (slot 1, row 1 of col 0)
     if (palette.paintBase() != sim::Material::Oxygen) return 21;
     palette.input({1200,754},1280,800,true); // MOLTEN checkbox
@@ -62,7 +62,7 @@ int main() {
     if (palette.paintMaterial() != sim::Material::SolidOxygen) return 23;
     palette.input({1200,772},1280,800,true); // GASEOUS checkbox (replaces FROZEN)
     if (palette.paintMaterial() != sim::Material::Oxygen) return 24;
-    palette.input({30,86},1280,800,true); // Powders (tab 0)
+    palette.input({30,80},1280,800,true); // Powders (tab 0: y = 70..91)
     palette.input({260,762},1280,800,true); // Iron (slot 1, row 1)
     if (palette.paintMaterial() != sim::Material::GaseousIron) return 25;
     palette.input({1200,772},1280,800,true); // Uncheck GASEOUS -> back to base Iron

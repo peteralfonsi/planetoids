@@ -85,6 +85,11 @@ enum ReactionId : std::int16_t {
     RxFuseHeat         = 65, // Fuse (>=260 C) -> ignite slow burn
     RxSaltWater        = 66, // Salt + Water -> Brine + Brine
     RxSaltIce          = 67, // Salt + Ice -> Brine + Brine (melts ice!)
+    // Organics & Life:
+    RxLeafRot          = 68, // Non-living Leaf decay countdown -> Rot
+    RxLeafFireBurn     = 69, // Fire/Plasma + Leaf + O2 -> Fire(->CO2/Steam)
+    RxLeafAutoIgnite   = 70, // Leaf (>=280 C) + O2 -> Fire(->CO2/Steam)
+    RxRotToSoil        = 71, // Rot decomposition countdown -> Soil
     RxCount
 };
 

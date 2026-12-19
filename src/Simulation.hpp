@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Life.hpp"
 #include "ParticlePool.hpp"
 #include "Planetoid.hpp"
 #include "PressureGrid.hpp"
@@ -8,13 +9,14 @@
 
 #include <cstdint>
 #include <cmath>
+#include <optional>
 #include <random>
 #include <unordered_map>
 
 namespace sim {
 
 enum class TimingCategory : std::size_t {
-    Powder, Liquid, Gas, Solids, Pressure, Debris, Conduction, PhaseChanges, Radiation, NBody,
+    Powder, Liquid, Gas, Solids, Life, Pressure, Debris, Conduction, PhaseChanges, Radiation, NBody,
     Sources, Transport, Ownership, Scheduling, Other, Count
 };
 struct SimulationTimings {
@@ -124,6 +126,9 @@ public:
     void detachFromSolidGroup(ParticleHandle handle, Particle& particle);
     void detachFromMembrane(ParticleHandle handle, Particle& particle);
     std::size_t membraneCount() const { return membranes_.size(); }
+    bool spawnOrganism(SpeciesId species, int x, int y, bool fullGrown = true);
+    std::size_t organismCount() const { return organisms_.size(); }
+    std::optional<OrganismInspectInfo> inspectOrganism(std::uint32_t id) const;
     struct MembraneRenderInfo {
         float cx, cy, rx, ry, angle;
         int age;
@@ -278,6 +283,35 @@ private:
     void reshapeMembrane(Membrane& m);
     void tryNucleateMembranes();
     void updateMembranes();
+
+    // Modular Life system (0.24.0+): organisms made of physical particles.
+    struct Organism {
+        std::uint32_t id = 0;
+        SpeciesId species = SpeciesId::None;
+        std::vector<ParticleHandle> body;
+        std::vector<Cell> bodyOffsets; // Relative (x - root.x, y - root.y) to detect impact distortion
+        std::array<int, 4> reqTimers{};
+        std::array<bool, 4> reqMet{};
+        int hungerTimer = 0;
+        int excreteTimer = 0;
+        int growTimer = 0;
+        int maxHeight = 4;
+        int trunkHeight = 0;        // Current trunk height (for Trees)
+        std::uint8_t canopyStyle = 0; // 0=round, 1=wide oak, 2=pine, 3=gnarled lean
+        std::int8_t leanDir = 1;      // -1 or +1 lateral lean direction
+        bool mature = false;
+        int age = 0;
+        bool alive = true;
+    };
+    std::vector<Organism> organisms_;
+    std::uint32_t nextOrganismId_ = 1;
+    Organism* findOrganism(std::uint32_t id);
+    const Organism* findOrganism(std::uint32_t id) const;
+    void killOrganism(Organism& org);
+    void detachFromOrganism(ParticleHandle handle, Particle& particle);
+    bool growOrganismStep(Organism& org);
+    bool sproutFromSeed(ParticleHandle seedHandle, SpeciesId species);
+    void updateLife();
     SolidCluster* findSolidCluster(std::uint32_t id);
     void updateSolids();
     void scheduleUnfused(ParticleHandle handle, const Particle& particle);

@@ -32,6 +32,8 @@ ParticleHandle ParticlePool::create(Material material, int x, int y, std::uint32
     particle.membraneShell = false;
     particle.solidGroup = 0;
     particle.membraneId = 0;
+    particle.lifeId = 0;
+    particle.lifeSpecies = 0;
     particle.lastPowderSwap = 0;
     particle.nextWaterSink = 0;
     particle.vx = 0.0f;

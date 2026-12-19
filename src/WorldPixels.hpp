@@ -63,7 +63,7 @@ inline void blendEdge(Color& edge, Color c, int dx, int dy) {
 }
 
 inline void rasterize(std::vector<Color>& pixels, const sim::Simulation& world, bool blobs,
-                      unsigned frame, PixelWindow view, unsigned liquidFrame = 0, bool temperature = false, TemperatureScale scale = {}, bool incandescent = false) {
+                      unsigned frame, PixelWindow view, unsigned liquidFrame = 0, bool temperature = false, TemperatureScale scale = {}, bool incandescent = false, bool lifeView = false) {
     const auto& grid = world.planetoid().grid;
     const auto [left, top, w, h, stride] = view;
     pixels.assign(std::size_t(w) * h, BLANK);
@@ -75,13 +75,23 @@ inline void rasterize(std::vector<Color>& pixels, const sim::Simulation& world, 
         const float fireLife = (p->material == sim::Material::Fire && p->aux0 > 0)
             ? float(p->countdown) / float(p->aux0) : 1.f;
         Color c = temperature ? scale.color(p->temperature) : grain(p->material, p->visualSeed, frame, liquidFrame, p->material==sim::Material::Bremsstrahlite && p->countdown==0, fireLife);
-        if (!temperature && p->compressed) {
-            c.r = static_cast<unsigned char>(c.r * 0.85f);
-            c.g = static_cast<unsigned char>(c.g * 0.85f);
-            c.b = static_cast<unsigned char>(c.b * 0.92f);
-            c.a = 255;
+        if (lifeView) {
+            if (p->lifeId != 0) {
+                const auto lc = sim::speciesSpec(static_cast<sim::SpeciesId>(p->lifeSpecies)).lifeViewColor;
+                c = {lc.r, lc.g, lc.b, 255};
+            } else {
+                const auto g = static_cast<unsigned char>(std::clamp(int(0.22f * c.r + 0.44f * c.g + 0.08f * c.b), 24, 150));
+                c = {g, g, g, c.a};
+            }
+        } else {
+            if (!temperature && p->compressed) {
+                c.r = static_cast<unsigned char>(c.r * 0.85f);
+                c.g = static_cast<unsigned char>(c.g * 0.85f);
+                c.b = static_cast<unsigned char>(c.b * 0.92f);
+                c.a = 255;
+            }
+            if(incandescent && !temperature && p->material!=sim::Material::Fire) c=blackbodyTint(c,p->temperature);
         }
-        if(incandescent && !temperature && p->material!=sim::Material::Fire) c=blackbodyTint(c,p->temperature);
         if (x >= 0 && x < w * stride && y >= 0 && y < h * stride) {
             auto& dst = pixels[(y / stride) * w + x / stride];
             if (sim::isGas(p->material) && !p->compressed && !temperature) {

@@ -37,6 +37,8 @@ struct Particle {
     bool membraneShell = false;
     std::uint32_t solidGroup = 0;
     std::uint32_t membraneId = 0;
+    std::uint32_t lifeId = 0;
+    std::uint8_t lifeSpecies = 0;
     std::uint64_t lastPowderSwap = 0;
     std::uint64_t nextWaterSink = 0;
 

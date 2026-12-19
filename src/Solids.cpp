@@ -57,7 +57,7 @@ bool Simulation::fuseExisting(int x, int y) {
         const int nx = x + d.x, ny = y + d.y;
         if (!planetoid_.grid.inBounds(nx, ny)) continue;
         const auto* q = particles_.get(planetoid_.grid.at(nx, ny));
-        if (!q || q->solidGroup == 0 || q->owner != p->owner) continue;
+        if (!q || q->solidGroup == 0 || q->owner != p->owner || q->lifeId != p->lifeId) continue;
         if (std::find(neighborIds.begin(), neighborIds.end(), q->solidGroup) == neighborIds.end())
             neighborIds.push_back(q->solidGroup);
     }
@@ -877,6 +877,18 @@ void Simulation::updateSolids() {
         constexpr float BalanceMargin = 1.2f;
         const bool unbalancedRight = (0.0f > tMax + BalanceMargin);
         const bool unbalancedLeft  = (0.0f < tMin - BalanceMargin);
+        // Rooted living plants (Grass, Trees) resist sliding down slopes, toppling,
+        // and self-fracturing their own leafy canopies — they only move if the ground
+        // directly underneath them falls away (handled above) or if a blast shatters them!
+        bool hasLivingPlant = false;
+        for (ParticleHandle h : c.members) {
+            if (const auto* p = particles_.get(h); p && p->lifeId != 0) { hasLivingPlant = true; break; }
+        }
+        if (hasLivingPlant) {
+            if (++c.quietTicks >= 10) { c.asleep = true; c.sleepRevision = planetoid_.grid.revision(); }
+            continue;
+        }
+
         if (!unbalancedRight && !unbalancedLeft) {
             // Even if balanced overall, snap extreme thin cantilevers sticking > 6.5 cells past support.
             float maxOverR = 0.0f, maxOverL = 0.0f;

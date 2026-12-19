@@ -14,13 +14,13 @@ struct ChunkImage {
     std::uint64_t version = 0;
     unsigned frame = 0, liquidFrame = 0;
     std::uint64_t thermalVersion = 0;
-    bool temperature = false, incandescent = false;
+    bool temperature = false, incandescent = false, life = false;
     std::uint64_t glowSignature = 0;
     TemperatureScale scale{};
     bool animated = false, liquidAnimated = false, liquid = false, blobs = false;
 
     bool prepare(const sim::ChunkGrid::Region& r, const sim::ParticlePool& pool,
-                 bool showBlobs, unsigned sparkle, unsigned accents, bool showTemperature=false, std::uint64_t heatVersion=0, TemperatureScale heatScale={}, bool showIncandescent=false) {
+                 bool showBlobs, unsigned sparkle, unsigned accents, bool showTemperature=false, std::uint64_t heatVersion=0, TemperatureScale heatScale={}, bool showIncandescent=false, bool showLife=false) {
         bool glowChanged=false, signatureComputed=false;
         std::uint64_t nextSignature=0;
         if(showIncandescent && !showTemperature && (thermalVersion!=heatVersion || version!=r.version || !incandescent) && (r.hotThermal || glowSignature!=0)) {
@@ -37,9 +37,9 @@ struct ChunkImage {
             });
             glowChanged=nextSignature!=glowSignature;
         }
-        const bool same=version==r.version && temperature==showTemperature && incandescent==showIncandescent &&
+        const bool same=version==r.version && temperature==showTemperature && incandescent==showIncandescent && life==showLife &&
             (!showTemperature || (thermalVersion==heatVersion && scale==heatScale)) && !glowChanged &&
-            (showTemperature || ((!animated || frame==sparkle) &&
+            (showTemperature || showLife || ((!animated || frame==sparkle) &&
             (!liquidAnimated || liquidFrame==accents) && (!liquid || blobs==showBlobs)));
         if(same) { thermalVersion=heatVersion; return false; }
         pixels.assign(Width * Side, BLANK);
@@ -47,8 +47,8 @@ struct ChunkImage {
         version = r.version;
         frame = sparkle;
         liquidFrame = accents;
-        blobs = showBlobs && !showTemperature;
-        temperature=showTemperature; incandescent=showIncandescent; thermalVersion=heatVersion; scale=heatScale;
+        blobs = showBlobs && !showTemperature && !showLife;
+        temperature=showTemperature; incandescent=showIncandescent; life=showLife; thermalVersion=heatVersion; scale=heatScale;
         if(!showIncandescent || showTemperature) glowSignature=0;
         else if(signatureComputed) glowSignature=nextSignature;
         r.each([&](int x, int y, sim::ParticleHandle h) {
@@ -62,7 +62,15 @@ struct ChunkImage {
                 : (p->material == sim::Material::Thermite && p->pendingReaction >= 0)
                 ? std::clamp(float(p->countdown) / 70.f, 0.f, 0.98f) : 1.f;
             auto color = temperature ? scale.color(p->temperature) : grain(p->material,p->visualSeed,frame,liquidFrame,p->material==sim::Material::Bremsstrahlite && p->countdown==0,fireLife);
-            if (!temperature && p->compressed) {
+            if (showLife) {
+                if (p->lifeId != 0) {
+                    const auto lc = sim::speciesSpec(static_cast<sim::SpeciesId>(p->lifeSpecies)).lifeViewColor;
+                    color = {lc.r, lc.g, lc.b, 255};
+                } else {
+                    const auto g = static_cast<unsigned char>(std::clamp(int(0.22f * color.r + 0.44f * color.g + 0.08f * color.b), 24, 150));
+                    color = {g, g, g, color.a};
+                }
+            } else if (!temperature && p->compressed) {
                 color.r = static_cast<unsigned char>(color.r * 0.85f);
                 color.g = static_cast<unsigned char>(color.g * 0.85f);
                 color.b = static_cast<unsigned char>(color.b * 0.92f);
@@ -88,7 +96,7 @@ struct ChunkImage {
                 }
                 color.a = 255;
             }
-            if(showIncandescent && !temperature && p->material!=sim::Material::Fire) color=blackbodyTint(color,p->temperature);
+            if(showIncandescent && !temperature && !showLife && p->material!=sim::Material::Fire) color=blackbodyTint(color,p->temperature);
             const int at = (y-r.y+1)*Width + x-r.x+1;
             pixels[at+Side] = color;
             animated |= p->material == sim::Material::Adamantite || p->material == sim::Material::Quartz || p->material == sim::Material::Glass || p->material == sim::Material::Obsidian || p->material == sim::Material::Iridium || p->material == sim::Material::Osmium || p->material == sim::Material::Fire || p->material == sim::Material::Plasma || p->material == sim::Material::Nova || p->material == sim::Material::Frost || p->material == sim::Material::Gallium || p->material == sim::Material::Calorite;
@@ -113,7 +121,7 @@ class ChunkRenderer {
     };
     std::unordered_map<std::uint64_t,Tile> tiles;
 public:
-    void prepare(const sim::Simulation& world, PixelWindow view, bool blobs, unsigned sparkle, unsigned accents, bool interpolate, bool temperature=false, TemperatureScale scale={}, bool incandescent=false) {
+    void prepare(const sim::Simulation& world, PixelWindow view, bool blobs, unsigned sparkle, unsigned accents, bool interpolate, bool temperature=false, TemperatureScale scale={}, bool incandescent=false, bool lifeView=false) {
         auto visit = [&](const sim::ChunkGrid& layer, sim::Vec2 offset) {
             layer.regions([&](const sim::ChunkGrid::Region& r) {
                 const int x = layer.offset.x+r.x-1, y = layer.offset.y+r.y-1;
@@ -122,7 +130,7 @@ public:
                 auto& tile = tiles[r.id];
                 tile.visible = true;
                 tile.pos = {x+offset.x,y+offset.y};
-                tile.image.prepare(r,world.particles(),blobs,sparkle,accents,temperature,world.thermalRevision(),scale,incandescent);
+                tile.image.prepare(r,world.particles(),blobs,sparkle,accents,temperature,world.thermalRevision(),scale,incandescent,lifeView);
             });
         };
         visit(world.planetoid().grid.free,{});

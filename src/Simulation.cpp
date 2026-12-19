@@ -118,6 +118,7 @@ bool Simulation::eraseAt(int x, int y) {
     auto* p = particles_.get(handle);
     if (p->solidGroup != 0) detachFromSolidGroup(handle, *p);
     if (p->membraneId != 0) detachFromMembrane(handle, *p);
+    if (p->lifeId != 0) detachFromOrganism(handle, *p);
     if (p->material == Material::Phosphor) phosphorEnergy_.erase(handle);
     planetoid_.grid.remove(*p,handle);
     if (p->material == Material::Grail) {
@@ -166,6 +167,8 @@ void Simulation::clear() {
     membraneLiquidPool_.clear();
     nextMembraneId_ = 1;
     hasMembraneLiquid_ = false;
+    organisms_.clear();
+    nextOrganismId_ = 1;
     scheduleDirty_ = false;
     thermalActive_=false;
     hasLava_=false;
@@ -1421,6 +1424,7 @@ void Simulation::step() {
     planetoid_.materialFrame = -1;
     updateComets();
     if (!solidClusters_.empty()) timed(TimingCategory::Solids, [&]{ updateSolids(); });
+    if (!organisms_.empty()) timed(TimingCategory::Life, [&]{ updateLife(); });
     if (!membranes_.empty() || hasMembraneLiquid_) updateMembranes();
     if (!debrisSteps_.empty()) timed(TimingCategory::Debris,[&]{ moveDebris(); });
     const bool ownersDue = (particleCount() > 120000) ? ((tickCount_ % 3ULL) == 0ULL)

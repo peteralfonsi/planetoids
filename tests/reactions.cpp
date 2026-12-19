@@ -67,10 +67,7 @@ int main() {
             for (int x = -5; x <= 16; ++x)
                 if (!s.planetoid().grid.at(120 + x, 126 + y) && ((x + y) & 1) == 0)
                     s.spawn(Material::Oxygen, 120 + x, 126 + y);
-        s.spawn(Material::Fire, 124, 125);
-        s.spawn(Material::Fire, 125, 125);
-        s.spawn(Material::Fire, 126, 125);
-        s.spawn(Material::Fire, 127, 125);
+        for (int dx = 2; dx <= 9; ++dx) s.spawn(Material::Fire, 120 + dx, 125);
         for (int t = 0; t < 240; ++t) s.step();
         int woodLeft = 0, co2 = 0, steam = 0;
         for (auto h : s.particles().activeHandles()) {
@@ -134,8 +131,7 @@ int main() {
             s.spawn(Material::Oxygen, x, 126);
             s.spawn(Material::Oxygen, x, 125);
         }
-        s.spawn(Material::Fire, 126, 127);
-        s.spawn(Material::Fire, 127, 127);
+        for (int x = 124; x <= 129; ++x) s.spawn(Material::Fire, x, 127);
         for (int t = 0; t < 160; ++t) s.step();
         int oilLeft = 0;
         for (auto h : s.particles().activeHandles())
@@ -308,9 +304,7 @@ int main() {
             s.spawn(Material::Oxygen, x, 126);
             s.spawn(Material::Oxygen, x, 125);
         }
-        s.spawn(Material::Plasma, 125, 127);
-        s.spawn(Material::Plasma, 126, 127);
-        s.spawn(Material::Plasma, 127, 127);
+        for (int x = 123; x <= 130; ++x) s.spawn(Material::Plasma, x, 127);
         for (int t = 0; t < 120; ++t) s.step();
         int oilLeft = 0;
         for (auto h : s.particles().activeHandles())

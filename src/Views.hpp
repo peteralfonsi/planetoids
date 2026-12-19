@@ -2,7 +2,7 @@
 #include "WorldPixels.hpp"
 
 namespace ui {
-enum class View { Normal = 7, Chunks = 0, Gravity = 1, Pressure = 2, Temperature = 6 };
+enum class View { Normal = 7, Chunks = 0, Gravity = 1, Pressure = 2, Temperature = 6, Life = 9 };
 
 inline void drawChunks(const sim::Simulation& world, PixelWindow window, float zoom) {
     const auto& grid = world.planetoid().grid;
@@ -175,6 +175,7 @@ struct ViewSelector {
         if (IsKeyPressed(KEY_TWO)) next = current == View::Pressure ? View::Normal : View::Pressure;
         if (IsKeyPressed(KEY_SIX)) next = View::Temperature;
         if (IsKeyPressed(KEY_SEVEN)) next = View::Normal;
+        if (IsKeyPressed(KEY_NINE)) next = current == View::Life ? View::Normal : View::Life;
         if (next != current) {
             current = next;
             changed = GetTime();
@@ -186,7 +187,8 @@ struct ViewSelector {
         label(current == View::Chunks ? "0   Chunk view" :
               current == View::Gravity ? "1   Gravity view" :
               current == View::Pressure ? "2   Pressure view" :
-              current == View::Temperature ? "6   Temperature view" : "7   Normal view",
+              current == View::Temperature ? "6   Temperature view" :
+              current == View::Life ? "9   Life view" : "7   Normal view",
               24, height - 86, flash > 0 ? WHITE : Accent);
     }
 };

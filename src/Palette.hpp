@@ -1,5 +1,6 @@
 #pragma once
 #include "ElementDescriptions.hpp"
+#include "Life.hpp"
 #include "Simulation.hpp"
 #include "raylib.h"
 #include <algorithm>
@@ -264,6 +265,30 @@ inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsign
                        std::clamp(132 + v / 2 + accent, 0, 255),
                        std::clamp(174 + v / 2 + accent, 0, 255));
         }
+        case sim::Material::Leaf: {
+            const int tone = int(x % 3U);
+            return tone == 0 ? rgb(74 + v / 2, 168 + v / 2, 58 + v / 2)
+                 : tone == 1 ? rgb(58 + v / 2, 146 + v / 2, 48 + v / 2)
+                             : rgb(96 + v / 2, 184 + v / 2, 66 + v / 2);
+        }
+        case sim::Material::Rot: {
+            const int tone = int(x % 5U);
+            return tone == 0 ? rgb(88 + v / 2, 72 + v / 2, 42 + v / 2)
+                 : tone == 1 ? rgb(66 + v / 2, 82 + v / 2, 46 + v / 2)
+                 : tone == 2 ? rgb(112 + v / 2, 84 + v / 2, 54 + v / 2)
+                 : tone == 3 ? rgb(58 + v / 2, 50 + v / 2, 36 + v / 2)
+                             : rgb(124 + v / 2, 108 + v / 2, 58 + v / 2);
+        }
+        case sim::Material::GrassSeed: {
+            const bool speck = ((x % 3U) == 0U);
+            return speck ? rgb(156 + v / 2, 174 + v / 2, 82 + v / 2)
+                         : rgb(186 + v / 2, 166 + v / 2, 104 + v / 2);
+        }
+        case sim::Material::TreeSeed: {
+            const bool cap = ((x % 3U) == 0U);
+            return cap ? rgb(118 + v / 2, 84 + v / 2, 48 + v / 2)
+                       : rgb(154 + v / 2, 114 + v / 2, 62 + v / 2);
+        }
         case sim::Material::Lava: return rgb(235+v,70+v*2,18+v/2);
         case sim::Material::MoltenIron: return rgb(210+v,90+v,35+v);
         case sim::Material::MoltenGold: return rgb(235+v,160+v,35+v);
@@ -319,8 +344,16 @@ inline PhotonWavelengthLabel photonWavelengthLabel(double nm) {
     return {text,warning};
 }
 
-enum Category { Powders, Liquids, Gases, Explosives, Radioactive, Special, Tools };
-constexpr const char* Categories[] = {"Powders", "Liquids", "Gases", "Explosives", "Radioactive", "Special", "Tools"};
+enum Category { Powders, Liquids, Gases, Explosives, Radioactive, Organics, Life, Seeds, Special, Tools };
+constexpr const char* Categories[] = {"Powders", "Liquids", "Gases", "Explosives", "Radioactive", "Organics", "Life", "Seeds", "Special", "Tools"};
+struct LifeEntry {
+    sim::SpeciesId species;
+    const char* name;
+};
+constexpr LifeEntry LifeEntries[] = {
+    {sim::SpeciesId::Grass, "GRASS"},
+    {sim::SpeciesId::Tree,  "TREE"},
+};
 struct Element {
     sim::Material material;
     Category category;
@@ -371,7 +404,7 @@ constexpr Element Elements[] = {
     {sim::Material::Chlorine, Gases, "CHLORINE"},
     {sim::Material::Gallium, Powders, "GALLIUM"},
     {sim::Material::Calorite, Radioactive, "CALORITE"},
-    {sim::Material::Wood, Powders, "WOOD"},
+    {sim::Material::Wood, Organics, "WOOD"},
     {sim::Material::Platinum, Powders, "PLATINUM"},
     {sim::Material::Nitroglycerin, Explosives, "NITRO"},
     {sim::Material::SulfuricAcid, Liquids, "ACID"},
@@ -384,6 +417,10 @@ constexpr Element Elements[] = {
     {sim::Material::Mercury, Liquids, "MERCURY"},
     {sim::Material::Salt, Powders, "SALT"},
     {sim::Material::Brine, Liquids, "BRINE"},
+    {sim::Material::Leaf, Organics, "LEAF"},
+    {sim::Material::Rot, Organics, "ROT"},
+    {sim::Material::GrassSeed, Seeds, "GRASS SEED"},
+    {sim::Material::TreeSeed, Seeds, "TREE SEED"},
 };
 
 inline const char* materialName(sim::Material m) {
@@ -507,7 +544,7 @@ class Palette {
         return base;
     }
     unsigned lastFrame = 0;
-    static Rectangle tab(int i) { return {14, float(74 + i * 26), Sidebar - 28, 24}; }
+    static Rectangle tab(int i) { return {14, float(70 + i * 23), Sidebar - 28, 21}; }
     Rectangle tile(int index, int height) const {
         const int col = index / TileRows;
         const int row = index % TileRows;
@@ -543,6 +580,12 @@ public:
     }
     int thermalSign() const { return category==Tools ? (selected[Tools]==0 ? 1 : selected[Tools]==1 ? -1 : 0) : 0; }
     bool isToolCategory() const { return category==Tools; }
+    bool isLifeCategory() const { return category==Life; }
+    bool isSeedsCategory() const { return category==Seeds; }
+    sim::SpeciesId selectedSpecies() const {
+        const int idx = std::clamp(selected[Life], 0, int(std::size(LifeEntries)) - 1);
+        return LifeEntries[idx].species;
+    }
     bool fusedSelected() const { return phase==4; }
     bool photonTool() const { return category==Radioactive && photonSelected_; }
     bool setTemperatureTool() const { return category==Tools && selected[Tools]==8; }
@@ -634,7 +677,7 @@ public:
         UnloadImage(image);
     }
     void unload() { for (auto texture : tiles) UnloadTexture(texture); }
-    sim::Material paintBase() const { return Elements[selected[(category == Tools || photonTool()) ? Powders : category]].material; }
+    sim::Material paintBase() const { return Elements[selected[(category == Tools || category == Life || photonTool()) ? Powders : category]].material; }
     sim::Material paintMaterial() const { return variant(paintBase()); }
     sim::Material paintOrigin() const {
         const auto m=paintMaterial();
@@ -656,8 +699,12 @@ public:
             }
             return;
         }
-        int count = category == Tools ? int(std::size(ToolNames)) : category == Radioactive ? 1 : 0;
-        for (auto e : Elements) if (e.category == category) ++count;
+        int count = category == Tools ? int(std::size(ToolNames))
+                  : category == Life  ? int(std::size(LifeEntries))
+                  : category == Radioactive ? 1 : 0;
+        if (category != Tools && category != Life) {
+            for (auto e : Elements) if (e.category == category) ++count;
+        }
         const int columns = (count + TileRows - 1) / TileRows;
         const int overflow = std::max(0, columns * Pitch - (Pitch - Tile) + 24 - (w - Sidebar - PhaseWidth));
         scroll = std::min(scroll, overflow);
@@ -670,6 +717,11 @@ public:
         if (category == Tools) {
             for (int i = 0; i < count; ++i)
                 if (click && CheckCollisionPointRec(mouse, tile(i, h))) selected[Tools] = i;
+            return;
+        }
+        if (category == Life) {
+            for (int i = 0; i < count; ++i)
+                if (click && CheckCollisionPointRec(mouse, tile(i, h))) selected[Life] = i;
             return;
         }
         int slot = 0;
@@ -687,7 +739,7 @@ public:
         DrawLine(Sidebar - 1, 0, Sidebar - 1, h, PanelEdge);
         DrawLine(Sidebar, h - Strip, w, h - Strip, PanelEdge);
         label("PLANETOIDS", 16, 14, TextMain, 26);
-        label("0.23.1", 148, 19, Accent, 18);
+        label("0.24.2", 148, 19, Accent, 18);
         label("PALETTE", 16, 51, TextMuted);
         for (int i = 0; i < int(selected.size()); ++i) {
             auto rect = tab(i);
@@ -717,6 +769,24 @@ public:
                       int(r.y) + (TileHeight - fs) / 2, tint, fs);
                 const bool hov = inTileStrip && CheckCollisionPointRec(mouse, r);
                 if (hov) hoveredDesc = toolDescription(i);
+                if (active) DrawRectangleLinesEx({r.x - 2, r.y - 2, Tile + 4, TileHeight + 4}, 2, Accent);
+                else if (hov) DrawRectangleLinesEx(r, 1, Accent);
+            }
+        }
+        if (category == Life) {
+            for (int i = 0; i < int(std::size(LifeEntries)); ++i) {
+                const auto r = tile(i, h);
+                const bool active = selected[Life] == i;
+                const auto spec = sim::speciesSpec(LifeEntries[i].species);
+                const Color bg{static_cast<unsigned char>(spec.lifeViewColor.r / 3),
+                               static_cast<unsigned char>(spec.lifeViewColor.g / 3),
+                               static_cast<unsigned char>(spec.lifeViewColor.b / 3), 255};
+                DrawRectangleRec(r, bg);
+                const int fs = fitFont(LifeEntries[i].name, Tile - 4);
+                label(LifeEntries[i].name, int(r.x) + (Tile - width(LifeEntries[i].name, fs)) / 2,
+                      int(r.y) + (TileHeight - fs) / 2, WHITE, fs);
+                const bool hov = inTileStrip && CheckCollisionPointRec(mouse, r);
+                if (hov) hoveredDesc = spec.description;
                 if (active) DrawRectangleLinesEx({r.x - 2, r.y - 2, Tile + 4, TileHeight + 4}, 2, Accent);
                 else if (hov) DrawRectangleLinesEx(r, 1, Accent);
             }

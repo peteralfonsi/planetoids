@@ -47,15 +47,15 @@ struct Timings {
         smooth(present,(end-drawn)*1000);
     }
     void display(int x) const {
-        DrawRectangle(x,12,254,488,Color{15,20,31,239});
+        DrawRectangle(x,12,254,510,Color{15,20,31,239});
         label("FRAME TIME / ms",x+12,18,Accent,19);
-        const char* names[]={"Simulation total","Powder","Liquid","Gas","Solids","Pressure","Free debris", "Conduction", "Phase changes", "Radiation",
+        const char* names[]={"Simulation total","Powder","Liquid","Gas","Solids","Life","Pressure","Free debris", "Conduction", "Phase changes", "Radiation",
             "N-body gravity","Sources / merging","Grid transport","Ownership","Sleep / schedule","Other",
             "World pixels","Upload","Draw + input","Present + wait"};
         const double values[]={simulation,categories[0],categories[1],categories[2],categories[3],categories[4],
-            categories[5],categories[6],categories[7],categories[8],categories[9],categories[10],categories[11],categories[12],categories[13],categories[14],pixels,upload,draw,present};
-        for(int i=0;i<20;++i) {
-            const int y=45+i*22+(i>=16?8:0);
+            categories[5],categories[6],categories[7],categories[8],categories[9],categories[10],categories[11],categories[12],categories[13],categories[14],categories[15],pixels,upload,draw,present};
+        for(int i=0;i<21;++i) {
+            const int y=45+i*22+(i>=17?8:0);
             label(names[i],x+12,y,i==0?Accent:TextMain,18);
             label(TextFormat("%.2f",values[i]),x+189,y,TextMuted,18);
         }
@@ -498,28 +498,28 @@ struct DebugPanel {
 };
 
 void sidebar(const sim::Simulation& world, int radius, int h, bool paused, int brushShape) {
-    label(TextFormat("Brush size  %d", radius), 16, 263);
+    label(TextFormat("Brush size  %d", radius), 16, 307);
     const char* shape=brushShape==0?"CIRCLE":brushShape==1?"SQUARE":"SPARSE";
-    DrawRectangle(14,283,200,20,PanelEdge);
-    label(TextFormat("%s  [B]",shape),24,283,Accent,17);
-    DrawLine(16, 305, Sidebar - 16, 305, PanelEdge);
-    label(TextFormat("%d FPS", GetFPS()), 16, 323, Accent);
-    label(TextFormat("%zu particles", world.particleCount()), 16, 347);
-    label(TextFormat("%zu chunks", world.allocatedChunkCount()), 16, 371);
+    DrawRectangle(14,327,200,20,PanelEdge);
+    label(TextFormat("%s  [B]",shape),24,327,Accent,17);
+    DrawLine(16, 350, Sidebar - 16, 350, PanelEdge);
+    label(TextFormat("%d FPS", GetFPS()), 16, 364, Accent);
+    label(TextFormat("%zu particles", world.particleCount()), 16, 388);
+    label(TextFormat("%zu chunks", world.allocatedChunkCount()), 16, 412);
     const char* asleep = TextFormat("%zu asleep", world.planetoid().grid.sleepingCount());
-    label(asleep, Sidebar - 16 - width(asleep, 18), 373, TextMuted, 18);
-    label(TextFormat("Tick %llu", static_cast<unsigned long long>(world.tickCount())), 16, 395);
-    DrawLine(16, 425, Sidebar - 16, 425, PanelEdge);
-    const Rectangle controls{14, 438, Sidebar - 28, 30};
+    label(asleep, Sidebar - 16 - width(asleep, 18), 414, TextMuted, 18);
+    label(TextFormat("Tick %llu", static_cast<unsigned long long>(world.tickCount())), 16, 436);
+    DrawLine(16, 464, Sidebar - 16, 464, PanelEdge);
+    const Rectangle controls{14, 474, Sidebar - 28, 30};
     DrawRectangleRec(controls, PanelEdge);
-    label("CONTROLS  ?", 24, 443, TextMuted, 18);
+    label("CONTROLS  ?", 24, 479, TextMuted, 18);
     if (pointInRect(GetMousePosition(), controls)) {
-        const char* lines[] = {"Left / right: paint / erase", "Shift-click: inspect pixel or gravicenter",
+        const char* lines[] = {"Left / right: paint / erase", "Shift-click: inspect pixel, life, or gravicenter",
             "Shift + drag / Arrows: pan   Wheel: zoom", "[ ] / Shift + wheel: size   B: shape",
-            "Space: pause    .: single step", "0/1/2/6/7: chunks/gravity/pressure/temp/normal",
+            "Space: pause    .: single step", "0/1/2/6/7/9: chunks/grav/press/temp/norm/life",
             "S: settings   P: timings   C: clear   N: names", "In S: Up/Down select, Left/Right adjust",
             "Shift + right: erase connected   L: rad   E: border",
-            "Shift-click SET TEMP / PHOTON / BREMS / METEORS"};
+            "Shift-click tunable tools & elements"};
         const int boxW=440, boxH=231;
         const int x=std::clamp(int(GetMousePosition().x+12),Sidebar,GetScreenWidth()-boxW-6);
         const int y=std::clamp(int(GetMousePosition().y+12),8,h-boxH-Strip-6);
@@ -651,7 +651,7 @@ void drawStarfield(Texture2D clouds,const Camera2D& camera,int width,int height)
 int main() {
     SetTraceLogLevel(LOG_WARNING);
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
-    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.23.1");
+    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.24.2");
     SetExitKey(KEY_NULL);
     SetWindowMinSize(670, 604);
     SetTargetFPS(60);
@@ -732,7 +732,11 @@ int main() {
     unsigned lastSparkle = 0;
     unsigned lastLiquidFrame = 0;
     std::uint64_t lastThermalRevision=0, lastVisualRevision=0;
-    bool lastTemperatureView=false, lastIncandescentView=false;
+    bool lastTemperatureView=false, lastIncandescentView=false, lastLifeView=false;
+    std::uint32_t pinnedOrganismId = 0;
+    Vector2 pinnedOrganismPos{};
+    bool wasSeedsCategory = false;
+    Brush::Shape savedNonSeedShape = Brush::Circle;
     TemperatureScale temperatureScale;
     bool lastBlobs = false;
     while (!WindowShouldClose()) {
@@ -744,7 +748,7 @@ int main() {
 
         const Vector2 mouse = GetMousePosition();
         const bool shift = shiftDown();
-        const bool overTimings=showTimings && pointInRect(mouse,{float(screenWidth-266),12,254,466});
+        const bool overTimings=showTimings && pointInRect(mouse,{float(screenWidth-266),12,254,510});
         const bool overWorld = !overTimings && mouse.x >= Sidebar && mouse.x < screenWidth &&
                                mouse.y >= 0 && mouse.y < screenHeight - Strip;
         const bool leftPress = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
@@ -752,22 +756,31 @@ int main() {
         // Shift-click edits a configurable pixel. Give tiny anchors a
         // small screen-space hit target, without enlarging the actual grain.
         const bool wasEditing = editor.target || bodyEditor.target || toolEditor.kind;
+        if (pinnedOrganismId && (IsKeyPressed(KEY_ESCAPE) || !simulation.inspectOrganism(pinnedOrganismId).has_value())) {
+            pinnedOrganismId = 0;
+        }
         if (toolEditor.kind) toolEditor.input(palette,simulation,mouse,leftPress);
         else if (bodyEditor.target) bodyEditor.input(simulation,mouse,leftPress);
         else if (wasEditing) editor.input(simulation, mouse, leftPress);
         else if (!debugMenuOpen && overWorld && shift && leftPress) {
             const auto at = GetScreenToWorld2D(mouse, camera);
             auto h = grid.at(int(std::floor(at.x)), int(std::floor(at.y)));
-            if (!editor.open(simulation, h, mouse)) {
-                float nearest = 9;
-                sim::GravityGrid* selected=nullptr;
-                for (auto& g : simulation.planetoid().field.grids) {
-                    const auto p=g.origin();
-                    const float d = camera.zoom * std::hypot(at.x-p.x,at.y-p.y);
-                    if (d<nearest) { nearest=d; selected=&g; }
+            if (const auto* lp = simulation.particles().get(h); lp && lp->lifeId != 0) {
+                pinnedOrganismId = lp->lifeId;
+                pinnedOrganismPos = mouse;
+            } else {
+                pinnedOrganismId = 0;
+                if (!editor.open(simulation, h, mouse)) {
+                    float nearest = 9;
+                    sim::GravityGrid* selected=nullptr;
+                    for (auto& g : simulation.planetoid().field.grids) {
+                        const auto p=g.origin();
+                        const float d = camera.zoom * std::hypot(at.x-p.x,at.y-p.y);
+                        if (d<nearest) { nearest=d; selected=&g; }
+                    }
+                    if (selected && selected->natural()) bodyEditor.open(simulation,*selected,mouse);
+                    else if (selected) editor.open(simulation,selected->anchor,mouse);
                 }
-                if (selected && selected->natural()) bodyEditor.open(simulation,*selected,mouse);
-                else if (selected) editor.open(simulation,selected->anchor,mouse);
             }
         }
         const bool editing = wasEditing || editor.target || bodyEditor.target || toolEditor.kind;
@@ -800,9 +813,17 @@ int main() {
                 else if(!scenarios.open) {
                     const int config=shift && leftPress ? palette.configurationHit(mouse,screenWidth,screenHeight) : 0;
                     palette.input(mouse, screenWidth, screenHeight, leftPress);
+                    const bool nowSeeds = palette.isSeedsCategory();
+                    if (nowSeeds && !wasSeedsCategory) {
+                        savedNonSeedShape = brush.shape;
+                        brush.shape = Brush::Sparse;
+                    } else if (!nowSeeds && wasSeedsCategory) {
+                        brush.shape = savedNonSeedShape;
+                    }
+                    wasSeedsCategory = nowSeeds;
                     if(config) { toolEditor.open(config,palette,simulation,mouse); painting=erasing=false; brush.reset(); }
                 }
-                if(IsKeyPressed(KEY_B) || (leftPress && pointInRect(mouse,{14,283,200,20}))) {
+                if(IsKeyPressed(KEY_B) || (leftPress && pointInRect(mouse,{14,327,200,20}))) {
                     brush.shape=static_cast<Brush::Shape>((brush.shape+1)%3);
                     brush.reset();
                 }
@@ -904,6 +925,7 @@ int main() {
         if(leftPress && held && palette.boulderTool()) simulation.spawnBoulder(int(cursor.x),int(cursor.y),palette.boulderMaterial(),palette.boulderSize());
         if(leftPress && held && palette.crystalTool()) simulation.spawnCrystal(int(cursor.x),int(cursor.y),palette.crystalMaterial(),palette.crystalSize());
         if(leftPress && held && palette.soapBubbleActive()) simulation.spawnBubble(int(cursor.x),int(cursor.y),palette.soapBubbleSize(),sim::Material::Soap);
+        if(leftPress && held && palette.isLifeCategory()) simulation.spawnOrganism(palette.selectedSpecies(),int(cursor.x),int(cursor.y),true);
         const auto applyThermal=[&] {
             if(!held || !palette.thermalSign()) return;
             const int cx=int(std::floor(cursor.x)),cy=int(std::floor(cursor.y));
@@ -1008,17 +1030,19 @@ int main() {
         const auto window = pixelWindow(origin.x, origin.y, screenWidth - Sidebar, screenHeight - Strip, camera.zoom);
         const bool temperatureView=views.current==View::Temperature;
         const bool incandescentView=views.current==View::Normal;
-        const bool redraw = temperatureView!=lastTemperatureView || incandescentView!=lastIncandescentView ||
+        const bool lifeView=views.current==View::Life;
+        const bool redraw = temperatureView!=lastTemperatureView || incandescentView!=lastIncandescentView || lifeView!=lastLifeView ||
                             ((temperatureView || incandescentView) && simulation.thermalRevision()!=lastThermalRevision) ||
                             simulation.visualRevision()!=lastVisualRevision || window != previousWindow || revision != lastRevision ||
                             sparkle != lastSparkle || liquidFrame != lastLiquidFrame || blobs != lastBlobs;
         const bool interpolate = window.stride==1 && !paused && !modal && !painting && views.current!=View::Chunks;
-        if (window.stride == 1) renderer.prepare(simulation, window, blobs, sparkle, liquidFrame, interpolate,temperatureView,temperatureScale,incandescentView);
-        else if (redraw) rasterize(pixels, simulation, blobs, sparkle, window, liquidFrame,temperatureView,temperatureScale,incandescentView);
+        if (window.stride == 1) renderer.prepare(simulation, window, blobs, sparkle, liquidFrame, interpolate,temperatureView,temperatureScale,incandescentView,lifeView);
+        else if (redraw) rasterize(pixels, simulation, blobs, sparkle, window, liquidFrame,temperatureView,temperatureScale,incandescentView,lifeView);
         previousWindow = window;
         lastRevision = revision;
         lastTemperatureView=temperatureView;
         lastIncandescentView=incandescentView;
+        lastLifeView=lifeView;
         lastThermalRevision=simulation.thermalRevision();
         lastVisualRevision=simulation.visualRevision();
         lastSparkle = sparkle;
@@ -1222,7 +1246,7 @@ int main() {
                     DrawRectangle(hx-4,hy-2,width(hint,17)+8,21,Color{12,17,29,220});
                     label(hint,hx,hy,TextMuted,17);
                 }
-                if (allowed && (erasing || (!sign && !palette.pushing() && !palette.stopping() && !palette.planetTool() && !palette.meteorTool() && !palette.cometTool() && !palette.boulderTool() && !palette.crystalTool() && !palette.soapBubbleActive() && !palette.thermalSign() && !palette.pressureSign() && !palette.windTool() && !shift && painting))) {
+                if (allowed && (erasing || (!sign && !palette.pushing() && !palette.stopping() && !palette.planetTool() && !palette.meteorTool() && !palette.cometTool() && !palette.boulderTool() && !palette.crystalTool() && !palette.soapBubbleActive() && !palette.isLifeCategory() && !palette.thermalSign() && !palette.pressureSign() && !palette.windTool() && !shift && painting))) {
                     brush.stroke(simulation, palette.paintMaterial(), erasing, cellX, cellY, brushRadius, palette.mixing(),palette.paintOrigin(),palette.photonTool(),
                                  palette.setTemperatureTool(),palette.targetTemperature(),palette.photonWeight(),palette.fusedSelected(),palette.photonBeam());
                     if(!erasing && paused && palette.setTemperatureTool()) simulation.updatePhases();
@@ -1240,7 +1264,10 @@ int main() {
             const auto* light=simulation.photonAt(wx,wy);
             const char* name="Empty";
             if(hovered) name=materialName(hovered->material);
-            if(hovered && hovered->compressed && sim::isGasGiantGas(hovered->material)) name=TextFormat("%s (compressed)",name);
+            if(hovered && hovered->lifeId != 0) {
+                const auto sp = sim::speciesSpec(static_cast<sim::SpeciesId>(hovered->lifeSpecies));
+                name = TextFormat("%s (%s)", sp.name, materialName(hovered->material));
+            } else if(hovered && hovered->compressed && sim::isGasGiantGas(hovered->material)) name=TextFormat("%s (compressed)",name);
             else if(hovered && hovered->solidGroup != 0) name=TextFormat("%s (fused)",name);
             if(hovered && (hovered->material==sim::Material::Lava || hovered->material==sim::Material::GaseousRock) && hovered->phaseOrigin!=sim::Material{}) {
                 const char* prefixName = hovered->material==sim::Material::Lava ? "LAVA" : "GASEOUS ROCK";
@@ -1269,7 +1296,7 @@ int main() {
             const int prefixWidth=width(prefix.c_str(),18),waveWidth=width(wave.c_str(),18);
             const int totalWidth=prefixWidth+waveWidth+width(suffix.c_str(),18);
             const int left=screenWidth-totalWidth-18;
-            const int top=showTimings ? 472 : 8;
+            const int top=showTimings ? 526 : 8;
             DrawRectangle(left-6,top,totalWidth+12,24,Color{12,17,29,220});
             label(prefix.c_str(),left,top+3,TextMain,18);
             if(!wave.empty()) label(wave.c_str(),left+prefixWidth,top+3,
@@ -1300,6 +1327,58 @@ int main() {
         if (toolEditor.kind) toolEditor.draw();
         if (bodyEditor.target) bodyEditor.draw();
         if (editor.target) editor.draw();
+        // Organism inspector overlay: shown on Shift-click in any view, OR on hover in Life view (9).
+        {
+            std::uint32_t showOrgId = pinnedOrganismId;
+            Vector2 cardAnchor = pinnedOrganismPos;
+            bool isHoverCard = false;
+            if (views.current == View::Life && overWorld) {
+                const int wx = int(std::floor(cursor.x)), wy = int(std::floor(cursor.y));
+                if (const auto* hp = simulation.particles().get(grid.at(wx, wy)); hp && hp->lifeId != 0) {
+                    showOrgId = hp->lifeId;
+                    cardAnchor = {mouse.x + 14.f, mouse.y + 14.f};
+                    isHoverCard = true;
+                }
+            }
+            if (showOrgId != 0) {
+                if (const auto info = simulation.inspectOrganism(showOrgId)) {
+                    const auto spec = sim::speciesSpec(info->species);
+                    const int cardW = 290;
+                    const int cardH = 92 + int(spec.requirementCount) * 26;
+                    const int cx = std::clamp(int(cardAnchor.x), Sidebar + 8, screenWidth - cardW - 8);
+                    const int cy = std::clamp(int(cardAnchor.y), 8, screenHeight - Strip - cardH - 8);
+                    DrawRectangle(cx, cy, cardW, cardH, Color{14, 19, 31, 242});
+                    const Color spCol{spec.lifeViewColor.r, spec.lifeViewColor.g, spec.lifeViewColor.b, 255};
+                    DrawRectangleLinesEx({float(cx), float(cy), float(cardW), float(cardH)}, 1.5f, spCol);
+                    label(TextFormat("%s #%u", spec.name, info->id), cx + 10, cy + 7, spCol, 19);
+                    if (!isHoverCard) {
+                        const Rectangle closeBtn{float(cx + cardW - 24), float(cy + 6), 18, 18};
+                        DrawRectangleRec(closeBtn, PanelEdge);
+                        label("x", int(closeBtn.x) + 5, int(closeBtn.y), TextMuted, 16);
+                        if (leftPress && pointInRect(mouse, closeBtn)) pinnedOrganismId = 0;
+                    }
+                    label(TextFormat("Size %d/%d px   Age %dt", info->bodyCount, info->maxHeight, info->age),
+                          cx + 10, cy + 29, TextMuted, 14);
+                    int ry = cy + 49;
+                    for (std::uint8_t ri = 0; ri < spec.requirementCount; ++ri) {
+                        const auto& req = spec.requirements[ri];
+                        const bool met = info->reqMet[ri];
+                        const float frac = req.maxTicks > 0 ? std::clamp(float(info->reqTimers[ri]) / float(req.maxTicks), 0.f, 1.f) : 1.f;
+                        label(req.label, cx + 10, ry, TextMain, 14);
+                        const char* stText = met ? TextFormat("OK (%d/%d)", info->reqTimers[ri], req.maxTicks)
+                                                 : TextFormat("LOW (%d/%d)", info->reqTimers[ri], req.maxTicks);
+                        label(stText, cx + cardW - width(stText, 13) - 10, ry, met ? Color{115, 235, 135, 255} : Color{255, 130, 110, 255}, 13);
+                        DrawRectangle(cx + 10, ry + 16, cardW - 20, 5, PanelEdge);
+                        DrawRectangle(cx + 10, ry + 16, int((cardW - 20) * frac), 5, met ? spCol : Color{255, 120, 95, 255});
+                        ry += 26;
+                    }
+                    const char* statusLine = !info->mature
+                        ? TextFormat("Metabolism: %s  |  Growing (%dt)", spec.metabolism.dietLabel, info->growTimer)
+                        : TextFormat("Metabolism: %s  |  Mature", spec.metabolism.dietLabel);
+                    label(statusLine, cx + 10, ry + 6, TextMuted, 14);
+                }
+            }
+        }
         if (debugMenuOpen) debugPanel.draw(simulation, blobs);
 
         const double drawn = GetTime();

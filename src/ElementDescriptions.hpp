@@ -57,6 +57,14 @@ inline const char* elementDescription(sim::Material m) {
             return "Soot: fine carbon fallout from smoke.";
         case sim::Material::Wood:
             return "Wood: flammable solid produced by trees.";
+        case sim::Material::Leaf:
+            return "Leaf: flammable plant matter; decays into rot when not alive.";
+        case sim::Material::Rot:
+            return "Rot: decomposing organic matter.";
+        case sim::Material::GrassSeed:
+            return "Grass Seed: sprouts into living grass on soil in a temperate atmosphere.";
+        case sim::Material::TreeSeed:
+            return "Tree Seed: sprouts into a living tree on soil, sand, or rock in an atmosphere.";
         case sim::Material::Sponge:
             return "Sponge: absorbs nearby liquids; squeezes out above 100 C or in blasts. Shift-click to tune.";
         case sim::Material::Mirror:
@@ -66,9 +74,9 @@ inline const char* elementDescription(sim::Material m) {
 
         // --- Liquids ---
         case sim::Material::Water:
-            return "Water: voted #1 material for oceans.";
+            return "Water: a timeless favorite for oceans, lakes, etc.";
         case sim::Material::Brine:
-            return "Brine: salty, denser water.";
+            return "Brine: salty, denser water. An acquired taste";
         case sim::Material::Oil:
             return "Oil: light flammable hydrocarbon liquid.";
         case sim::Material::Lava:

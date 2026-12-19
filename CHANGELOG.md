@@ -1,5 +1,41 @@
 # Planetoids changelog
 
+## 0.24 Life
+
+### 0.24.2
+
+- **Tree spacing, cluster isolation & sticky seeds** (`src/Solids.cpp`, `src/Reactions.cpp`, `src/Types.hpp`, `tests/life.cpp`):
+  - Fixed `fuseExisting()` merging adjacent separate living organisms into a single `SolidCluster` (which had stalled densely packed tree shoots at 1–2 px).
+  - Dead `Leaf` pixels now immediately unfuse upon organism death (detaching from dead trunks), any geometric distortion of a living organism's body (e.g. sheared by a planetary impact) instakills it, and uprooted plants (root pixel no longer touching ground) die after a 30-tick timer.
+  - Required `TreeSeed` to have **no `Wood` within 2 pixels** to sprout (decaying into `Rot` if shaded by nearby `Wood` for too long), naturally spacing forests.
+  - Raised `GrassSeed` and `TreeSeed` angle of repose to `89°` (`friction = 0.98`) so seeds stay planted where they land.
+- **Gentle `Leaf` flammability, `Rot → Soil` decomposition & `Life` profiler timer** (`src/Reactions.*`, `src/Simulation.*`, `src/main.cpp`):
+  - Tuned `Leaf` combustion in `Oxygen` (`RxLeafFireBurn`) to match `Wood`'s moderate burn pace so sparks don't explosively wipe out an entire forest.
+  - Added `RxRotToSoil` so `Rot` eventually decomposes into `Soil` (`900–1600` ticks), closing the organic nutrient cycle.
+  - Added a **`Life`** timing category to the `P` frame-time profiler panel.
+
+### 0.24.1
+
+- **Grass & Seed tuning** (`src/Life.hpp`, `src/Life.cpp`, `src/Solids.cpp`, `src/Types.hpp`, `src/Reactions.cpp`, `src/main.cpp`):
+  - Raised Grass temperature grace timer from `30` → **`90` ticks** and added configurable `TempCheckMode` (`AllPixels` vs `BodyAverage`, using `BodyAverage` for Grass & Trees so stray infrared photons don't kill plants).
+  - Kept rooted living plants from sliding diagonally down slopes, toppling, or self-fracturing canopies in `updateSolids()` (they still fall straight down if ground disappears underneath them and die if shattered).
+  - Made `GrassSeed` and `TreeSeed` sticky (`reposeDegrees = 78°`, like Clay), added a crowding rot timer so seeds boxed in by living plants decay into `Rot`, and made selecting the **Seeds** tab automatically switch the brush to `SPARSE` (restoring the previous shape when leaving **Seeds**).
+- **New Species: `Tree` (`TREE`, `TREE SEED`)** (`src/Life.hpp`, `src/Life.cpp`, `src/Types.hpp`, `src/Palette.hpp`, `src/Reactions.cpp`, `tests/life.cpp`):
+  - Hardy woody plant (`-30..50 °C` 90-tick body-average temp, `O2`/`CO2` within `12 px`, and `Soil`, `Sand`, `Clay`, `Slurry`, or any Rock within `2 px`).
+  - Grows from a wooden shoot into `6–15 px` tall trees across 4 diverse crown styles (classic round ball, wide oak with side boughs, tall tapered pine, and gnarled leaning crown), rearranging lower leaf pixels into wood as the trunk rises.
+
+### 0.24.0
+
+- **Modular Life System & First Species: `Grass`** (`src/Life.hpp`, `src/Life.cpp`, `src/Types.hpp`, `src/Reactions.*`, `src/Simulation.*`, `tests/life.cpp`):
+  - Designed a modular, species-driven Life engine (`SpeciesSpec`, `RequirementSpec`, `MetabolismSpec`, `Organism`, `OrganismInspectInfo`) where living organisms are built from real physical particles (`Particle::lifeId`, `Particle::lifeSpecies`) held together as fused solid clusters and automatically die if their body is disrupted or erased.
+  - Added **Organics** (`Wood`, `Leaf`, `Rot`), **Life** (`GRASS`), and **Seeds** (`GRASS SEED`) tabs to the palette.
+  - Added `Leaf` (green, flammable; non-living `Leaf` decays after a long countdown into diverse-colored `Rot`, which chars into `Carbon` at 320 °C) and `GrassSeed` (germinates into a living `Grass` sprout when near `Soil` within 2 px, `O2`/`CO2` within 10 px, and in `-5..50 °C`).
+  - Implemented `Grass`: grows upward pixel-by-pixel (with slight natural skew) to an individual max height of `3–6 px` while its 3 requirements are met (`-5..50 °C` 30-tick timer, `O2`/`CO2` within 10 px 300-tick timer, `Soil` within 2 px 300-tick timer).
+- **Life View (`9`), Pixel Hoverover & Organism Inspector** (`src/Views.hpp`, `src/WorldPixels.hpp`, `src/ChunkRenderer.hpp`, `src/main.cpp`):
+  - Added **Life View (`9`)**, rendering non-living matter in dimmed grayscale and living organisms in vivid species-specific colors.
+  - Pixel hoverover displays `[Species] ([Material])` (e.g. `Grass (LEAF) 20.0 C`).
+  - Added an **Organism Inspector** popup showing body size, age, requirement timer bars, metabolism, and growth state — triggered by Shift-clicking any living organism in any view, or simply hovering over it in Life View (`9`).
+
 ## 0.23 UI pass
 
 ### 0.23.1
