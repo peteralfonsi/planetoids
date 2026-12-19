@@ -289,6 +289,22 @@ inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsign
             return cap ? rgb(118 + v / 2, 84 + v / 2, 48 + v / 2)
                        : rgb(154 + v / 2, 114 + v / 2, 62 + v / 2);
         }
+        case sim::Material::Fungus: {
+            const int tone = int(x % 3U);
+            return tone == 0 ? rgb(224 + v / 3, 212 + v / 3, 188 + v / 3)
+                 : tone == 1 ? rgb(206 + v / 3, 192 + v / 3, 164 + v / 3)
+                             : rgb(236 + v / 3, 224 + v / 3, 200 + v / 3);
+        }
+        case sim::Material::KelpSeed: {
+            const bool speck = ((x % 3U) == 0U);
+            return speck ? rgb(138 + v / 2, 168 + v / 2, 48 + v / 2)
+                         : rgb(162 + v / 2, 188 + v / 2, 58 + v / 2);
+        }
+        case sim::Material::Spore: {
+            const bool speck = ((x % 3U) == 0U);
+            return speck ? rgb(198 + v / 2, 146 + v / 2, 192 + v / 2)
+                         : rgb(172 + v / 2, 128 + v / 2, 168 + v / 2);
+        }
         case sim::Material::Lava: return rgb(235+v,70+v*2,18+v/2);
         case sim::Material::MoltenIron: return rgb(210+v,90+v,35+v);
         case sim::Material::MoltenGold: return rgb(235+v,160+v,35+v);
@@ -351,8 +367,10 @@ struct LifeEntry {
     const char* name;
 };
 constexpr LifeEntry LifeEntries[] = {
-    {sim::SpeciesId::Grass, "GRASS"},
-    {sim::SpeciesId::Tree,  "TREE"},
+    {sim::SpeciesId::Grass,    "GRASS"},
+    {sim::SpeciesId::Tree,     "TREE"},
+    {sim::SpeciesId::Kelp,     "KELP"},
+    {sim::SpeciesId::Mushroom, "MUSHROOM"},
 };
 struct Element {
     sim::Material material;
@@ -418,9 +436,12 @@ constexpr Element Elements[] = {
     {sim::Material::Salt, Powders, "SALT"},
     {sim::Material::Brine, Liquids, "BRINE"},
     {sim::Material::Leaf, Organics, "LEAF"},
+    {sim::Material::Fungus, Organics, "FUNGUS"},
     {sim::Material::Rot, Organics, "ROT"},
     {sim::Material::GrassSeed, Seeds, "GRASS SEED"},
     {sim::Material::TreeSeed, Seeds, "TREE SEED"},
+    {sim::Material::KelpSeed, Seeds, "KELP SEED"},
+    {sim::Material::Spore, Seeds, "SPORE"},
 };
 
 inline const char* materialName(sim::Material m) {
@@ -739,7 +760,7 @@ public:
         DrawLine(Sidebar - 1, 0, Sidebar - 1, h, PanelEdge);
         DrawLine(Sidebar, h - Strip, w, h - Strip, PanelEdge);
         label("PLANETOIDS", 16, 14, TextMain, 26);
-        label("0.24.2", 148, 19, Accent, 18);
+        label("0.24.3", 148, 19, Accent, 18);
         label("PALETTE", 16, 51, TextMuted);
         for (int i = 0; i < int(selected.size()); ++i) {
             auto rect = tab(i);

@@ -34,7 +34,7 @@ enum class Material : std::int16_t {
     Quake=47, Thermite=48, Frost=49,
     Wood=50, Platinum=51, Nitroglycerin=52, SulfuricAcid=53, Soap=54, Glue=55,
     Sponge=56, Phosphor=57, Fuse=58, Mirror=59, Mercury=60, Salt=61, Brine=62,
-    Leaf=63, Rot=64, GrassSeed=65, TreeSeed=66,
+    Leaf=63, Rot=64, GrassSeed=65, TreeSeed=66, Fungus=67, KelpSeed=68, Spore=69,
     FrozenOil=-1, MoltenIron=-2, MoltenGold=-3, MoltenGlass=-4,
     MoltenPumice=-5, MoltenQuartz=-6, MoltenAnar=-7, MoltenCarbon=-8,
     MoltenSlurry=-9, MoltenClay=-10, MoltenGrail=-11,
@@ -61,7 +61,7 @@ enum class Material : std::int16_t {
 // not the material grid. Reserve the ID so later materials cannot reuse it.
 inline constexpr int PhotonElementId = 24;
 // Exclusive upper bound (max positive Material ID + 1) so MaterialCount + (-MinMaterialId) covers all IDs.
-inline constexpr int MaterialCount = 67;
+inline constexpr int MaterialCount = 70;
 inline constexpr int MinMaterialId = -62;
 inline constexpr int materialId(Material m) { return static_cast<int>(m); }
 inline constexpr bool repelledByGravity(Material m) {
@@ -220,6 +220,9 @@ inline constexpr MaterialProperties properties(Material material) {
         case Material::Rot: return {0.92f, 0.72f, 1.8f, 38.0f};
         case Material::GrassSeed: return {0.85f, 0.98f, 6.0f, 89.0f};
         case Material::TreeSeed: return {0.95f, 0.98f, 6.0f, 89.0f};
+        case Material::Fungus: return {0.72f, 0.80f, 2.4f, 48.0f};
+        case Material::KelpSeed: return {1.55f, 0.98f, 6.0f, 89.0f};
+        case Material::Spore: return {0.85f, 0.98f, 6.0f, 89.0f};
         case Material::Plasma: return {0.015f, 0.55f, 0.0f, 0.0f, 0.0f};
         case Material::Ammonia: return {0.072f, 0.32f, 0.0f, 0.0f, 0.0f};
         case Material::Methane: return {0.068f, 0.32f, 0.0f, 0.0f, 0.0f};
@@ -408,6 +411,9 @@ inline constexpr ThermalProperties thermalProperties(Material m) {
         case Material::Rot: return {.35f,1.8f,320,-274,Material::Carbon,{},20.f};
         case Material::GrassSeed: return {.25f,1.6f,280,-274,Material::Carbon,{},20.f};
         case Material::TreeSeed: return {.25f,1.7f,290,-274,Material::Carbon,{},20.f};
+        case Material::Fungus: return {.20f,1.8f,285,-274,Material::Carbon,{},20.f};
+        case Material::KelpSeed: return {.28f,1.8f,280,-274,Material::Carbon,{},20.f};
+        case Material::Spore: return {.24f,1.6f,280,-274,Material::Carbon,{},20.f};
         case Material::Plasma: return {.80f,60.0f,10001,-274,{},{},8000.f};
         case Material::Oil: return {.15f,1.9f,300,-30,Material::GaseousOil,Material::FrozenOil};
         case Material::Iron: return {80.f,.45f,1538,-274,Material::MoltenIron};
@@ -513,6 +519,8 @@ inline constexpr bool isFuseable(Material m) {
         case Material::Frost:
         case Material::GrassSeed:
         case Material::TreeSeed:
+        case Material::KelpSeed:
+        case Material::Spore:
             return false;
         default:
             return true;

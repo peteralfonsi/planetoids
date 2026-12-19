@@ -59,12 +59,18 @@ inline const char* elementDescription(sim::Material m) {
             return "Wood: flammable solid produced by trees.";
         case sim::Material::Leaf:
             return "Leaf: flammable plant matter; decays into rot when not alive.";
+        case sim::Material::Fungus:
+            return "Fungus: flammable fungal matter; decays into rot when not alive.";
         case sim::Material::Rot:
             return "Rot: decomposing organic matter.";
         case sim::Material::GrassSeed:
             return "Grass Seed: sprouts into living grass on soil in a temperate atmosphere.";
         case sim::Material::TreeSeed:
             return "Tree Seed: sprouts into a living tree on soil, sand, or rock in an atmosphere.";
+        case sim::Material::KelpSeed:
+            return "Kelp Seed: sinks in water and sprouts into swaying kelp on underwater soil or rock.";
+        case sim::Material::Spore:
+            return "Spore: sprouts into a mushroom on soil, sand, or rock in an atmosphere.";
         case sim::Material::Sponge:
             return "Sponge: absorbs nearby liquids; squeezes out above 100 C or in blasts. Shift-click to tune.";
         case sim::Material::Mirror:

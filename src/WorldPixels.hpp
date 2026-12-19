@@ -75,6 +75,32 @@ inline void rasterize(std::vector<Color>& pixels, const sim::Simulation& world, 
         const float fireLife = (p->material == sim::Material::Fire && p->aux0 > 0)
             ? float(p->countdown) / float(p->aux0) : 1.f;
         Color c = temperature ? scale.color(p->temperature) : grain(p->material, p->visualSeed, frame, liquidFrame, p->material==sim::Material::Bremsstrahlite && p->countdown==0, fireLife);
+        if (!temperature && !lifeView) {
+            if (p->material == sim::Material::Leaf && static_cast<sim::SpeciesId>(p->lifeSpecies) == sim::SpeciesId::Kelp) {
+                const int v = int(p->visualSeed & 15U) - 8;
+                c = {static_cast<unsigned char>(std::clamp(154 + v, 0, 255)),
+                     static_cast<unsigned char>(std::clamp(192 + v, 0, 255)),
+                     static_cast<unsigned char>(std::clamp(44 + v / 2, 0, 255)), 255};
+            } else if (p->material == sim::Material::Fungus && p->aux0 == 1) {
+                const int v = int(p->visualSeed & 15U) - 8;
+                const bool spot = (p->aux1 == 0 && (p->visualSeed % 7U) == 0U);
+                if (spot) {
+                    c = {244, 238, 224, 255};
+                } else if (p->aux1 == 0) {
+                    c = {static_cast<unsigned char>(std::clamp(198 + v, 0, 255)),
+                         static_cast<unsigned char>(std::clamp(56 + v / 2, 0, 255)),
+                         static_cast<unsigned char>(std::clamp(52 + v / 2, 0, 255)), 255};
+                } else if (p->aux1 == 1) {
+                    c = {static_cast<unsigned char>(std::clamp(146 + v, 0, 255)),
+                         static_cast<unsigned char>(std::clamp(98 + v / 2, 0, 255)),
+                         static_cast<unsigned char>(std::clamp(64 + v / 2, 0, 255)), 255};
+                } else {
+                    c = {static_cast<unsigned char>(std::clamp(218 + v, 0, 255)),
+                         static_cast<unsigned char>(std::clamp(158 + v / 2, 0, 255)),
+                         static_cast<unsigned char>(std::clamp(58 + v / 2, 0, 255)), 255};
+                }
+            }
+        }
         if (lifeView) {
             if (p->lifeId != 0) {
                 const auto lc = sim::speciesSpec(static_cast<sim::SpeciesId>(p->lifeSpecies)).lifeViewColor;

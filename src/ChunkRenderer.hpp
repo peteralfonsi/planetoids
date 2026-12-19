@@ -62,6 +62,32 @@ struct ChunkImage {
                 : (p->material == sim::Material::Thermite && p->pendingReaction >= 0)
                 ? std::clamp(float(p->countdown) / 70.f, 0.f, 0.98f) : 1.f;
             auto color = temperature ? scale.color(p->temperature) : grain(p->material,p->visualSeed,frame,liquidFrame,p->material==sim::Material::Bremsstrahlite && p->countdown==0,fireLife);
+            if (!temperature && !showLife) {
+                if (p->material == sim::Material::Leaf && static_cast<sim::SpeciesId>(p->lifeSpecies) == sim::SpeciesId::Kelp) {
+                    const int v = int(p->visualSeed & 15U) - 8;
+                    color = {static_cast<unsigned char>(std::clamp(154 + v, 0, 255)),
+                             static_cast<unsigned char>(std::clamp(192 + v, 0, 255)),
+                             static_cast<unsigned char>(std::clamp(44 + v / 2, 0, 255)), 255};
+                } else if (p->material == sim::Material::Fungus && p->aux0 == 1) {
+                    const int v = int(p->visualSeed & 15U) - 8;
+                    const bool spot = (p->aux1 == 0 && (p->visualSeed % 7U) == 0U);
+                    if (spot) {
+                        color = {244, 238, 224, 255};
+                    } else if (p->aux1 == 0) {
+                        color = {static_cast<unsigned char>(std::clamp(198 + v, 0, 255)),
+                                 static_cast<unsigned char>(std::clamp(56 + v / 2, 0, 255)),
+                                 static_cast<unsigned char>(std::clamp(52 + v / 2, 0, 255)), 255};
+                    } else if (p->aux1 == 1) {
+                        color = {static_cast<unsigned char>(std::clamp(146 + v, 0, 255)),
+                                 static_cast<unsigned char>(std::clamp(98 + v / 2, 0, 255)),
+                                 static_cast<unsigned char>(std::clamp(64 + v / 2, 0, 255)), 255};
+                    } else {
+                        color = {static_cast<unsigned char>(std::clamp(218 + v, 0, 255)),
+                                 static_cast<unsigned char>(std::clamp(158 + v / 2, 0, 255)),
+                                 static_cast<unsigned char>(std::clamp(58 + v / 2, 0, 255)), 255};
+                    }
+                }
+            }
             if (showLife) {
                 if (p->lifeId != 0) {
                     const auto lc = sim::speciesSpec(static_cast<sim::SpeciesId>(p->lifeSpecies)).lifeViewColor;

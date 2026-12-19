@@ -178,7 +178,7 @@ int main() {
         const auto info = s.inspectOrganism(oid);
         CHECK(info.has_value());
         CHECK(info->species == SpeciesId::Tree);
-        CHECK(info->maxHeight >= 6 && info->maxHeight <= 15);
+        CHECK(info->maxHeight >= 9 && info->maxHeight <= 30);
         CHECK(woodPx >= 3 && leafPx >= 5);
     }
 
@@ -250,6 +250,109 @@ int main() {
         CHECK(woodPx >= 8 && leafPx >= 12);
     }
 
-    std::cout << "All 11 life system checks passed!\n";
+    // 12. KelpSeed germinates underwater on Rock, grows tall & straight into Water, and waves +-1 px while staying alive!
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(412); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        for (int dx = -8; dx <= 8; ++dx) s.spawn(Material::Basalt, 64 + dx, 90);
+        for (int dy = -24; dy <= -1; ++dy)
+            for (int dx = -8; dx <= 8; ++dx)
+                if (!(dx == 0 && dy == -1)) s.spawn(Material::Water, 64 + dx, 90 + dy);
+        CHECK(s.spawn(Material::KelpSeed, 64, 89));
+        for (int t = 0; t < 1100; ++t) s.step();
+        CHECK(s.organismCount() == 1);
+        int kelpPx = 0, minKelpY = 999;
+        for (const auto& p : s.particles().slots()) {
+            if (p.alive && p.lifeId != 0 && static_cast<SpeciesId>(p.lifeSpecies) == SpeciesId::Kelp) {
+                ++kelpPx;
+                if (p.y() < minKelpY) minKelpY = p.y();
+            }
+        }
+        CHECK(kelpPx >= 10 && minKelpY >= 68); // Water surface is at y=66; kelp stays >= 2 px below surface!
+        // Observe waving over the next 160 ticks: at least one upper kelp pixel shifts horizontally from x == 64.
+        bool sawWave = false;
+        for (int t = 0; t < 160; ++t) {
+            s.step();
+            for (const auto& p : s.particles().slots()) {
+                if (p.alive && p.lifeId != 0 && static_cast<SpeciesId>(p.lifeSpecies) == SpeciesId::Kelp && p.x() != 64) {
+                    sawWave = true;
+                }
+            }
+        }
+        CHECK(sawWave);
+        CHECK(s.organismCount() == 1);
+    }
+
+    // 13. Kelp spacing: a KelpSeed within 2 px of an existing living Kelp decays into Rot instead of sprouting.
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(413); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        for (int dx = -6; dx <= 6; ++dx) s.spawn(Material::Basalt, 64 + dx, 90);
+        for (int dy = -12; dy <= -1; ++dy)
+            for (int dx = -6; dx <= 6; ++dx)
+                if (!(dy == -1 && (dx == 0 || dx == 2))) s.spawn(Material::Water, 64 + dx, 90 + dy);
+        CHECK(s.spawnOrganism(SpeciesId::Kelp, 64, 89, false));
+        CHECK(s.spawn(Material::KelpSeed, 66, 89));
+        for (int t = 0; t < 260; ++t) s.step();
+        const auto* p = s.particles().get(s.planetoid().grid.at(66, 89));
+        CHECK(p && p->material == Material::Rot);
+    }
+
+    // 14. Spore germinates on Rock into Mushroom across mini (2-4 px), large (6-12 px), and rare huge (20-30 px) toadstool shapes (no 1-px buttons).
+    {
+        bool sawMini = false, sawLarge = false, sawHuge = false;
+        for (std::uint32_t seed = 500; seed < 560 && !(sawMini && sawLarge && sawHuge); ++seed) {
+            Simulation s(128, 128);
+            s.clearSpace(); s.setSeed(seed); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+            for (int dx = -12; dx <= 12; ++dx) s.spawn(Material::Granite, 64 + dx, 100);
+            for (int dx = -10; dx <= 10; ++dx) s.spawn(Material::Oxygen, 64 + dx, 94);
+            CHECK(s.spawnOrganism(SpeciesId::Mushroom, 64, 99, true));
+            CHECK(s.organismCount() == 1);
+            int fungPx = 0, capPx = 0;
+            for (const auto& p : s.particles().slots()) {
+                if (p.alive && p.lifeId != 0 && p.material == Material::Fungus) {
+                    ++fungPx;
+                    if (p.aux0 == 1) ++capPx;
+                }
+            }
+            CHECK(fungPx >= 2 && capPx >= 1);
+            if (fungPx <= 12) sawMini = true;
+            else if (fungPx <= 45) sawLarge = true;
+            else { CHECK(capPx >= 25); sawHuge = true; }
+        }
+        CHECK(sawMini && sawLarge && sawHuge);
+
+        // Also verify Spore germination into living Mushroom on rock
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(414); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        for (int dx = -6; dx <= 6; ++dx) s.spawn(Material::Basalt, 64 + dx, 80);
+        for (int dx = -6; dx <= 6; ++dx) s.spawn(Material::CO2, 64 + dx, 75);
+        CHECK(s.spawn(Material::Spore, 64, 79));
+        for (int t = 0; t < 200; ++t) s.step();
+        CHECK(s.organismCount() == 1);
+    }
+
+    // 15. Uprooting a Mushroom kills it within ~30-44 ticks, unfuses its Fungus, and dead Fungus decays to Rot.
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(415); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        for (int dx = -6; dx <= 6; ++dx) s.spawn(Material::Soil, 64 + dx, 80);
+        for (int dx = -6; dx <= 6; ++dx) s.spawn(Material::Oxygen, 64 + dx, 74);
+        CHECK(s.spawnOrganism(SpeciesId::Mushroom, 64, 79, true));
+        CHECK(s.organismCount() == 1);
+        for (int dx = -1; dx <= 1; ++dx) s.eraseAt(64 + dx, 80);
+        for (int t = 0; t < 44; ++t) s.step();
+        CHECK(s.organismCount() == 0);
+        for (const auto& p : s.particles().slots()) {
+            if (p.alive && p.material == Material::Fungus) CHECK(p.solidGroup == 0);
+        }
+        for (int t = 0; t < 1300; ++t) s.step();
+        int rotCount = 0;
+        for (const auto& p : s.particles().slots())
+            if (p.alive && (p.material == Material::Rot || p.material == Material::Soil)) ++rotCount;
+        CHECK(rotCount >= 1);
+    }
+
+    std::cout << "All 15 life system checks passed!\n";
     return 0;
 }

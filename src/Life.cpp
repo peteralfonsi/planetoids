@@ -119,8 +119,8 @@ void Simulation::killOrganism(Organism& org) {
         if (!p || p->lifeId != org.id) continue;
         p->lifeId = 0;
         p->lifeSpecies = 0;
-        if (p->material == Material::Leaf) {
-            // Dead leaves immediately unfuse so they detach/fall off dead plants & trees!
+        if (p->material == Material::Leaf || p->material == Material::Fungus) {
+            // Dead leaves and fungi immediately unfuse so they detach/fall off dead plants & mushrooms!
             if (p->solidGroup != 0) {
                 detachFromSolidGroup(h, *p);
                 scheduleUnfused(h, *p);
@@ -132,6 +132,7 @@ void Simulation::killOrganism(Organism& org) {
     }
     org.body.clear();
     org.bodyOffsets.clear();
+    org.waveOffsets.clear();
     ++visualRevision_;
 }
 
@@ -155,12 +156,43 @@ bool Simulation::growOrganismStep(Organism& org) {
     if (org.body.empty()) return false;
     const auto spec = speciesSpec(org.species);
 
-    // Helper: add a new pixel (Wood or Leaf) at (nx, ny) belonging to `org` and fused to its cluster.
-    auto addOrganismPixel = [&](int nx, int ny, Material mat, int targetOwner) -> bool {
+    auto isWaterLiquid = [](Material m) {
+        return m == Material::Water || m == Material::Brine;
+    };
+
+    // Helper: add a new pixel belonging to `org` and fused to its cluster.
+    auto addOrganismPixel = [&](int nx, int ny, Material mat, int targetOwner,
+                                bool requireWater = false, int aux0 = 0, int aux1 = 0) -> bool {
         if (!planetoid_.grid.inBounds(nx, ny)) return false;
         if (int(org.body.size()) >= MaxSolidClusterSize - 2) return false;
         const ParticleHandle occ = planetoid_.grid.at(nx, ny);
-        if (occ) {
+        if (requireWater) {
+            if (!occ) return false;
+            auto* oq = particles_.get(occ);
+            if (!oq || !isWaterLiquid(oq->material) || oq->solidGroup != 0 || oq->lifeId != 0 || oq->membraneId != 0)
+                return false;
+            // Displace the water pixel to a nearby open/gas cell if possible, otherwise replace it.
+            bool displaced = false;
+            for (int r = 1; r <= 2 && !displaced; ++r) {
+                for (int dy = -r; dy <= r && !displaced; ++dy) {
+                    for (int dx = -r; dx <= r && !displaced; ++dx) {
+                        if (std::abs(dx) != r && std::abs(dy) != r) continue;
+                        const int tx = nx + dx, ty = ny + dy;
+                        if (!planetoid_.grid.inBounds(tx, ty)) continue;
+                        const ParticleHandle th = planetoid_.grid.at(tx, ty);
+                        if (!th) {
+                            planetoid_.grid.move(*oq, occ, tx, ty);
+                            displaced = true;
+                        } else if (auto* tq = particles_.get(th); tq && isFreeGas(*tq)) {
+                            swapParticles(occ, th);
+                            displaced = true;
+                        }
+                    }
+                }
+            }
+            if (!displaced) eraseAt(nx, ny);
+            if (planetoid_.grid.at(nx, ny)) return false;
+        } else if (occ) {
             auto* oq = particles_.get(occ);
             if (!oq) return false;
             // Allow rearranging an existing Leaf of this SAME tree into Wood as the trunk grows up!
@@ -183,6 +215,8 @@ bool Simulation::growOrganismStep(Organism& org) {
         if (np->owner != targetOwner) planetoid_.grid.transfer(*np, nh, targetOwner);
         np->lifeId = org.id;
         np->lifeSpecies = static_cast<std::uint8_t>(org.species);
+        np->aux0 = aux0;
+        np->aux1 = aux1;
         np->pendingReaction = RxNone;
         np->countdown = -1;
         org.body.push_back(nh);
@@ -191,12 +225,27 @@ bool Simulation::growOrganismStep(Organism& org) {
         } else {
             org.bodyOffsets.push_back({0, 0});
         }
+        org.waveOffsets.push_back(0);
         if (org.body.size() == 2) {
             if (const auto* root = particles_.get(org.body[0])) fuseExisting(root->x(), root->y());
         }
         fuseExisting(nx, ny);
         ++visualRevision_;
         return true;
+    };
+
+    auto hasAtmoNear = [&](int cx, int cy, int rad) -> bool {
+        const int r2 = rad * rad;
+        for (int dy = -rad; dy <= rad; ++dy) {
+            for (int dx = -rad; dx <= rad; ++dx) {
+                if (dx * dx + dy * dy > r2) continue;
+                const int nx = cx + dx, ny = cy + dy;
+                if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                const auto* q = particles_.get(planetoid_.grid.at(nx, ny));
+                if (q && (q->material == Material::Oxygen || q->material == Material::CO2)) return true;
+            }
+        }
+        return false;
     };
 
     // --- TREE GROWTH: wooden shoot -> rising trunk (rearranging leaves if needed) -> diverse leafy crown ---
@@ -220,14 +269,19 @@ bool Simulation::growOrganismStep(Organism& org) {
         const int targetTrunk = std::clamp(
             org.canopyStyle == 2 ? (org.maxHeight - 2) : int(std::lround(float(org.maxHeight) * 0.62f)),
             3, std::max(3, org.maxHeight - 2));
-        const int crownRad = org.maxHeight >= 13 ? 4 : (org.maxHeight >= 9 ? 3 : 2);
+        const int crownRad = org.maxHeight >= 18 ? 5 : (org.maxHeight >= 13 ? 4 : (org.maxHeight >= 9 ? 3 : 2));
 
         // Phase A: grow wooden trunk upward pixel-by-pixel (starting from root -> targetTrunk).
-        while (org.trunkHeight < targetTrunk) {
+        while (!org.trunkDone && org.trunkHeight < targetTrunk) {
             const int stepH = org.trunkHeight + 1;
             const float lean = (org.canopyStyle == 3) ? (float(org.leanDir) * float(stepH) * 0.24f) : 0.0f;
             const int gx = rx + int(std::lround(ux * float(stepH) + tx * lean));
             const int gy = ry + int(std::lround(uy * float(stepH) + ty * lean));
+            // Allow extending past the atmosphere by up to `atmoOvershoot` px, then crown early so leaves fit!
+            if (stepH >= 3 && !hasAtmoNear(gx, gy, int(org.atmoOvershoot))) {
+                org.trunkDone = true;
+                break;
+            }
             // On diagonal slopes (e.g. 45 deg), consecutive stepH values can round to the
             // same integer cell (lround(0.707*1) == lround(0.707*2) == 1). Skip already-placed
             // Wood cells of this same tree instead of treating them as a ceiling obstacle!
@@ -267,7 +321,7 @@ bool Simulation::growOrganismStep(Organism& org) {
             if (is4AdjToBody(gx, gy) && addOrganismPixel(gx, gy, Material::Wood, rootOwner)) {
                 org.trunkHeight = stepH;
                 // Tall trees (>= 11 px) thicken their lower trunk by 1 px for a sturdy base.
-                if (org.maxHeight >= 11 && stepH <= 3) {
+                if (org.maxHeight >= 11 && stepH <= std::min(7, targetTrunk / 3 + 1)) {
                     const int sx = gx + int(std::lround(tx * float(org.leanDir)));
                     const int sy = gy + int(std::lround(ty * float(org.leanDir)));
                     if (is4AdjToBody(sx, sy)) addOrganismPixel(sx, sy, Material::Wood, rootOwner);
@@ -280,24 +334,26 @@ bool Simulation::growOrganismStep(Organism& org) {
                 }
                 return true;
             }
-            // Trunk blocked by ceiling/obstacle: transition to canopy growth!
-            org.trunkHeight = targetTrunk;
+            // Trunk blocked by ceiling/obstacle: transition to canopy growth right at actual trunkHeight!
+            org.trunkDone = true;
             break;
         }
+        if (org.trunkHeight >= targetTrunk) org.trunkDone = true;
 
         // Phase B: grow canopy leaves (and occasional upper wood branches for wide oaks)
-        // in a shape determined by `org.canopyStyle`!
-        const float topLean = (org.canopyStyle == 3) ? (float(org.leanDir) * float(targetTrunk) * 0.24f) : 0.0f;
+        // centered on the actual achieved trunk height so early-stopped trunks still get full crowns!
+        const int actualTrunk = std::max(1, org.trunkHeight);
+        const float topLean = (org.canopyStyle == 3) ? (float(org.leanDir) * float(actualTrunk) * 0.24f) : 0.0f;
         const float crownH = (org.canopyStyle == 2)
-            ? float(org.maxHeight) * 0.58f
-            : float(targetTrunk) + float(crownRad) * 0.45f;
+            ? float(actualTrunk) * 0.85f
+            : float(actualTrunk) + float(crownRad) * 0.45f;
         const float crownCX = float(rx) + ux * crownH + tx * topLean;
         const float crownCY = float(ry) + uy * crownH + ty * topLean;
 
         // Collect all target canopy cells that are 4-adjacent to the current organism body.
         struct Cand { int x, y; Material mat; };
         std::vector<Cand> cands;
-        const int lim = org.maxHeight + 2;
+        const int lim = actualTrunk + crownRad + 4;
         constexpr Cell dirs[4] = {{1,0},{-1,0},{0,1},{0,-1}};
         for (int dy = -lim; dy <= lim; ++dy) {
             for (int dx = -lim; dx <= lim; ++dx) {
@@ -359,6 +415,213 @@ bool Simulation::growOrganismStep(Organism& org) {
         return addOrganismPixel(pick.x, pick.y, pick.mat, rootOwner);
     }
 
+    // --- KELP GROWTH: tall, straight 1-px aquatic frond growing upward into Water/Brine ---
+    if (org.species == SpeciesId::Kelp) {
+        const auto* root = particles_.get(org.body[0]);
+        if (!root) return false;
+        const int rx = root->x(), ry = root->y();
+        const int rootOwner = root->owner;
+
+        float ux = 0.0f, uy = -1.0f;
+        const FieldSample g = gravityAt(float(rx) + 0.5f, float(ry) + 0.5f);
+        if (g.strength > 0.0f) {
+            const float gm = std::max(1e-4f, std::hypot(g.x, g.y));
+            ux = -g.x / gm;
+            uy = -g.y / gm;
+        }
+        auto is4AdjToBody = [&](int qx, int qy) {
+            constexpr Cell dirs[4] = {{1,0},{-1,0},{0,1},{0,-1}};
+            for (Cell d : dirs) {
+                if (!planetoid_.grid.inBounds(qx + d.x, qy + d.y)) continue;
+                const auto* q = particles_.get(planetoid_.grid.at(qx + d.x, qy + d.y));
+                if (q && q->lifeId == org.id) return true;
+            }
+            return false;
+        };
+
+        while (org.trunkHeight + 1 < org.maxHeight) {
+            const int stepH = org.trunkHeight + 1;
+            const int gx = rx + int(std::lround(ux * float(stepH)));
+            const int gy = ry + int(std::lround(uy * float(stepH)));
+            if (planetoid_.grid.inBounds(gx, gy)) {
+                if (const auto* existing = particles_.get(planetoid_.grid.at(gx, gy));
+                    existing && existing->lifeId == org.id) {
+                    org.trunkHeight = stepH;
+                    continue;
+                }
+            }
+            // Keep kelp submerged beneath the water surface (require at least 2 px of Water/Brine above the next tip).
+            bool hasWaterHeadroom = true;
+            for (int hd = 1; hd <= 2; ++hd) {
+                const int hx = gx + int(std::lround(ux * float(hd)));
+                const int hy = gy + int(std::lround(uy * float(hd)));
+                if (!planetoid_.grid.inBounds(hx, hy)) { hasWaterHeadroom = false; break; }
+                const auto* hq = particles_.get(planetoid_.grid.at(hx, hy));
+                if (!hq || (!isWaterLiquid(hq->material) && hq->lifeId != org.id)) {
+                    hasWaterHeadroom = false;
+                    break;
+                }
+            }
+            if (!hasWaterHeadroom) {
+                org.mature = true;
+                return false;
+            }
+            // Bridge diagonally on angled planetoid seafloors so the frond stays 4-connected.
+            if (!is4AdjToBody(gx, gy)) {
+                int bestD2 = 1e9, nearX = rx, nearY = ry;
+                for (ParticleHandle bh : org.body) {
+                    const auto* bp = particles_.get(bh);
+                    if (!bp) continue;
+                    const int d2 = (bp->x() - gx) * (bp->x() - gx) + (bp->y() - gy) * (bp->y() - gy);
+                    if (d2 < bestD2) { bestD2 = d2; nearX = bp->x(); nearY = bp->y(); }
+                }
+                const int stepX = (gx > nearX) ? 1 : ((gx < nearX) ? -1 : 0);
+                const int stepY = (gy > nearY) ? 1 : ((gy < nearY) ? -1 : 0);
+                bool bridged = false;
+                if (stepX != 0) bridged = addOrganismPixel(nearX + stepX, nearY, Material::Leaf, rootOwner, true);
+                if (!bridged && stepY != 0) bridged = addOrganismPixel(nearX, nearY + stepY, Material::Leaf, rootOwner, true);
+            }
+            if (is4AdjToBody(gx, gy) && addOrganismPixel(gx, gy, Material::Leaf, rootOwner, true)) {
+                org.trunkHeight = stepH;
+                if (org.trunkHeight + 1 >= org.maxHeight) org.mature = true;
+                return true;
+            }
+            // Reached water surface or obstacle: stop growing.
+            org.mature = true;
+            return false;
+        }
+        org.mature = true;
+        return false;
+    }
+
+    // --- MUSHROOM GROWTH: mini (2-4 px), large (6-12 px), or rare huge (20-30 px) dome toadstool ---
+    if (org.species == SpeciesId::Mushroom) {
+        const auto* root = particles_.get(org.body[0]);
+        if (!root) return false;
+        const int rx = root->x(), ry = root->y();
+        const int rootOwner = root->owner;
+
+        float ux = 0.0f, uy = -1.0f;
+        const FieldSample g = gravityAt(float(rx) + 0.5f, float(ry) + 0.5f);
+        if (g.strength > 0.0f) {
+            const float gm = std::max(1e-4f, std::hypot(g.x, g.y));
+            ux = -g.x / gm;
+            uy = -g.y / gm;
+        }
+        const float tx = -uy, ty = ux;
+
+        auto is4AdjToBody = [&](int qx, int qy) {
+            constexpr Cell dirs[4] = {{1,0},{-1,0},{0,1},{0,-1}};
+            for (Cell d : dirs) {
+                if (!planetoid_.grid.inBounds(qx + d.x, qy + d.y)) continue;
+                const auto* q = particles_.get(planetoid_.grid.at(qx + d.x, qy + d.y));
+                if (q && q->lifeId == org.id) return true;
+            }
+            return false;
+        };
+
+        const int targetStem = (org.canopyStyle == 1)
+            ? std::max(1, org.maxHeight - 1)
+            : (org.canopyStyle == 3)
+            ? std::max(12, int(std::lround(float(org.maxHeight) * 0.64f)))
+            : std::max(3, int(std::lround(float(org.maxHeight) * 0.58f)));
+
+        // Phase A: grow pale stalk upward (aux0 = 0).
+        while (!org.trunkDone && org.trunkHeight < targetStem) {
+            const int stepH = org.trunkHeight + 1;
+            const int gx = rx + int(std::lround(ux * float(stepH)));
+            const int gy = ry + int(std::lround(uy * float(stepH)));
+            // Allow extending past the atmosphere by up to `atmoOvershoot` px, then cap early so it fits!
+            if (stepH >= 2 && !hasAtmoNear(gx, gy, int(org.atmoOvershoot))) {
+                org.trunkDone = true;
+                break;
+            }
+            if (planetoid_.grid.inBounds(gx, gy)) {
+                if (const auto* existing = particles_.get(planetoid_.grid.at(gx, gy));
+                    existing && existing->lifeId == org.id) {
+                    org.trunkHeight = stepH;
+                    continue;
+                }
+            }
+            if (!is4AdjToBody(gx, gy)) {
+                int bestD2 = 1e9, nearX = rx, nearY = ry;
+                for (ParticleHandle bh : org.body) {
+                    const auto* bp = particles_.get(bh);
+                    if (!bp) continue;
+                    const int d2 = (bp->x() - gx) * (bp->x() - gx) + (bp->y() - gy) * (bp->y() - gy);
+                    if (d2 < bestD2) { bestD2 = d2; nearX = bp->x(); nearY = bp->y(); }
+                }
+                const int stepX = (gx > nearX) ? 1 : ((gx < nearX) ? -1 : 0);
+                const int stepY = (gy > nearY) ? 1 : ((gy < nearY) ? -1 : 0);
+                bool bridged = false;
+                if (stepX != 0) bridged = addOrganismPixel(nearX + stepX, nearY, Material::Fungus, rootOwner, false, 0, org.colorVariant);
+                if (!bridged && stepY != 0) bridged = addOrganismPixel(nearX, nearY + stepY, Material::Fungus, rootOwner, false, 0, org.colorVariant);
+            }
+            // Top pixel of a mini mushroom stem becomes the center of the cap (aux0 = 1) when stepH == targetStem!
+            const int partAux0 = (org.canopyStyle == 1 && stepH == targetStem) ? 1 : 0;
+            if (is4AdjToBody(gx, gy) && addOrganismPixel(gx, gy, Material::Fungus, rootOwner, false, partAux0, org.colorVariant)) {
+                org.trunkHeight = stepH;
+                // Large & huge mushrooms thicken their stalk for a sturdy classic base.
+                if (org.canopyStyle >= 2 && org.maxHeight >= 7 && stepH <= targetStem - 1) {
+                    const int sx = gx + int(std::lround(tx * float(org.leanDir)));
+                    const int sy = gy + int(std::lround(ty * float(org.leanDir)));
+                    if (is4AdjToBody(sx, sy)) addOrganismPixel(sx, sy, Material::Fungus, rootOwner, false, 0, org.colorVariant);
+                    // Huge mushrooms add a flared 3-px-wide foot near the bottom.
+                    if (org.canopyStyle == 3 && stepH <= 5) {
+                        const int fx = gx - int(std::lround(tx * float(org.leanDir)));
+                        const int fy = gy - int(std::lround(ty * float(org.leanDir)));
+                        if (is4AdjToBody(fx, fy)) addOrganismPixel(fx, fy, Material::Fungus, rootOwner, false, 0, org.colorVariant);
+                    }
+                }
+                return true;
+            }
+            org.trunkDone = true;
+            break;
+        }
+        if (org.trunkHeight >= targetStem) org.trunkDone = true;
+
+        // Phase B: grow classic mushroom cap (aux0 = 1) centered at the actual stem top!
+        const int actualStem = std::max(1, org.trunkHeight);
+        const float capRad = (org.canopyStyle == 1) ? ((org.maxHeight >= 4) ? 2.1f : 1.45f)
+                           : (org.canopyStyle == 3) ? ((org.maxHeight >= 25) ? 6.5f : 5.8f)
+                                                    : ((org.maxHeight >= 9) ? 4.2f : 3.2f);
+        const float capH   = (org.canopyStyle == 1) ? ((org.maxHeight >= 3) ? 1.2f : 0.4f)
+                           : (org.canopyStyle == 3) ? ((org.maxHeight >= 25) ? 4.4f : 3.8f)
+                                                    : ((org.maxHeight >= 8) ? 3.2f : 2.3f);
+        const float baseH  = float(actualStem) - 0.35f;
+        const float topH   = float(actualStem) + capH + 0.35f;
+
+        const int capOriginX = rx + int(std::lround(ux * float(actualStem)));
+        const int capOriginY = ry + int(std::lround(uy * float(actualStem)));
+        std::vector<Cell> cands;
+        const int lim = int(std::ceil(std::max(capRad, capH))) + 3;
+        for (int dy = -lim; dy <= lim; ++dy) {
+            for (int dx = -lim; dx <= lim; ++dx) {
+                const int wx = capOriginX + dx, wy = capOriginY + dy;
+                if (!planetoid_.grid.inBounds(wx, wy)) continue;
+                const ParticleHandle occ = planetoid_.grid.at(wx, wy);
+                if (occ) {
+                    const auto* oq = particles_.get(occ);
+                    if (!oq || !isFreeGas(*oq)) continue;
+                }
+                if (!is4AdjToBody(wx, wy)) continue;
+                const float rdx = float(wx - rx), rdy = float(wy - ry);
+                const float h = rdx * ux + rdy * uy;
+                const float t = rdx * tx + rdy * ty;
+                if (h < baseH || h > topH) continue;
+                const float dh = std::max(0.0f, h - float(actualStem));
+                const float normR2 = (t * t) / (capRad * capRad) + (dh * dh) / ((capH + 0.6f) * (capH + 0.6f));
+                if (normR2 <= 1.05f) cands.push_back({wx, wy});
+            }
+        }
+        if (cands.empty()) {
+            org.mature = true;
+            return false;
+        }
+        const Cell pick = cands[rng_() % cands.size()];
+        return addOrganismPixel(pick.x, pick.y, Material::Fungus, rootOwner, false, 1, org.colorVariant);
+    }
+
     // --- GRASS GROWTH: 1 pixel upward with slight playful skew ---
     const auto* tip = particles_.get(org.body.back());
     if (!tip) return false;
@@ -402,8 +665,13 @@ bool Simulation::spawnOrganism(SpeciesId species, int x, int y, bool fullGrown) 
     if (!planetoid_.grid.inBounds(x, y)) return false;
     if (const ParticleHandle occ = planetoid_.grid.at(x, y)) {
         const auto* oq = particles_.get(occ);
-        if (!oq || !isFreeGas(*oq)) return false;
-        displaceFreeGasAt(x, y, spec.primaryMaterial);
+        const bool okWater = (species == SpeciesId::Kelp) && oq && (oq->material == Material::Water || oq->material == Material::Brine);
+        if (!oq || (!isFreeGas(*oq) && !okWater)) return false;
+        if (okWater) {
+            eraseAt(x, y);
+        } else {
+            displaceFreeGasAt(x, y, spec.primaryMaterial);
+        }
         if (planetoid_.grid.at(x, y)) return false;
     }
     if (!spawn(spec.primaryMaterial, x, y)) return false;
@@ -411,16 +679,48 @@ bool Simulation::spawnOrganism(SpeciesId species, int x, int y, bool fullGrown) 
     auto* root = particles_.get(rootH);
     if (!root) return false;
 
+    auto planetFloraScale = [&](int px, int py) -> float {
+        const FieldSample g = gravityAt(float(px) + 0.5f, float(py) + 0.5f);
+        if (g.strength <= 0.0f || g.distance <= 75.0f) return 1.0f;
+        return std::clamp(1.0f + (g.distance - 75.0f) / 150.0f, 1.0f, 1.65f);
+    };
+    const float floraScale = planetFloraScale(x, y);
+
     Organism org{};
     org.id = nextOrganismId_++;
     if (nextOrganismId_ == 0) nextOrganismId_ = 1;
     org.species = species;
+    org.atmoOvershoot = static_cast<std::uint8_t>(4U + (rng_() % 8U)); // 4-11 px past atmosphere edge
     if (species == SpeciesId::Tree) {
-        org.maxHeight = 6 + int(rng_() % 10U); // 6-15 px tall
+        org.maxHeight = std::min(38, std::max(9, int(std::lround(float(9 + int(rng_() % 22U)) * floraScale))));
         org.trunkHeight = 0;
         org.canopyStyle = static_cast<std::uint8_t>(rng_() % 4U);
         org.leanDir = (rng_() & 1U) ? 1 : -1;
-        org.growTimer = 35 + int(rng_() % 35U);
+        org.growTimer = 28 + int(rng_() % 28U);
+    } else if (species == SpeciesId::Kelp) {
+        org.maxHeight = 12 + int(rng_() % 53U); // 12-64 px tall
+        org.trunkHeight = 0;
+        org.growTimer = 22 + int(rng_() % 22U);
+        org.waveTimer = 18 + int(rng_() % 12U);
+    } else if (species == SpeciesId::Mushroom) {
+        const unsigned roll = rng_() % 100U;
+        org.colorVariant = static_cast<std::uint8_t>(rng_() % 3U);
+        org.leanDir = (rng_() & 1U) ? 1 : -1;
+        root->aux0 = 0;
+        if (roll < 45U) {
+            org.canopyStyle = 1; // 2-4 px mini mushroom
+            org.maxHeight = std::max(2, int(std::lround(float(2 + int(rng_() % 3U)) * floraScale)));
+            org.growTimer = 32 + int(rng_() % 30U);
+        } else if (roll < 88U) {
+            org.canopyStyle = 2; // 6-12 px large toadstool
+            org.maxHeight = std::max(6, int(std::lround(float(6 + int(rng_() % 7U)) * floraScale)));
+            org.growTimer = 26 + int(rng_() % 26U);
+        } else {
+            org.canopyStyle = 3; // Rare 20-30 px huge mushroom!
+            org.maxHeight = std::min(42, int(std::lround(float(20 + int(rng_() % 11U)) * floraScale)));
+            org.growTimer = 20 + int(rng_() % 20U);
+        }
+        root->aux1 = org.colorVariant;
     } else {
         org.maxHeight = 3 + int(rng_() % 4U); // 3-6 px tall
         org.growTimer = 45 + int(rng_() % 55U);
@@ -436,10 +736,11 @@ bool Simulation::spawnOrganism(SpeciesId species, int x, int y, bool fullGrown) 
     root->countdown = -1;
     org.body.push_back(rootH);
     org.bodyOffsets.push_back({0, 0});
+    org.waveOffsets.push_back(0);
 
     if (fullGrown) {
         int guard = 0;
-        while (!org.mature && ++guard < 96) {
+        while (!org.mature && ++guard < 160) {
             if (!growOrganismStep(org)) break;
         }
         org.mature = true;
@@ -456,16 +757,48 @@ bool Simulation::sproutFromSeed(ParticleHandle seedHandle, SpeciesId species) {
     if (spec.id == SpeciesId::None) return false;
 
     const int px = p->x(), py = p->y();
+    const FieldSample gRoot = gravityAt(float(px) + 0.5f, float(py) + 0.5f);
+    const float floraScale = (gRoot.strength > 0.0f && gRoot.distance > 75.0f)
+        ? std::clamp(1.0f + (gRoot.distance - 75.0f) / 150.0f, 1.0f, 1.65f)
+        : 1.0f;
+
     Organism org{};
     org.id = nextOrganismId_++;
     if (nextOrganismId_ == 0) nextOrganismId_ = 1;
     org.species = species;
+    org.atmoOvershoot = static_cast<std::uint8_t>(4U + (rng_() % 8U)); // 4-11 px past atmosphere edge
+    p->aux0 = 0;
+    p->aux1 = 0;
     if (species == SpeciesId::Tree) {
-        org.maxHeight = 6 + int(rng_() % 10U); // 6-15 px tall
+        org.maxHeight = std::min(38, std::max(9, int(std::lround(float(9 + int(rng_() % 22U)) * floraScale))));
         org.trunkHeight = 0;
         org.canopyStyle = static_cast<std::uint8_t>(rng_() % 4U);
         org.leanDir = (rng_() & 1U) ? 1 : -1;
-        org.growTimer = 35 + int(rng_() % 35U);
+        org.growTimer = 28 + int(rng_() % 28U);
+    } else if (species == SpeciesId::Kelp) {
+        org.maxHeight = 12 + int(rng_() % 53U); // 12-64 px tall
+        org.trunkHeight = 0;
+        org.growTimer = 22 + int(rng_() % 22U);
+        org.waveTimer = 18 + int(rng_() % 12U);
+    } else if (species == SpeciesId::Mushroom) {
+        const unsigned roll = rng_() % 100U;
+        org.colorVariant = static_cast<std::uint8_t>(rng_() % 3U);
+        org.leanDir = (rng_() & 1U) ? 1 : -1;
+        p->aux0 = 0;
+        if (roll < 45U) {
+            org.canopyStyle = 1; // 2-4 px mini mushroom
+            org.maxHeight = std::max(2, int(std::lround(float(2 + int(rng_() % 3U)) * floraScale)));
+            org.growTimer = 32 + int(rng_() % 30U);
+        } else if (roll < 88U) {
+            org.canopyStyle = 2; // 6-12 px large toadstool
+            org.maxHeight = std::max(6, int(std::lround(float(6 + int(rng_() % 7U)) * floraScale)));
+            org.growTimer = 26 + int(rng_() % 26U);
+        } else {
+            org.canopyStyle = 3; // Rare 20-30 px huge mushroom!
+            org.maxHeight = std::min(42, int(std::lround(float(20 + int(rng_() % 11U)) * floraScale)));
+            org.growTimer = 20 + int(rng_() % 20U);
+        }
+        p->aux1 = org.colorVariant;
     } else {
         org.maxHeight = 3 + int(rng_() % 4U); // 3-6 px tall
         org.growTimer = 45 + int(rng_() % 55U);
@@ -479,17 +812,70 @@ bool Simulation::sproutFromSeed(ParticleHandle seedHandle, SpeciesId species) {
     p->mass = defaultParticleMass(spec.primaryMaterial);
     p->lifeId = org.id;
     p->lifeSpecies = static_cast<std::uint8_t>(species);
-    p->aux0 = 0;
-    p->aux1 = 0;
     p->pendingReaction = RxNone;
     p->countdown = -1;
     planetoid_.grid.layer(p->owner).replace(p->local.x, p->local.y, seedHandle, spec.primaryMaterial);
     planetoid_.grid.disturb(px, py, p->owner);
     org.body.push_back(seedHandle);
     org.bodyOffsets.push_back({0, 0});
+    org.waveOffsets.push_back(0);
     organisms_.push_back(std::move(org));
     ++visualRevision_;
     return true;
+}
+
+void Simulation::waveKelpStep(Organism& org) {
+    if (org.body.size() < 3) return;
+    const auto* rootP = particles_.get(org.body[0]);
+    if (!rootP) return;
+    if (org.waveOffsets.size() < org.body.size()) org.waveOffsets.resize(org.body.size(), 0);
+
+    float ux = 0.0f, uy = -1.0f;
+    const FieldSample g = gravityAt(float(rootP->x()) + 0.5f, float(rootP->y()) + 0.5f);
+    if (g.strength > 0.0f) {
+        const float gm = std::max(1e-4f, std::hypot(g.x, g.y));
+        ux = -g.x / gm;
+        uy = -g.y / gm;
+    }
+    const float tx = -uy, ty = ux;
+    const int txStep = (std::abs(tx) >= std::abs(ty)) ? (tx >= 0.0f ? 1 : -1) : 0;
+    const int tyStep = (txStep == 0) ? (ty >= 0.0f ? 1 : -1) : 0;
+
+    const float phase = float(org.age) * 0.09f + float(org.id) * 1.9f;
+    bool movedAny = false;
+    // Keep root (0) and lower base (1) anchored; gently sway upper frond segments by +-1 px in water.
+    for (std::size_t bi = 2; bi < org.body.size(); ++bi) {
+        const ParticleHandle bh = org.body[bi];
+        auto* p = particles_.get(bh);
+        if (!p || p->lifeId != org.id) continue;
+        const float w = std::sin(phase - float(bi) * 0.6f);
+        const int want = (w > 0.42f) ? 1 : ((w < -0.42f) ? -1 : 0);
+        const int cur = org.waveOffsets[bi];
+        if (want == cur) continue;
+        const int step = (want > cur) ? 1 : -1;
+        const int nextShift = cur + step;
+        if (std::abs(nextShift - int(org.waveOffsets[bi - 1])) > 1) continue;
+        if (bi + 1 < org.body.size() && std::abs(nextShift - int(org.waveOffsets[bi + 1])) > 1) continue;
+
+        const int nx = p->x() + step * txStep;
+        const int ny = p->y() + step * tyStep;
+        if (!planetoid_.grid.inBounds(nx, ny)) continue;
+        const ParticleHandle wh = planetoid_.grid.at(nx, ny);
+        if (!wh) continue;
+        const auto* wp = particles_.get(wh);
+        if (!wp || (wp->material != Material::Water && wp->material != Material::Brine) ||
+            wp->solidGroup != 0 || wp->lifeId != 0 || wp->membraneId != 0) continue;
+
+        if (swapParticles(bh, wh)) {
+            if (bi < org.bodyOffsets.size()) {
+                org.bodyOffsets[bi] = {p->x() - rootP->x(), p->y() - rootP->y()};
+            }
+            org.waveOffsets[bi] = static_cast<std::int8_t>(nextShift);
+            planetoid_.grid.disturb(p->x(), p->y(), p->owner);
+            movedAny = true;
+        }
+    }
+    if (movedAny) ++visualRevision_;
 }
 
 void Simulation::updateLife() {
@@ -584,7 +970,7 @@ void Simulation::updateLife() {
                                     const auto* q = particles_.get(planetoid_.grid.at(nx, ny));
                                     if (!q) continue;
                                     if (req.matA != Material{}) {
-                                        if (q->material == req.matA) met = true;
+                                        if (q->material == req.matA || (req.matA == Material::Soil && q->material == Material::Rot)) met = true;
                                     } else if (isTreeGround(q->material)) {
                                         met = true;
                                     }
@@ -618,13 +1004,23 @@ void Simulation::updateLife() {
             }
         }
 
-        // 3. Species growth behavior (Grass & Tree) when all requirements are met.
-        if ((org.species == SpeciesId::Grass || org.species == SpeciesId::Tree) && allMet && !org.mature) {
+        // 3. Species growth behavior when all requirements are met.
+        if (allMet && !org.mature) {
             if (--org.growTimer <= 0) {
-                org.growTimer = (org.species == SpeciesId::Tree)
-                    ? (30 + int(rng_() % 30U))
+                org.growTimer = (org.species == SpeciesId::Kelp)
+                    ? (22 + int(rng_() % 22U))
+                    : (org.species == SpeciesId::Tree || org.species == SpeciesId::Mushroom)
+                    ? (28 + int(rng_() % 28U))
                     : (50 + int(rng_() % 50U));
                 growOrganismStep(org);
+            }
+        }
+
+        // 4. Kelp gentle swaying behavior in water currents.
+        if (org.species == SpeciesId::Kelp && org.body.size() >= 3) {
+            if (--org.waveTimer <= 0) {
+                org.waveTimer = 16 + int(rng_() % 10U);
+                waveKelpStep(org);
             }
         }
     }

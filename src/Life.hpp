@@ -10,9 +10,11 @@
 namespace sim {
 
 enum class SpeciesId : std::uint8_t {
-    None  = 0,
-    Grass = 1,
-    Tree  = 2,
+    None     = 0,
+    Grass    = 1,
+    Tree     = 2,
+    Kelp     = 3,
+    Mushroom = 4,
     Count
 };
 
@@ -33,6 +35,7 @@ enum class TempCheckMode : std::uint8_t {
 inline constexpr bool isTreeGround(Material m) {
     switch (m) {
         case Material::Soil:
+        case Material::Rot:
         case Material::Sand:
         case Material::Clay:
         case Material::Slurry:
@@ -129,6 +132,58 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             s.primaryMaterial = Material::Wood;
             s.secondaryMaterial = Material::Leaf;
             s.seedMaterial = Material::TreeSeed;
+            s.requirementCount = 3;
+            s.requirements[0] = {
+                RequirementKind::TemperatureRange, "Temp (-30..50 C)",
+                -30.0f, 50.0f, {}, {}, 0, 90, TempCheckMode::BodyAverage
+            };
+            s.requirements[1] = {
+                RequirementKind::NearbyMaterial, "Atmo (O2/CO2)",
+                -999.0f, 999.0f, Material::Oxygen, Material::CO2, 12, 300
+            };
+            s.requirements[2] = {
+                RequirementKind::RootContact, "Rooted in ground",
+                -999.0f, 999.0f, {}, {}, 1, 30
+            };
+            s.metabolism.enabled = false;
+            s.metabolism.dietLabel = "None";
+            s.dieOnBodyDisruption = true;
+            return s;
+        }
+        case SpeciesId::Kelp: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::Kelp;
+            s.name = "Kelp";
+            s.description = "Kelp: tall aquatic plant that roots on soil or rock and sways in water.";
+            s.lifeViewColor = {174, 240, 68};
+            s.primaryMaterial = Material::Leaf;
+            s.seedMaterial = Material::KelpSeed;
+            s.requirementCount = 3;
+            s.requirements[0] = {
+                RequirementKind::TemperatureRange, "Temp (-5..45 C)",
+                -5.0f, 45.0f, {}, {}, 0, 90, TempCheckMode::BodyAverage
+            };
+            s.requirements[1] = {
+                RequirementKind::NearbyMaterial, "Submerged (Water)",
+                -999.0f, 999.0f, Material::Water, Material::Brine, 2, 90
+            };
+            s.requirements[2] = {
+                RequirementKind::RootContact, "Rooted in ground",
+                -999.0f, 999.0f, {}, {}, 1, 30
+            };
+            s.metabolism.enabled = false;
+            s.metabolism.dietLabel = "None";
+            s.dieOnBodyDisruption = true;
+            return s;
+        }
+        case SpeciesId::Mushroom: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::Mushroom;
+            s.name = "Mushroom";
+            s.description = "Mushroom: hardy fungus ranging from tiny buttons to giant toadstools.";
+            s.lifeViewColor = {232, 142, 245};
+            s.primaryMaterial = Material::Fungus;
+            s.seedMaterial = Material::Spore;
             s.requirementCount = 3;
             s.requirements[0] = {
                 RequirementKind::TemperatureRange, "Temp (-30..50 C)",

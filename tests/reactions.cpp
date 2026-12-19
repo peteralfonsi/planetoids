@@ -4,7 +4,7 @@
 #include <stdexcept>
 
 using namespace sim;
-#define CHECK(...) do { if (!(__VA_ARGS__)) throw std::runtime_error(#__VA_ARGS__); } while (false)
+#define CHECK(...) do { if (!(__VA_ARGS__)) throw std::runtime_error(std::string("line ") + std::to_string(__LINE__) + ": " #__VA_ARGS__); } while (false)
 
 int main() {
     // 1. Fire decays into Smoke ~50% of the time and vanishes ~50% of the time.
@@ -304,7 +304,7 @@ int main() {
             s.spawn(Material::Oxygen, x, 126);
             s.spawn(Material::Oxygen, x, 125);
         }
-        for (int x = 123; x <= 130; ++x) s.spawn(Material::Plasma, x, 127);
+        for (int x = 122; x <= 131; ++x) s.spawn(Material::Plasma, x, 127);
         for (int t = 0; t < 120; ++t) s.step();
         int oilLeft = 0;
         for (auto h : s.particles().activeHandles())

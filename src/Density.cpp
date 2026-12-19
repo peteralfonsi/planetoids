@@ -27,7 +27,7 @@ bool Simulation::tryDensitySort(ParticleHandle handle, Particle& particle, const
     canSleepBuried = false;
     // Debug solids are pinned obstacles, not mobile material, and must not be
     // exchanged with powder or liquid by the density sorter.
-    if (isSolid(particle.material) || particle.solidGroup != 0) return false;
+    if (isSolid(particle.material) || particle.solidGroup != 0 || particle.lifeId != 0) return false;
 
     const float ownRadius = gravity.potential;
     const MaterialProperties ownProperties = properties(particle.material);
@@ -108,7 +108,7 @@ bool Simulation::tryDensitySort(ParticleHandle handle, Particle& particle, const
         if (!other) { allPowderNeighbors = false; hasOpenNeighbor = true; continue; }
         if (isFreeGas(*other)) hasOpenNeighbor = true;
         if (isLiquidLike(*other) || isSolid(other->material) || isFreeGas(*other)) allPowderNeighbors = false;
-        if (other->material == particle.material || isSolid(other->material) || other->solidGroup != 0 || other->membraneId != 0) continue;
+        if (other->material == particle.material || isSolid(other->material) || other->solidGroup != 0 || other->membraneId != 0 || other->lifeId != 0) continue;
 
         const MaterialProperties otherProperties = properties(other->material);
         if (ownProperties.density==otherProperties.density) continue;

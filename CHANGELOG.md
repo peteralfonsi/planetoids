@@ -2,6 +2,18 @@
 
 ## 0.24 Life
 
+### 0.24.3
+
+- **Kelp** (`src/Life.hpp`, `src/Life.cpp`, `src/Reactions.cpp`, `src/Types.hpp`, `src/Palette.hpp`, `src/ChunkRenderer.hpp`, `src/WorldPixels.hpp`):
+  - Added **Kelp** (`KELP` in Life, `KELP SEED` in Seeds): tall, straight aquatic plant (`12–64 px`) made of yellowish-green `Leaf` that roots on underwater soil, sand, clay, slurry, or rock (`-5..45 °C`, submerged in `Water` or `Brine`, 30-tick `RootContact`).
+  - `KelpSeed` sinks through both `Water` and `Brine`, sticks where it lands (`89°` repose), requires at least 2 px spacing from other living Kelp (rotting if crowded), grows 1 px at a time upward into water (stopping at least 2 px below the water surface), and gently waves upper frond segments back and forth by ±1 px in water currents (conserving water via swaps).
+- **Mushrooms & Fungus** (`src/Life.hpp`, `src/Life.cpp`, `src/Reactions.hpp`, `src/Reactions.cpp`, `src/Types.hpp`, `src/Palette.hpp`, `src/ChunkRenderer.hpp`, `src/WorldPixels.hpp`):
+  - Added **Mushroom** (`MUSHROOM` in Life, `SPORE` in Seeds) and **Fungus** (`FUNGUS` in Organics): hardy fungi (`-30..50 °C`, `O2`/`CO2` atmosphere, 30-tick `RootContact` on soil/sand/rock) that grow into 2–4 px mini mushrooms, 6–12 px large toadstools, or rare 20–30 px huge mushrooms in red-spotted, woodland brown, and golden amber cap variants.
+  - Raised base Tree height distribution to `9–30 px` (up from `6–15 px`, with proportionally thicker lower trunks); trees and mushrooms subtly scale up in height (up to 1.65×) on larger planetoids whose local surface radius exceeds 75 px (unchanged below 75 px).
+  - Non-living `Fungus` unfuses immediately on death, burns gently in oxygen, and decays into `Rot`.
+- **Underwater 1-px root stability** (`src/Density.cpp`):
+  - Protected 1-pixel living organisms (`lifeId != 0`) from density-swapping so newly sprouted underwater kelp shoots and 1-px mushrooms stay anchored to their ground.
+
 ### 0.24.2
 
 - **Tree spacing, cluster isolation & sticky seeds** (`src/Solids.cpp`, `src/Reactions.cpp`, `src/Types.hpp`, `tests/life.cpp`):

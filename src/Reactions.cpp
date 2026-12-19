@@ -837,6 +837,16 @@ const std::array<ReactionRule, RxCount>& makeReactionTable() {
                 .outcome = { .kind = ReactionOutcomeKind::Erase },
             },
         };
+        t[RxFungusFireBurn] = makeFlammableBurnRule(
+            RxFungusFireBurn, "Fungus combustion (gentle, Fire/Plasma + Oxygen)",
+            Material::Fungus, 2, 4, 95, RxFireDecayWood, 630.0f, 35, 70, true);
+        t[RxFungusFireBurn].primaryOutcome.minTemp = 630.0f;
+        t[RxFungusFireBurn].reagent2.outcome.minTemp = 580.0f;
+        t[RxFungusAutoIgnite] = t[RxLeafAutoIgnite];
+        t[RxFungusAutoIgnite].id = RxFungusAutoIgnite;
+        t[RxFungusAutoIgnite].name = "Fungus auto-ignition (>=285 C) + O2";
+        t[RxFungusAutoIgnite].primary = Material::Fungus;
+        t[RxFungusAutoIgnite].minTemp = 285.0f;
 
         return t;
     }();
@@ -927,7 +937,8 @@ const ReactionRule* reactionById(int id) {
 }
 
 bool materialHasActiveReactions(Material m) {
-    if (m == Material::Sponge || m == Material::GrassSeed || m == Material::TreeSeed || m == Material::Rot) return true;
+    if (m == Material::Sponge || m == Material::GrassSeed || m == Material::TreeSeed ||
+        m == Material::KelpSeed || m == Material::Spore || m == Material::Rot) return true;
     const int slot = materialId(m) + MatIndexOffset;
     if (slot < 0 || slot >= MatIndexSpan) return false;
     return activeRuleIndex()[static_cast<std::size_t>(slot)].count > 0;
@@ -1327,21 +1338,33 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
         return false;
     }
 
-    // 1c. Non-living Leaf decays -> Rot; Rot decomposes -> Soil; GrassSeed & TreeSeed germinate or rot if crowded!
-    if (particle.material == Material::Leaf && particle.lifeId == 0 && particle.pendingReaction < 0) {
+    // 1c. Non-living Leaf/Fungus decays -> Rot; Rot decomposes -> Soil; Seeds/Spores germinate or rot if crowded!
+    if ((particle.material == Material::Leaf || particle.material == Material::Fungus) && particle.lifeId == 0 && particle.pendingReaction < 0) {
         particle.pendingReaction = RxLeafRot;
         particle.countdown = 600 + int(rng_() % 601U);
     } else if (particle.material == Material::Rot && particle.pendingReaction < 0) {
         particle.pendingReaction = RxRotToSoil;
         particle.countdown = 900 + int(rng_() % 701U);
         return false;
-    } else if ((particle.material == Material::GrassSeed || particle.material == Material::TreeSeed) && particle.lifeId == 0) {
+    } else if ((particle.material == Material::GrassSeed || particle.material == Material::TreeSeed ||
+                particle.material == Material::KelpSeed || particle.material == Material::Spore) && particle.lifeId == 0) {
         // Check germination & crowding deterministically every 8 ticks (staggered by handle,
         // guaranteed < SleepTicks=24 so active seeds never accidentally sleep mid-countdown).
         if (((tickCount_ + static_cast<std::uint64_t>(handle)) & 7U) == 0U) {
             const bool isTree = (particle.material == Material::TreeSeed);
+            const bool isKelp = (particle.material == Material::KelpSeed);
+            const bool isSpore = (particle.material == Material::Spore);
             const int px = particle.x(), py = particle.y();
-            // Crowding check: if surrounded by living plants (>=3 cardinal neighbors alive, or boxed in with live grass),
+            auto rotSeed = [&]() {
+                particle.material = Material::Rot;
+                particle.mass = defaultParticleMass(Material::Rot);
+                particle.aux0 = particle.aux1 = 0;
+                planetoid_.grid.layer(particle.owner).replace(particle.local.x, particle.local.y, handle, Material::Rot);
+                planetoid_.grid.disturb(px, py, particle.owner);
+                ++visualRevision_;
+                return true;
+            };
+            // Crowding check: if surrounded by living plants (>=3 cardinal neighbors alive, or boxed in with live plants),
             // give up after ~18 checks (~144 ticks) and decay into Rot!
             constexpr Cell dirs[4] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
             int liveAdj = 0, openAdj = 0;
@@ -1351,84 +1374,108 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
                 const ParticleHandle nh = planetoid_.grid.at(nx, ny);
                 if (!nh) { ++openAdj; continue; }
                 const auto* q = particles_.get(nh);
-                if (!q || isFreeGas(*q)) ++openAdj;
+                if (!q || isFreeGas(*q) || (isKelp && (q->material == Material::Water || q->material == Material::Brine))) ++openAdj;
                 else if (q->lifeId != 0) ++liveAdj;
             }
             if (liveAdj >= 3 || (liveAdj >= 2 && openAdj == 0)) {
-                if (++particle.aux1 >= 18) {
-                    particle.material = Material::Rot;
-                    particle.mass = defaultParticleMass(Material::Rot);
-                    particle.aux0 = particle.aux1 = 0;
-                    planetoid_.grid.layer(particle.owner).replace(particle.local.x, particle.local.y, handle, Material::Rot);
-                    planetoid_.grid.disturb(px, py, particle.owner);
-                    ++visualRevision_;
-                    return true;
-                }
+                if (++particle.aux1 >= 18) return rotSeed();
                 planetoid_.grid.layer(particle.owner).disturb(particle.local.x, particle.local.y);
                 return false;
             }
-            // Tree seeds require NO Wood within 2 pixels to take root (prevents densely packed
-            // stunted tree shoots); if shaded by nearby Wood long enough, they decay into Rot.
-            if (isTree) {
-                bool nearWood = false;
-                for (int dy = -2; dy <= 2 && !nearWood; ++dy) {
-                    for (int dx = -2; dx <= 2 && !nearWood; ++dx) {
+            // Tree seeds require NO Wood within 2 px; Kelp seeds require NO living Kelp within 2 px!
+            if (isTree || isKelp) {
+                bool tooClose = false;
+                for (int dy = -2; dy <= 2 && !tooClose; ++dy) {
+                    for (int dx = -2; dx <= 2 && !tooClose; ++dx) {
                         if (dx * dx + dy * dy > 4) continue;
                         const int nx = px + dx, ny = py + dy;
                         if (!planetoid_.grid.inBounds(nx, ny)) continue;
                         const auto* q = particles_.get(planetoid_.grid.at(nx, ny));
-                        if (q && q->material == Material::Wood) nearWood = true;
+                        if (!q) continue;
+                        if (isTree && q->material == Material::Wood) tooClose = true;
+                        if (isKelp && q->lifeId != 0 && static_cast<SpeciesId>(q->lifeSpecies) == SpeciesId::Kelp) tooClose = true;
                     }
                 }
-                if (nearWood) {
+                if (tooClose) {
                     particle.aux0 = 0;
-                    if (++particle.aux1 >= 18) {
-                        particle.material = Material::Rot;
-                        particle.mass = defaultParticleMass(Material::Rot);
-                        particle.aux0 = particle.aux1 = 0;
-                        planetoid_.grid.layer(particle.owner).replace(particle.local.x, particle.local.y, handle, Material::Rot);
-                        planetoid_.grid.disturb(px, py, particle.owner);
-                        ++visualRevision_;
-                        return true;
+                    if (++particle.aux1 >= 18) return rotSeed();
+                    planetoid_.grid.layer(particle.owner).disturb(particle.local.x, particle.local.y);
+                    return false;
+                }
+            }
+            // Spores avoid crowding directly adjacent (radius 1) to another living Mushroom.
+            if (isSpore) {
+                bool nearMush = false;
+                for (int dy = -1; dy <= 1 && !nearMush; ++dy) {
+                    for (int dx = -1; dx <= 1 && !nearMush; ++dx) {
+                        if (dx == 0 && dy == 0) continue;
+                        const int nx = px + dx, ny = py + dy;
+                        if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                        const auto* q = particles_.get(planetoid_.grid.at(nx, ny));
+                        if (q && q->lifeId != 0 && static_cast<SpeciesId>(q->lifeSpecies) == SpeciesId::Mushroom) nearMush = true;
                     }
+                }
+                if (nearMush) {
+                    particle.aux0 = 0;
+                    if (++particle.aux1 >= 18) return rotSeed();
                     planetoid_.grid.layer(particle.owner).disturb(particle.local.x, particle.local.y);
                     return false;
                 }
             }
             particle.aux1 = 0;
 
-            const float minT = isTree ? -30.0f : -5.0f;
-            const bool tempOk = (particle.temperature >= minT && particle.temperature <= 50.0f);
-            bool groundOk = false, atmoOk = false;
+            const float minT = (isTree || isSpore) ? -30.0f : -5.0f;
+            const float maxT = isKelp ? 45.0f : 50.0f;
+            const bool tempOk = (particle.temperature >= minT && particle.temperature <= maxT);
+            bool groundOk = false, envOk = false;
             if (tempOk) {
-                for (int dy = -2; dy <= 2 && !groundOk; ++dy) {
-                    for (int dx = -2; dx <= 2 && !groundOk; ++dx) {
-                        if (dx * dx + dy * dy > 4) continue;
+                // Must be touching ground (8-connected) so the sprouted plant starts rooted!
+                for (int dy = -1; dy <= 1 && !groundOk; ++dy) {
+                    for (int dx = -1; dx <= 1 && !groundOk; ++dx) {
+                        if (dx == 0 && dy == 0) continue;
                         const int nx = px + dx, ny = py + dy;
                         if (!planetoid_.grid.inBounds(nx, ny)) continue;
                         const auto* q = particles_.get(planetoid_.grid.at(nx, ny));
                         if (!q) continue;
-                        if (isTree ? isTreeGround(q->material) : (q->material == Material::Soil)) groundOk = true;
+                        if ((isTree || isKelp || isSpore) ? isTreeGround(q->material) : (q->material == Material::Soil || q->material == Material::Rot))
+                            groundOk = true;
                     }
                 }
             }
             if (groundOk) {
-                const int atmoR = isTree ? 12 : 10;
-                const int atmoR2 = atmoR * atmoR;
-                for (int dy = -atmoR; dy <= atmoR && !atmoOk; ++dy) {
-                    for (int dx = -atmoR; dx <= atmoR && !atmoOk; ++dx) {
-                        if (dx * dx + dy * dy > atmoR2) continue;
-                        const int nx = px + dx, ny = py + dy;
-                        if (!planetoid_.grid.inBounds(nx, ny)) continue;
-                        const auto* q = particles_.get(planetoid_.grid.at(nx, ny));
-                        if (q && (q->material == Material::Oxygen || q->material == Material::CO2)) atmoOk = true;
+                if (isKelp) {
+                    // Kelp must be submerged in Water or Brine (within 2 px).
+                    for (int dy = -2; dy <= 2 && !envOk; ++dy) {
+                        for (int dx = -2; dx <= 2 && !envOk; ++dx) {
+                            if (dx * dx + dy * dy > 4) continue;
+                            const int nx = px + dx, ny = py + dy;
+                            if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                            const auto* q = particles_.get(planetoid_.grid.at(nx, ny));
+                            if (q && (q->material == Material::Water || q->material == Material::Brine)) envOk = true;
+                        }
+                    }
+                } else {
+                    const int atmoR = (isTree || isSpore) ? 12 : 10;
+                    const int atmoR2 = atmoR * atmoR;
+                    for (int dy = -atmoR; dy <= atmoR && !envOk; ++dy) {
+                        for (int dx = -atmoR; dx <= atmoR && !envOk; ++dx) {
+                            if (dx * dx + dy * dy > atmoR2) continue;
+                            const int nx = px + dx, ny = py + dy;
+                            if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                            const auto* q = particles_.get(planetoid_.grid.at(nx, ny));
+                            if (q && (q->material == Material::Oxygen || q->material == Material::CO2)) envOk = true;
+                        }
                     }
                 }
             }
-            if (tempOk && groundOk && atmoOk) {
+            if (tempOk && groundOk && envOk) {
                 if (particle.aux0 <= 0) particle.aux0 = 6 + int(rng_() % 6U); // ~48-88 ticks
                 if (--particle.aux0 <= 0) {
-                    return sproutFromSeed(handle, isTree ? SpeciesId::Tree : SpeciesId::Grass);
+                    const SpeciesId sp = isTree ? SpeciesId::Tree
+                                       : isKelp ? SpeciesId::Kelp
+                                       : isSpore ? SpeciesId::Mushroom
+                                       : SpeciesId::Grass;
+                    return sproutFromSeed(handle, sp);
                 }
                 planetoid_.grid.layer(particle.owner).disturb(particle.local.x, particle.local.y);
             } else if (particle.aux0 > 0) {
