@@ -119,6 +119,7 @@ public:
     void seedDemo(bool allMaterials = false);
 
     bool spawn(Material material, int x, int y, std::uint32_t seed = 0, Material origin = {});
+    void registerRadioactive(ParticleHandle handle);
     bool spawnFused(Material material, int x, int y, std::uint32_t seed = 0, Material origin = {});
     bool spawnBubble(int cx, int cy, int radius = 7, Material material = Material::Soap);
     void displaceFreeGasAt(int x, int y, Material incoming = {});
@@ -128,6 +129,14 @@ public:
     std::size_t membraneCount() const { return membranes_.size(); }
     bool spawnOrganism(SpeciesId species, int x, int y, bool fullGrown = true);
     std::size_t organismCount() const { return organisms_.size(); }
+    bool photosynthesisEnabled(SpeciesId sp) const {
+        const auto idx = static_cast<std::size_t>(sp);
+        return idx < speciesPhotosynth_.size() && speciesPhotosynth_[idx];
+    }
+    void setPhotosynthesisEnabled(SpeciesId sp, bool enabled) {
+        const auto idx = static_cast<std::size_t>(sp);
+        if (idx < speciesPhotosynth_.size()) speciesPhotosynth_[idx] = enabled;
+    }
     std::optional<OrganismInspectInfo> inspectOrganism(std::uint32_t id) const;
     struct MembraneRenderInfo {
         float cx, cy, rx, ry, angle;
@@ -295,6 +304,15 @@ private:
         std::array<bool, 4> reqMet{};
         int hungerTimer = 0;
         int excreteTimer = 0;
+        int excreteCredits = 0;     // Queued O2 molecules to excrete (1:1 with consumed CO2)
+        int sugarFuel = 0;          // Microbe sugar reserve (1 Soil -> 20 units; aerobic costs 1, anaerobic costs 6)
+        int anaerobicCount = 0;     // Tracks anaerobic cycles so Yeast turns into 1-3 px Rot on death
+        int moveStateTimer = 0;     // Reusable microbe rest/wiggle timer
+        int moveStepCooldown = 0;
+        bool moving = false;
+        std::int8_t moveDir = 1;    // -1 or +1 tangential wiggle direction
+        bool photosynth = false;    // Optional CO2 -> O2 leaf metabolism (Shift-click toggle on Grass/Tree/Moss)
+        std::uint8_t growthFuel = 0; // Remaining growth pixels funded by last root substrate consumption (1 grain -> 3 px)
         int growTimer = 0;
         int reproTimer = 0;         // Countdown to next reproduction/seed-dispersal event
         int waveTimer = 0;          // Countdown to next gentle current-sway step (Kelp)
@@ -311,14 +329,18 @@ private:
         bool alive = true;
     };
     std::vector<Organism> organisms_;
+    std::array<bool, static_cast<std::size_t>(SpeciesId::Count)> speciesPhotosynth_{};
     std::uint32_t nextOrganismId_ = 1;
     Organism* findOrganism(std::uint32_t id);
     const Organism* findOrganism(std::uint32_t id) const;
-    void killOrganism(Organism& org);
+    void killOrganism(Organism& org, bool stressDeath = false);
     void waveKelpStep(Organism& org);
+    void stepMicrobeMovement(Organism& org);
+    void stepYeastMetabolism(Organism& org);
     bool reproduceOrganismStep(Organism& org);
+    bool consumeRootSubstrate(const Organism& org);
+    bool growOrganismStep(Organism& org, bool consumeSubstrate = true);
     void detachFromOrganism(ParticleHandle handle, Particle& particle);
-    bool growOrganismStep(Organism& org);
     bool sproutFromSeed(ParticleHandle seedHandle, SpeciesId species);
     void updateLife();
     SolidCluster* findSolidCluster(std::uint32_t id);

@@ -92,6 +92,10 @@ enum ReactionId : std::int16_t {
     RxRotToSoil        = 71, // Rot decomposition countdown -> Soil
     RxFungusFireBurn   = 72, // Fire/Plasma + Fungus + O2 -> Fire(->CO2/Steam)
     RxFungusAutoIgnite = 73, // Fungus (>=285 C) + O2 -> Fire(->CO2/Steam)
+    RxEthanolFireBurn  = 74, // Fire/Plasma + Ethanol + O2 -> Fire(->CO2/Steam)
+    RxEthanolAutoIgnite= 75, // Ethanol (>=365 C) + O2 -> Fire(->CO2/Steam)
+    RxGasEthanolBurn   = 76, // Fire/Plasma + GaseousEthanol + O2 -> Fire(->CO2/Steam)
+    RxYeastSporeBurn   = 77, // Fire/Plasma + YeastSpore -> Carbon/Fire (destroys spore)
     RxCount
 };
 

@@ -15,6 +15,7 @@ struct ToolEditor {
     bool draggingSlider=false;
     bool bubbleModeDraft=false;
     bool photonBeamDraft=false;
+    bool photosynthDraft=false;
     int sizeDraft=3;
     Vector2 origin{};
     std::array<std::string,2> draft;
@@ -23,6 +24,10 @@ struct ToolEditor {
     bool isShapeTool() const { return kind==5 || kind==6; }
     bool isSoapTool() const { return kind==7; }
     bool isSpongeTool() const { return kind==8; }
+    bool isPlantTool() const { return kind>=10 && kind<=12; }
+    sim::SpeciesId plantSpecies() const {
+        return kind==10 ? sim::SpeciesId::Grass : (kind==11 ? sim::SpeciesId::Tree : sim::SpeciesId::Moss);
+    }
     int fields() const { return (kind==2 || kind==9) ? 2 : 1; }
     int minSize() const { return kind==5 ? 2 : (kind==7 ? 4 : (kind==8 ? 1 : 6)); }
     int maxSize() const { return kind==5 ? 8 : (kind==7 ? 16 : (kind==8 ? 40 : 22)); }
@@ -74,6 +79,8 @@ struct ToolEditor {
         } else if(kind==9) {
             draft[0]=TextFormat("%.6g",world.phosphorWavelength());
             draft[1]=TextFormat("%.6g",world.phosphorWeight());
+        } else if(isPlantTool()) {
+            photosynthDraft=world.photosynthesisEnabled(plantSpecies());
         } else {
             draft[0]=TextFormat("%.12g",world.settings().photonWavelength);
             draft[1]=TextFormat("%.6g",palette.photonWeight());
@@ -94,6 +101,10 @@ struct ToolEditor {
         }
         if(isSpongeTool()) {
             world.setSpongeCapacity(sizeDraft);
+            kind=0; return true;
+        }
+        if(isPlantTool()) {
+            world.setPhotosynthesisEnabled(plantSpecies(), photosynthDraft);
             kind=0; return true;
         }
         if(isShapeTool()) {
@@ -130,6 +141,12 @@ struct ToolEditor {
             }
         }
         if(isSpongeTool()) {
+            if(IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER) ||
+               (click && CheckCollisionPointRec(mouse, rect(244, 103, 90, 27)))) apply(palette,world);
+            return;
+        }
+        if(isPlantTool()) {
+            if(click && CheckCollisionPointRec(mouse, rect(18, 52, 316, 28))) photosynthDraft = !photosynthDraft;
             if(IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER) ||
                (click && CheckCollisionPointRec(mouse, rect(244, 103, 90, 27)))) apply(palette,world);
             return;
@@ -173,11 +190,19 @@ struct ToolEditor {
         const int height = kind==2 ? 232 : (fields()==2 || isShapeTool() || isSoapTool()) ? 188 : 140;
         DrawRectangleRec(rect(0,0,360,float(height)),Panel);
         DrawRectangleLinesEx(rect(0,0,360,float(height)),1,Accent);
-        const char* title = kind==1?"SET TEMPERATURE":kind==3?"BREMSSTRAHLITE":kind==4?"METEOR SHOWER":kind==5?"BOULDER TOOL":kind==6?"CRYSTAL TOOL":kind==7?"SOAP DISPENSER":kind==8?"SPONGE CAPACITY":kind==9?"PHOSPHOR":"PHOTON";
+        const char* title = kind==1?"SET TEMPERATURE":kind==3?"BREMSSTRAHLITE":kind==4?"METEOR SHOWER":kind==5?"BOULDER TOOL":kind==6?"CRYSTAL TOOL":kind==7?"SOAP DISPENSER":kind==8?"SPONGE CAPACITY":kind==9?"PHOSPHOR":kind==10?"GRASS OPTIONS":kind==11?"TREE OPTIONS":kind==12?"MOSS OPTIONS":"PHOTON";
         label(title,int(origin.x)+18,int(origin.y)+10,Accent,21);
         DrawRectangleRec(rect(322,8,28,26),PanelEdge);
         label("X",int(origin.x)+331,int(origin.y)+10,TextMuted,20);
-        if(isSpongeTool()) {
+        if(isPlantTool()) {
+            const auto cb = rect(18, 52, 316, 28);
+            DrawRectangleRec(cb, PanelEdge);
+            if(photosynthDraft) DrawRectangleLinesEx(cb, 1.5f, Accent);
+            const auto box = rect(26, 58, 16, 16);
+            DrawRectangleLinesEx(box, 1.5f, photosynthDraft ? Accent : TextMuted);
+            if(photosynthDraft) DrawRectangle(int(box.x)+3, int(box.y)+3, 10, 10, Accent);
+            label("Photosynthesis (CO2 -> O2)", int(cb.x)+32, int(cb.y)+5, photosynthDraft ? TextMain : TextMuted, 17);
+        } else if(isSpongeTool()) {
             label(TextFormat("Liquid capacity: %d px", sizeDraft), int(origin.x)+18, int(origin.y)+42, TextMuted, 16);
             const auto track = rect(18, 70, 316, 8);
             DrawRectangleRec(track, PanelEdge);

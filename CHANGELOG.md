@@ -1,6 +1,32 @@
 # Planetoids changelog
 
+## 0.25 Mobile Organisms
+
+### 0.25.0
+
+- **Reusable Mobile Microbe Locomotion** (`src/Life.hpp`, `src/Life.cpp`, `src/Powder.cpp`):
+  - Added `SpeciesSpec::isMobile` and `Simulation::stepMicrobeMovement()`: single-cell microbes alternate between resting inert and wiggling along surface ground or swimming through liquids in a chosen direction.
+- **Yeast & Panspermia Spores** (`YEAST` in Life, `YEAST SPORE` in Seeds):
+  - 1-pixel mobile microbe (`0..48 °C`, `MaxNearbyMaterial` toxicity limit of `<= 6` `Ethanol` within radius `5` over a 600-tick timer, and 90-tick `NotBuriedInNonSoil` requirement) that eats occasional `Soil`/`Rot` pixels (`1` soil → `20` sugar fuel) to run dual respiration:
+    - **Aerobic (preferred)**: consumes `1` sugar + `O2` within a wide `14`-px radius → `CO2` (closing the `CO2 ↔ O2` plant cycle!).
+    - **Anaerobic (fallback when no `O2`)**: consumes `6` sugar (`~3` reactions per soil) → `CO2` + `Ethanol`.
+  - On death, turns directly into `1–3` pixels of `Rot` (capped at 3 based on anaerobic activity); under environmental stress (cold, heat, ethanol toxicity, or starvation), has a **25% chance** to convert into a hardy **`YeastSpore`** with an upward escape pressure burst for interplanetary panspermia.
+  - `YeastSpore` survives vacuum and extreme cold (`-180 °C` → `Ice`, `140 °C` → `Carbon`, destroyed by fire), and wakes back into living `Yeast` when conditions become favorable again.
+- **Ethanol** (`ETHANOL` in Liquids, `FrozenEthanol`, `GaseousEthanol`):
+  - Light-blue flammable liquid (`density 0.79`, freezes at `-114 °C`, boils at `78 °C`) with liquid and vapor combustion reactions (`RxEthanolFireBurn`, `RxEthanolAutoIgnite`, `RxGasEthanolBurn`).
+
 ## 0.24 Life
+
+### 0.24.5
+
+- **Balanced Root Substrate Consumption (1:3 Growth & Decay)** (`src/Life.cpp`, `src/Reactions.cpp`):
+  - Growing plants (`Grass`, `Tree`, `Kelp`, `Mushroom`) now consume 1 soil/rock pixel from a wider `radius 7` root area to fuel **3 pixels of growth** (`Moss` and `Mold` already replace/impregnate 1:1), and dead `Leaf`/`Fungus` pixels have a matching **34% chance** to decay into `Rot` (66% vanish), preserving long-term soil mass balance without carving craters under forests.
+  - Prioritizes surface-exposed soil/rock away from direct root supports and skips any cell touching a living plant, preventing ground-collapse uprooting.
+- **Optional `CO2 → O2` Leaf Photosynthesis (Shift-click)** (`src/Life.hpp`, `src/Life.cpp`, `src/Palette.hpp`, `src/ToolEditor.hpp`, `src/main.cpp`):
+  - Shift-clicking `GRASS`, `TREE`, `MOSS` (or `GRASS SEED`, `TREE SEED`, `MOSS SEED`) opens a checkbox option to enable **Photosynthesis (`CO2 -> O2`)**.
+  - Slowly consumes nearby `CO2` at leaves and excretes `O2` at leaves on a strict 1:1 particle balance, with a long `1800`-tick (~30s) starvation reserve and inspector readout.
+- **Inert Bremsstrahlite flecks fix** (`src/Simulation.hpp`, `src/Simulation.cpp`, `src/Planetoids.cpp`):
+  - Planetoid fleck generation stamped `Material::Bremsstrahlite` in-place without initializing `countdown`/`aux0` or registering the handle in `radioactiveHandles_`. Added `Simulation::registerRadioactive()` and wired it into `Planetoids.cpp` so spawned Bremsstrahlite flecks immediately emit photons.
 
 ### 0.24.4
 

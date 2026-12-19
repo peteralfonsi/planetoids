@@ -315,6 +315,19 @@ inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsign
             return speck ? rgb(164 + v / 2, 198 + v / 2, 112 + v / 2)
                          : rgb(118 + v / 2, 174 + v / 2, 146 + v / 2);
         }
+        case sim::Material::Ethanol: {
+            const int accent = (seed % 5 == 0) ? int(std::lround(5 * std::sin((liquidFrame + (x % 19) * 2) * 0.28f))) : 0;
+            return rgb(std::clamp(132 + v / 2 + accent, 0, 255),
+                       std::clamp(204 + v / 2 + accent, 0, 255),
+                       std::clamp(242 + v / 3 + accent, 0, 255));
+        }
+        case sim::Material::FrozenEthanol: return rgb(176 + v / 2, 222 + v / 2, 246 + v / 3);
+        case sim::Material::GaseousEthanol: return rgba(154 + v / 3, 214 + v / 3, 244 + v / 3, 72);
+        case sim::Material::YeastSpore: {
+            const bool speck = ((x % 3U) == 0U);
+            return speck ? rgb(236 + v / 3, 214 + v / 3, 154 + v / 3)
+                         : rgb(212 + v / 3, 188 + v / 3, 134 + v / 3);
+        }
         case sim::Material::Lava: return rgb(235+v,70+v*2,18+v/2);
         case sim::Material::MoltenIron: return rgb(210+v,90+v,35+v);
         case sim::Material::MoltenGold: return rgb(235+v,160+v,35+v);
@@ -383,6 +396,7 @@ constexpr LifeEntry LifeEntries[] = {
     {sim::SpeciesId::Mushroom, "MUSHROOM"},
     {sim::SpeciesId::Moss,     "MOSS"},
     {sim::SpeciesId::Mold,     "MOLD"},
+    {sim::SpeciesId::Yeast,    "YEAST"},
 };
 struct Element {
     sim::Material material;
@@ -456,6 +470,8 @@ constexpr Element Elements[] = {
     {sim::Material::Spore, Seeds, "SPORE"},
     {sim::Material::MossSeed, Seeds, "MOSS SEED"},
     {sim::Material::MoldSpore, Seeds, "MOLD SPORE"},
+    {sim::Material::Ethanol, Liquids, "ETHANOL"},
+    {sim::Material::YeastSpore, Seeds, "YEAST SPORE"},
 };
 
 inline const char* materialName(sim::Material m) {
@@ -518,6 +534,8 @@ inline const char* materialName(sim::Material m) {
         case sim::Material::FrozenSoap: return "FROZEN SOAP";
         case sim::Material::GaseousSoap: return "GASEOUS SOAP";
         case sim::Material::FrozenGlue: return "FROZEN GLUE";
+        case sim::Material::FrozenEthanol: return "FROZEN ETHANOL";
+        case sim::Material::GaseousEthanol: return "GASEOUS ETHANOL";
         case sim::Material::FrozenMercury: return "FROZEN MERCURY";
         case sim::Material::GaseousMercury: return "GASEOUS MERCURY";
         case sim::Material::MoltenSalt: return "MOLTEN SALT";
@@ -680,6 +698,26 @@ public:
                 ++idx;
             }
         }
+        if(category==Life) {
+            for(int i=0; i<int(std::size(LifeEntries)); ++i) {
+                if(!CheckCollisionPointRec(mouse,tile(i,h))) continue;
+                if(LifeEntries[i].species==sim::SpeciesId::Grass) return 10;
+                if(LifeEntries[i].species==sim::SpeciesId::Tree)  return 11;
+                if(LifeEntries[i].species==sim::SpeciesId::Moss)  return 12;
+            }
+        }
+        if(category==Seeds) {
+            int idx=0;
+            for(const auto& e:Elements) {
+                if(e.category!=Seeds) continue;
+                if(CheckCollisionPointRec(mouse,tile(idx,h))) {
+                    if(e.material==sim::Material::GrassSeed) return 10;
+                    if(e.material==sim::Material::TreeSeed)  return 11;
+                    if(e.material==sim::Material::MossSeed)  return 12;
+                }
+                ++idx;
+            }
+        }
         return 0;
     }
     bool pushing() const { return category == Tools && selected[Tools] == 5; }
@@ -774,7 +812,7 @@ public:
         DrawLine(Sidebar - 1, 0, Sidebar - 1, h, PanelEdge);
         DrawLine(Sidebar, h - Strip, w, h - Strip, PanelEdge);
         label("PLANETOIDS", 16, 14, TextMain, 26);
-        label("0.24.4", 148, 19, Accent, 18);
+        label("0.25.0", 148, 19, Accent, 18);
         label("PALETTE", 16, 51, TextMuted);
         for (int i = 0; i < int(selected.size()); ++i) {
             auto rect = tab(i);

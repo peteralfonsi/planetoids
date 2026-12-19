@@ -64,17 +64,19 @@ inline const char* elementDescription(sim::Material m) {
         case sim::Material::Rot:
             return "Rot: decomposing organic matter.";
         case sim::Material::GrassSeed:
-            return "Grass Seed: sprouts into living grass on soil in a temperate atmosphere.";
+            return "Grass Seed: sprouts into living grass on soil in a temperate atmosphere (Shift-click to tune).";
         case sim::Material::TreeSeed:
-            return "Tree Seed: sprouts into a living tree on soil, sand, or rock in an atmosphere.";
+            return "Tree Seed: sprouts into a living tree on soil, sand, or rock in an atmosphere (Shift-click to tune).";
         case sim::Material::KelpSeed:
             return "Kelp Seed: sinks in water and sprouts into swaying kelp on underwater soil or rock.";
         case sim::Material::Spore:
             return "Spore: sprouts into a mushroom on soil, sand, or rock in an atmosphere.";
         case sim::Material::MossSeed:
-            return "Moss Seed: sprouts into shallow moss that replaces surface soil or rock.";
+            return "Moss Seed: sprouts into shallow moss that replaces surface soil or rock (Shift-click to tune).";
         case sim::Material::MoldSpore:
             return "Mold Spore: sprouts into hardy, colorful mold colonies inside surface rock or soil.";
+        case sim::Material::YeastSpore:
+            return "Yeast Spore: hardy dormant powder that survives vacuum and wakes into yeast in warm soil.";
         case sim::Material::Sponge:
             return "Sponge: absorbs nearby liquids; squeezes out above 100 C or in blasts. Shift-click to tune.";
         case sim::Material::Mirror:
@@ -87,6 +89,8 @@ inline const char* elementDescription(sim::Material m) {
             return "Water: a timeless favorite for oceans, lakes, etc.";
         case sim::Material::Brine:
             return "Brine: salty, denser water. An acquired taste";
+        case sim::Material::Ethanol:
+            return "Ethanol: light-blue flammable alcohol liquid.";
         case sim::Material::Oil:
             return "Oil: light flammable hydrocarbon liquid.";
         case sim::Material::Lava:

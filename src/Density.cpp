@@ -27,7 +27,7 @@ bool Simulation::tryDensitySort(ParticleHandle handle, Particle& particle, const
     canSleepBuried = false;
     // Debug solids are pinned obstacles, not mobile material, and must not be
     // exchanged with powder or liquid by the density sorter.
-    if (isSolid(particle.material) || particle.solidGroup != 0 || particle.lifeId != 0) return false;
+    if (isSolid(particle.material) || particle.solidGroup != 0) return false;
 
     const float ownRadius = gravity.potential;
     const MaterialProperties ownProperties = properties(particle.material);
@@ -108,12 +108,15 @@ bool Simulation::tryDensitySort(ParticleHandle handle, Particle& particle, const
         if (!other) { allPowderNeighbors = false; hasOpenNeighbor = true; continue; }
         if (isFreeGas(*other)) hasOpenNeighbor = true;
         if (isLiquidLike(*other) || isSolid(other->material) || isFreeGas(*other)) allPowderNeighbors = false;
-        if (other->material == particle.material || isSolid(other->material) || other->solidGroup != 0 || other->membraneId != 0 || other->lifeId != 0) continue;
+        if (other->material == particle.material || isSolid(other->material) || other->solidGroup != 0 || other->membraneId != 0) continue;
 
         const MaterialProperties otherProperties = properties(other->material);
         if (ownProperties.density==otherProperties.density) continue;
         const float densityDifference = ownProperties.density - otherProperties.density;
         const auto& light = densityDifference > 0 ? *other : particle;
+        // 1-px living organisms (e.g. underwater Kelp shoots, Yeast) never density-swap with
+        // liquids or powders, but DO sink freely through uncompressed gas so they never float in mid-air!
+        if ((particle.lifeId != 0 || other->lifeId != 0) && !isFreeGas(light)) continue;
         if (isFreeGas(light)) {
             // Powders and liquids sink freely through uncompressed gases without delay or cooldown.
         } else if (isLiquidLike(light)) {

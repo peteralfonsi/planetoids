@@ -651,7 +651,7 @@ void drawStarfield(Texture2D clouds,const Camera2D& camera,int width,int height)
 int main() {
     SetTraceLogLevel(LOG_WARNING);
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
-    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.24.4");
+    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.25.0");
     SetExitKey(KEY_NULL);
     SetWindowMinSize(670, 604);
     SetTargetFPS(60);
@@ -1374,11 +1374,16 @@ int main() {
                         DrawRectangle(cx + 10, ry + 16, int((cardW - 20) * frac), 5, met ? spCol : Color{255, 120, 95, 255});
                         ry += 26;
                     }
+                    const char* metabLabel = info->photosynth
+                        ? TextFormat("CO2->O2 (%d/%dt)", info->hungerTimer, info->maxHungerTicks)
+                        : spec.metabolism.enabled
+                        ? TextFormat("%s (%d/%dt)", spec.metabolism.dietLabel, info->hungerTimer, info->maxHungerTicks)
+                        : spec.metabolism.dietLabel;
                     const char* statusLine = !info->mature
-                        ? TextFormat("Metabolism: %s  |  Growing (%dt)", spec.metabolism.dietLabel, info->growTimer)
+                        ? TextFormat("Metab: %s | Grow %dt", metabLabel, info->growTimer)
                         : spec.reproduces
-                        ? TextFormat("Metabolism: %s  |  Seed (%dt)", spec.metabolism.dietLabel, info->reproTimer)
-                        : TextFormat("Metabolism: %s  |  Mature", spec.metabolism.dietLabel);
+                        ? TextFormat("Metab: %s | Seed %dt", metabLabel, info->reproTimer)
+                        : TextFormat("Metab: %s | Mature", metabLabel);
                     label(statusLine, cx + 10, ry + 6, TextMuted, 14);
                 }
             }

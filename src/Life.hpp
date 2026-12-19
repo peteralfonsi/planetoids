@@ -17,17 +17,20 @@ enum class SpeciesId : std::uint8_t {
     Mushroom = 4,
     Moss     = 5,
     Mold     = 6,
+    Yeast    = 7,
     Count
 };
 
 enum class RequirementKind : std::uint8_t {
     None = 0,
-    TemperatureRange, // Body temperature must stay within [minTemp, maxTemp]
-    NearbyMaterial,   // At least 1 pixel of matA or matB within `radius` of any body pixel
-    NearbyGround,     // At least 1 pixel of Soil, Sand, Clay, Slurry, or Rock within `radius`
-    RootContact,      // Original root pixel (body[0]) must touch ground (matA or isTreeGround if matA=={})
-    NotSubmerged,     // At least 1 body pixel must touch vacuum or gas (reserved for future land animals)
-    NearbyAnyGas,     // At least 1 free gas pixel of any kind within `radius` of any body pixel
+    TemperatureRange,  // Body temperature must stay within [minTemp, maxTemp]
+    NearbyMaterial,    // At least 1 pixel of matA or matB within `radius` of any body pixel
+    NearbyGround,      // At least 1 pixel of Soil, Sand, Clay, Slurry, or Rock within `radius`
+    RootContact,       // Original root pixel (body[0]) must touch ground (matA or isTreeGround if matA=={})
+    NotSubmerged,      // At least 1 body pixel must touch vacuum or gas (reserved for future land animals)
+    NearbyAnyGas,      // At least 1 free gas pixel of any kind within `radius` of any body pixel
+    MaxNearbyMaterial, // At most `maxCount` pixels of matA within `radius` (toxicity tolerance!)
+    NotBuriedInNonSoil,// Must touch open/gas/liquid or Soil/Rot (dies/spores if buried in rock/sand)
 };
 
 enum class TempCheckMode : std::uint8_t {
@@ -64,6 +67,7 @@ struct RequirementSpec {
     int radius = 2;
     int maxTicks = 300;
     TempCheckMode tempMode = TempCheckMode::BodyAverage;
+    int maxCount = 0; // For MaxNearbyMaterial: maximum allowed count within `radius`
 };
 
 struct MetabolismSpec {
@@ -103,6 +107,11 @@ struct SpeciesSpec {
     int reproMaxTicks = 0;
     float puffPressure = 2.5f; // Pressure burst magnitude when dispersing a seed/spore
     float puffSpeed = 1.6f;    // Initial outward launch velocity of dispersed seed/spore
+    bool isMobile = false;     // Reusable microbe/animal locomotion flag
+    int moveRestMin = 40;
+    int moveRestMax = 110;
+    int moveBurstMin = 25;
+    int moveBurstMax = 65;
 };
 
 inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
@@ -111,7 +120,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             SpeciesSpec s{};
             s.id = SpeciesId::Grass;
             s.name = "Grass";
-            s.description = "Grass: grows upward from soil in temperate atmospheres.";
+            s.description = "Grass: grows upward from soil in temperate atmospheres. (Shift-click to tune)";
             s.lifeViewColor = {92, 246, 114};
             s.primaryMaterial = Material::Leaf;
             s.seedMaterial = Material::GrassSeed;
@@ -144,7 +153,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             SpeciesSpec s{};
             s.id = SpeciesId::Tree;
             s.name = "Tree";
-            s.description = "Tree: hardy woody plant with diverse leafy crowns; survives on soil, sand, or rock.";
+            s.description = "Tree: hardy woody plant with diverse leafy crowns; survives on soil, sand, or rock. (Shift-click to tune)";
             s.lifeViewColor = {42, 196, 84};
             s.primaryMaterial = Material::Wood;
             s.secondaryMaterial = Material::Leaf;
@@ -244,7 +253,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             SpeciesSpec s{};
             s.id = SpeciesId::Moss;
             s.name = "Moss";
-            s.description = "Moss: shallow carpet that replaces the top layer of soil or rock with leaf.";
+            s.description = "Moss: shallow carpet that replaces the top layer of soil or rock with leaf. (Shift-click to tune)";
             s.lifeViewColor = {54, 178, 92};
             s.primaryMaterial = Material::Leaf;
             s.seedMaterial = Material::MossSeed;
@@ -306,6 +315,50 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             s.puffSpeed = 2.8f;
             return s;
         }
+        case SpeciesId::Yeast: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::Yeast;
+            s.name = "Yeast";
+            s.description = "Yeast: mobile single-cell microbe; respires soil+O2 into CO2, or ferments anaerobically into CO2+ethanol.";
+            s.lifeViewColor = {246, 214, 108};
+            s.primaryMaterial = Material::Fungus;
+            s.seedMaterial = Material::YeastSpore;
+            s.requirementCount = 3;
+            s.requirements[0] = {
+                RequirementKind::TemperatureRange, "Temp (0..48 C)",
+                0.0f, 48.0f, {}, {}, 0, 90, TempCheckMode::BodyAverage
+            };
+            s.requirements[1] = {
+                RequirementKind::MaxNearbyMaterial, "Low Ethanol",
+                -999.0f, 999.0f, Material::Ethanol, {}, 5, 600, TempCheckMode::BodyAverage, 6
+            };
+            s.requirements[2] = {
+                RequirementKind::NotBuriedInNonSoil, "Not buried",
+                -999.0f, 999.0f, {}, {}, 1, 90
+            };
+            s.metabolism.enabled = true;
+            s.metabolism.dietLabel = "Soil+O2/Ferment";
+            s.metabolism.foodA = Material::Soil;
+            s.metabolism.foodB = Material::Oxygen;
+            s.metabolism.maxHungerTicks = 1600;
+            s.metabolism.feedBonusTicks = 480;
+            s.metabolism.excretes = true;
+            s.metabolism.excreteMat = Material::CO2;
+            s.dieOnBodyDisruption = true;
+            s.lifespanMin = 5500;
+            s.lifespanMax = 10000;
+            s.reproduces = true;
+            s.reproMinTicks = 550;
+            s.reproMaxTicks = 1050;
+            s.puffPressure = 2.2f;
+            s.puffSpeed = 1.6f;
+            s.isMobile = true;
+            s.moveRestMin = 40;
+            s.moveRestMax = 110;
+            s.moveBurstMin = 24;
+            s.moveBurstMax = 64;
+            return s;
+        }
         default:
             return SpeciesSpec{};
     }
@@ -324,7 +377,9 @@ struct OrganismInspectInfo {
     std::array<int, 4> reqTimers{};
     std::array<bool, 4> reqMet{};
     int hungerTimer = 0;
+    int maxHungerTicks = 0;
     int excreteTimer = 0;
+    bool photosynth = false;
 };
 
 } // namespace sim

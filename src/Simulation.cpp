@@ -20,6 +20,15 @@ Simulation::Simulation(int width, int height)
     seedDemo();
 }
 
+void Simulation::registerRadioactive(ParticleHandle handle) {
+    auto* radioactive = particles_.get(handle);
+    if (!radioactive || radioactive->material != Material::Bremsstrahlite) return;
+    if (radioactive->countdown > 0) return;
+    radioactive->aux0 = std::uniform_int_distribution<int>(40, 120)(radiationRng_);
+    radioactive->countdown = std::uniform_int_distribution<int>(100, 300)(radiationRng_);
+    radioactiveHandles_.push_back(handle);
+}
+
 bool Simulation::spawn(Material material, int x, int y, std::uint32_t seed, Material origin) {
     if (!planetoid_.grid.inBounds(x, y) || planetoid_.grid.at(x, y) != 0) return false;
     if (material == Material::Grail) return addSource({{x,y}, {x,y}, 0, 160, 1});

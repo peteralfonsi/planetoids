@@ -35,6 +35,7 @@ enum class Material : std::int16_t {
     Wood=50, Platinum=51, Nitroglycerin=52, SulfuricAcid=53, Soap=54, Glue=55,
     Sponge=56, Phosphor=57, Fuse=58, Mirror=59, Mercury=60, Salt=61, Brine=62,
     Leaf=63, Rot=64, GrassSeed=65, TreeSeed=66, Fungus=67, KelpSeed=68, Spore=69, MossSeed=70, MoldSpore=71,
+    Ethanol=72, YeastSpore=73,
     FrozenOil=-1, MoltenIron=-2, MoltenGold=-3, MoltenGlass=-4,
     MoltenPumice=-5, MoltenQuartz=-6, MoltenAnar=-7, MoltenCarbon=-8,
     MoltenSlurry=-9, MoltenClay=-10, MoltenGrail=-11,
@@ -56,13 +57,14 @@ enum class Material : std::int16_t {
     FrozenMercury=-57, GaseousMercury=-58,
     MoltenSalt=-59, GaseousSalt=-60,
     MoltenPhosphor=-61, MoltenMirror=-62,
+    FrozenEthanol=-63, GaseousEthanol=-64,
 };
 // Photon uses the next element number but lives in the radiation layer,
 // not the material grid. Reserve the ID so later materials cannot reuse it.
 inline constexpr int PhotonElementId = 24;
 // Exclusive upper bound (max positive Material ID + 1) so MaterialCount + (-MinMaterialId) covers all IDs.
-inline constexpr int MaterialCount = 72;
-inline constexpr int MinMaterialId = -62;
+inline constexpr int MaterialCount = 74;
+inline constexpr int MinMaterialId = -64;
 inline constexpr int materialId(Material m) { return static_cast<int>(m); }
 inline constexpr bool repelledByGravity(Material m) {
     return m == Material::Anar || m == Material::MoltenAnar || m == Material::GaseousAnar;
@@ -75,7 +77,7 @@ inline constexpr bool isSolid(Material material) {
 inline constexpr bool isGas(Material material) {
     if (material == Material::GaseousPlatinum || material == Material::GaseousAcid ||
         material == Material::GaseousSoap || material == Material::GaseousMercury ||
-        material == Material::GaseousSalt ||
+        material == Material::GaseousSalt || material == Material::GaseousEthanol ||
         (material <= Material::GaseousOil && material >= Material::GaseousGrail)) return true;
     switch (material) {
         case Material::Steam: case Material::Oxygen: case Material::Nitrogen:
@@ -105,6 +107,7 @@ inline constexpr bool isLiquid(Material material) {
         material == Material::Nitroglycerin || material == Material::SulfuricAcid ||
         material == Material::Soap || material == Material::Glue ||
         material == Material::Mercury || material == Material::Brine ||
+        material == Material::Ethanol ||
         material == Material::MoltenSalt || material == Material::MoltenPhosphor ||
         material == Material::MoltenMirror ||
         (material <= Material::MoltenIron && material >= Material::MoltenSulfur)) return true;
@@ -225,6 +228,10 @@ inline constexpr MaterialProperties properties(Material material) {
         case Material::Spore: return {0.85f, 0.98f, 6.0f, 89.0f};
         case Material::MossSeed: return {0.88f, 0.98f, 6.0f, 89.0f};
         case Material::MoldSpore: return {0.82f, 0.98f, 6.0f, 89.0f};
+        case Material::Ethanol: return {0.79f, 0.48f, 0.20f, 0.0f, 0.06f};
+        case Material::FrozenEthanol: return {0.92f, 0.68f, 1.4f, 34.0f};
+        case Material::GaseousEthanol: return {0.16f, 0.34f, 0.0f, 0.0f, 0.0f};
+        case Material::YeastSpore: return {0.55f, 0.85f, 3.0f, 52.0f};
         case Material::Plasma: return {0.015f, 0.55f, 0.0f, 0.0f, 0.0f};
         case Material::Ammonia: return {0.072f, 0.32f, 0.0f, 0.0f, 0.0f};
         case Material::Methane: return {0.068f, 0.32f, 0.0f, 0.0f, 0.0f};
@@ -418,6 +425,10 @@ inline constexpr ThermalProperties thermalProperties(Material m) {
         case Material::Spore: return {.24f,1.6f,280,-274,Material::Carbon,{},20.f};
         case Material::MossSeed: return {.24f,1.6f,280,-274,Material::Carbon,{},20.f};
         case Material::MoldSpore: return {.24f,1.6f,290,-274,Material::Carbon,{},20.f};
+        case Material::Ethanol: return {.17f,2.44f,78,-114,Material::GaseousEthanol,Material::FrozenEthanol,20.f};
+        case Material::FrozenEthanol: return {.22f,1.9f,-114,-274,Material::Ethanol,{},-130.f};
+        case Material::GaseousEthanol: return {.02f,1.6f,10001,78,{},Material::Ethanol,100.f};
+        case Material::YeastSpore: return {.18f,1.5f,140,-180,Material::Carbon,Material::Ice,20.f};
         case Material::Plasma: return {.80f,60.0f,10001,-274,{},{},8000.f};
         case Material::Oil: return {.15f,1.9f,300,-30,Material::GaseousOil,Material::FrozenOil};
         case Material::Iron: return {80.f,.45f,1538,-274,Material::MoltenIron};
@@ -448,6 +459,7 @@ struct OpticalProperties { float transmission, scattering; };
 inline constexpr OpticalProperties opticalProperties(Material m) {
     switch(m) {
         case Material::Water: return {.85f,.03f};
+        case Material::Ethanol: return {.82f,.04f};
         case Material::Soap: return {.72f,.12f};
         case Material::Glue: return {.58f,.10f};
         case Material::Brine: return {.78f,.05f};
@@ -522,6 +534,7 @@ inline constexpr bool isSeedMaterial(Material m) {
         case Material::Spore:
         case Material::MossSeed:
         case Material::MoldSpore:
+        case Material::YeastSpore:
             return true;
         default:
             return false;

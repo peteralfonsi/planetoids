@@ -791,11 +791,13 @@ const std::array<ReactionRule, RxCount>& makeReactionTable() {
         // --- Organics & Life: Leaf decay -> Rot, Rot -> Soil & Leaf combustion ---
         t[RxLeafRot] = ReactionRule{
             .id = RxLeafRot,
-            .name = "Non-living Leaf decays into Rot",
+            .name = "Non-living Leaf/Fungus decays into Rot (34%) or vanishes (66%)",
             .eventOnly = true,
             .primaryOutcome = {
                 .kind = ReactionOutcomeKind::Transform,
                 .matA = Material::Rot,
+                .matB = Material{},
+                .matAChance = 34,
                 .detachFused = true,
             },
         };
@@ -847,6 +849,36 @@ const std::array<ReactionRule, RxCount>& makeReactionTable() {
         t[RxFungusAutoIgnite].name = "Fungus auto-ignition (>=285 C) + O2";
         t[RxFungusAutoIgnite].primary = Material::Fungus;
         t[RxFungusAutoIgnite].minTemp = 285.0f;
+        t[RxEthanolFireBurn] = makeFlammableBurnRule(
+            RxEthanolFireBurn, "Ethanol combustion (Fire/Plasma + Oxygen)",
+            Material::Ethanol, 2, 4, 240, RxFireDecayWood, 850.0f, 30, 60, true);
+        t[RxEthanolAutoIgnite] = t[RxLeafAutoIgnite];
+        t[RxEthanolAutoIgnite].id = RxEthanolAutoIgnite;
+        t[RxEthanolAutoIgnite].name = "Ethanol auto-ignition (>=365 C) + O2";
+        t[RxEthanolAutoIgnite].primary = Material::Ethanol;
+        t[RxEthanolAutoIgnite].minTemp = 365.0f;
+        t[RxGasEthanolBurn] = makeFlammableBurnRule(
+            RxGasEthanolBurn, "Ethanol vapor combustion (Fire/Plasma + Oxygen)",
+            Material::GaseousEthanol, 3, 4, 340, RxFireDecayWood, 900.0f, 25, 50, true);
+        t[RxYeastSporeBurn] = ReactionRule{
+            .id = RxYeastSporeBurn,
+            .name = "Fire/Plasma destroys YeastSpore",
+            .primary = Material::Fire,
+            .primaryMatch = ReagentMatch::FireOrPlasma,
+            .chancePerMille = 500,
+            .primaryOutcome = { .kind = ReactionOutcomeKind::Keep },
+            .reagent1 = {
+                .match = ReagentMatch::Exact,
+                .material = Material::YeastSpore,
+                .radius = 2,
+                .outcome = {
+                    .kind = ReactionOutcomeKind::Transform,
+                    .matA = Material::Carbon,
+                    .matB = Material{},
+                    .matAChance = 40,
+                },
+            },
+        };
 
         return t;
     }();
@@ -854,7 +886,7 @@ const std::array<ReactionRule, RxCount>& makeReactionTable() {
 }
 
 struct MaterialRuleBucket {
-    std::array<std::int16_t, 24> ids{};
+    std::array<std::int16_t, 48> ids{};
     std::uint8_t count = 0;
 };
 
@@ -939,7 +971,7 @@ const ReactionRule* reactionById(int id) {
 bool materialHasActiveReactions(Material m) {
     if (m == Material::Sponge || m == Material::GrassSeed || m == Material::TreeSeed ||
         m == Material::KelpSeed || m == Material::Spore || m == Material::MossSeed ||
-        m == Material::MoldSpore || m == Material::Rot) return true;
+        m == Material::MoldSpore || m == Material::YeastSpore || m == Material::Rot) return true;
     const int slot = materialId(m) + MatIndexOffset;
     if (slot < 0 || slot >= MatIndexSpan) return false;
     return activeRuleIndex()[static_cast<std::size_t>(slot)].count > 0;
@@ -1346,6 +1378,45 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
     } else if (particle.material == Material::Rot && particle.pendingReaction < 0) {
         particle.pendingReaction = RxRotToSoil;
         particle.countdown = 900 + int(rng_() % 701U);
+        return false;
+    } else if (particle.material == Material::YeastSpore && particle.lifeId == 0) {
+        // Hardy panspermia spore: survives vacuum & extreme cold; wakes up as Yeast when warm,
+        // near Soil/Rot, and Ethanol concentration is safe!
+        if (((tickCount_ + static_cast<std::uint64_t>(handle)) & 15U) == 0U) {
+            const int px = particle.x(), py = particle.y();
+            const bool tempOk = (particle.temperature >= 2.0f && particle.temperature <= 46.0f);
+            bool soilOk = false, ethOk = true;
+            if (tempOk) {
+                for (int dy = -2; dy <= 2 && !soilOk; ++dy) {
+                    for (int dx = -2; dx <= 2 && !soilOk; ++dx) {
+                        if (dx * dx + dy * dy > 4) continue;
+                        const int nx = px + dx, ny = py + dy;
+                        if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                        const auto* q = particles_.get(planetoid_.grid.at(nx, ny));
+                        if (q && (q->material == Material::Soil || q->material == Material::Rot)) soilOk = true;
+                    }
+                }
+            }
+            if (soilOk) {
+                int ethCount = 0;
+                for (int dy = -5; dy <= 5 && ethOk; ++dy) {
+                    for (int dx = -5; dx <= 5 && ethOk; ++dx) {
+                        if (dx * dx + dy * dy > 25) continue;
+                        const int nx = px + dx, ny = py + dy;
+                        if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                        const auto* q = particles_.get(planetoid_.grid.at(nx, ny));
+                        if (q && q->material == Material::Ethanol && ++ethCount > 6) ethOk = false;
+                    }
+                }
+            }
+            if (tempOk && soilOk && ethOk) {
+                if (particle.aux0 <= 0) particle.aux0 = 4 + int(rng_() % 4U);
+                if (--particle.aux0 <= 0) return sproutFromSeed(handle, SpeciesId::Yeast);
+                planetoid_.grid.layer(particle.owner).disturb(particle.local.x, particle.local.y);
+            } else if (particle.aux0 > 0) {
+                if (particle.aux0 < 8) ++particle.aux0;
+            }
+        }
         return false;
     } else if ((particle.material == Material::GrassSeed || particle.material == Material::TreeSeed ||
                 particle.material == Material::KelpSeed || particle.material == Material::Spore ||

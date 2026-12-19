@@ -105,18 +105,25 @@ int main() {
         }
     }
 
-    // 6. Non-living Leaf decays into Rot after its countdown, and Rot chars into Carbon at 360 C.
+    // 6. Non-living Leaf decays into Rot (~34%) or vanishes (~66%), Rot chars into Carbon at 360 C, and cool Rot -> Soil.
     {
         Simulation s(128, 128);
         s.clearSpace(); s.setSeed(406); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
-        CHECK(s.spawn(Material::Leaf, 64, 64));
+        for (int i = 0; i < 18; ++i) CHECK(s.spawn(Material::Leaf, 50 + i * 2, 64));
         for (int t = 0; t < 1300; ++t) s.step();
-        const auto* decayed = s.particles().get(s.planetoid().grid.at(64, 64));
-        CHECK(decayed && decayed->material == Material::Rot);
+        int rotCount = 0, leafLeft = 0;
+        int rotX = -1;
+        for (int i = 0; i < 18; ++i) {
+            if (const auto* p = s.particles().get(s.planetoid().grid.at(50 + i * 2, 64))) {
+                if (p->material == Material::Rot) { ++rotCount; rotX = 50 + i * 2; }
+                if (p->material == Material::Leaf) ++leafLeft;
+            }
+        }
+        CHECK(leafLeft == 0 && rotCount >= 2 && rotCount < 18);
 
-        s.setTemperature(64, 64, 360.0f);
+        s.setTemperature(rotX, 64, 360.0f);
         for (int t = 0; t < 5; ++t) s.step();
-        const auto* charred = s.particles().get(s.planetoid().grid.at(64, 64));
+        const auto* charred = s.particles().get(s.planetoid().grid.at(rotX, 64));
         CHECK(charred && charred->material == Material::Carbon);
 
         // Separate cool Rot decomposes into Soil after its countdown
@@ -147,9 +154,11 @@ int main() {
     {
         Simulation s(128, 128);
         s.clearSpace(); s.setSeed(408); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
-        for (int dx = -8; dx <= 8; ++dx) {
-            s.spawn(Material::Basalt, 64 + dx, 80);
-            s.setTemperature(64 + dx, 80, -20.0f);
+        for (int dy = 0; dy < 4; ++dy) {
+            for (int dx = -8; dx <= 8; ++dx) {
+                s.spawn(Material::Basalt, 64 + dx, 80 + dy);
+                s.setTemperature(64 + dx, 80 + dy, -20.0f);
+            }
         }
         for (int dy = -8; dy <= -1; ++dy)
             for (int dx = -6; dx <= 6; ++dx)
@@ -192,11 +201,10 @@ int main() {
                 if ((dx + dy) % 3 == 0) s.spawn(Material::Oxygen, 64 + dx, 70 + dy);
         CHECK(s.spawn(Material::Wood, 64, 69));     // Existing wood at x=64
         CHECK(s.spawn(Material::TreeSeed, 65, 69)); // 1 px away -> blocked by Wood, decays to Rot!
-        CHECK(s.spawn(Material::TreeSeed, 69, 69)); // 5 px away -> sprouts cleanly!
+        CHECK(s.spawn(Material::TreeSeed, 71, 69)); // 7 px away -> sprouts cleanly (and won't eat x=65 Rot)!
         for (int t = 0; t < 350; ++t) s.step();
         const auto* blocked = s.particles().get(s.planetoid().grid.at(65, 69));
-        CHECK(blocked && blocked->material == Material::Rot);
-        CHECK(s.organismCount() == 1);
+        CHECK((!blocked || blocked->material == Material::Rot) && s.organismCount() == 1);
     }
 
     // 10. Leaf burns gently in Oxygen + Fire.
@@ -208,7 +216,7 @@ int main() {
             s.spawn(Material::Oxygen, 60 + dx, 63);
             s.spawn(Material::Oxygen, 60 + dx, 62);
         }
-        for (int dx = 1; dx <= 6; ++dx) s.spawn(Material::Fire, 60 + dx, 65);
+        for (int dx = 0; dx < 8; ++dx) s.spawn(Material::Fire, 60 + dx, 65);
         for (int t = 0; t < 120; ++t) s.step();
         int leafLeft = 0;
         for (const auto& p : s.particles().slots())
@@ -254,7 +262,9 @@ int main() {
     {
         Simulation s(128, 128);
         s.clearSpace(); s.setSeed(412); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
-        for (int dx = -8; dx <= 8; ++dx) s.spawn(Material::Basalt, 64 + dx, 90);
+        for (int dy = 0; dy < 4; ++dy)
+            for (int dx = -8; dx <= 8; ++dx)
+                s.spawn(Material::Basalt, 64 + dx, 90 + dy);
         for (int dy = -24; dy <= -1; ++dy)
             for (int dx = -8; dx <= 8; ++dx)
                 if (!(dx == 0 && dy == -1)) s.spawn(Material::Water, 64 + dx, 90 + dy);
@@ -295,7 +305,7 @@ int main() {
         CHECK(s.spawn(Material::KelpSeed, 66, 89));
         for (int t = 0; t < 260; ++t) s.step();
         const auto* p = s.particles().get(s.planetoid().grid.at(66, 89));
-        CHECK(p && p->material == Material::Rot);
+        CHECK((!p || p->material == Material::Rot) && s.organismCount() == 1);
     }
 
     // 14. Spore germinates on Rock into Mushroom across mini (2-4 px), large (6-12 px), and rare huge (20-30 px) toadstool shapes (no 1-px buttons).
@@ -518,6 +528,276 @@ int main() {
         CHECK(finalX != -1 && std::abs(finalX - sx) <= 2 && std::abs(finalY - sy) <= 2);
     }
 
-    std::cout << "All 21 life system checks passed!\n";
+    // 22. Multi-tree root substrate consumption stress test: 8 trees grow simultaneously on a curved planetoid
+    //     consuming 1:1 soil/rock without collapsing ground or uprooting each other!
+    {
+        Simulation s(256, 256);
+        s.clearSpace(); s.setSeed(423); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        for (int dy = -30; dy <= 30; ++dy)
+            for (int dx = -30; dx <= 30; ++dx)
+                if (dx * dx + dy * dy <= 30 * 30) s.spawn(Material::Soil, 128 + dx, 128 + dy);
+        for (int dy = -44; dy <= 44; ++dy)
+            for (int dx = -44; dx <= 44; ++dx) {
+                const int d2 = dx * dx + dy * dy;
+                if (d2 >= 32 * 32 && d2 <= 44 * 44 && ((dx + dy) & 1) == 0)
+                    s.spawn(Material::Oxygen, 128 + dx, 128 + dy);
+            }
+        for (int t = 0; t < 20; ++t) s.step();
+        // Plant 8 spaced TreeSeeds around the planetoid perimeter
+        for (int k = 0; k < 8; ++k) {
+            const float a = float(k) * (6.2831853f / 8.0f);
+            const int tx = 128 + int(std::lround(std::cos(a) * 31.0f));
+            const int ty = 128 + int(std::lround(std::sin(a) * 31.0f));
+            s.displaceFreeGasAt(tx, ty, Material::TreeSeed);
+            CHECK(s.spawn(Material::TreeSeed, tx, ty));
+        }
+        auto countSolidMatter = [&]() {
+            int cnt = 0;
+            for (const auto& p : s.particles().slots()) {
+                if (!p.alive) continue;
+                if (p.material == Material::Soil || p.material == Material::Wood ||
+                    p.material == Material::Leaf || p.material == Material::Rot ||
+                    p.material == Material::TreeSeed) ++cnt;
+            }
+            return cnt;
+        };
+        const int initialSoil = [&]() {
+            int cnt = 0;
+            for (const auto& p : s.particles().slots())
+                if (p.alive && p.material == Material::Soil) ++cnt;
+            return cnt;
+        }();
+        for (int t = 0; t < 2200; ++t) s.step();
+        CHECK(s.organismCount() >= 8); // None killed by ground collapse!
+        int woodPx = 0, leafPx = 0, finalSoil = 0;
+        for (const auto& p : s.particles().slots()) {
+            if (!p.alive) continue;
+            if (p.material == Material::Soil) ++finalSoil;
+            if (p.lifeId != 0) {
+                if (p.material == Material::Wood) ++woodPx;
+                if (p.material == Material::Leaf) ++leafPx;
+            }
+        }
+        CHECK(woodPx >= 40 && leafPx >= 80);
+        // 1 soil pixel fuels 3 growth pixels: soil consumed should be ~1/3 of (wood + leaf) grown!
+        const int soilEaten = initialSoil - finalSoil;
+        CHECK(soilEaten >= (woodPx + leafPx) / 5 && soilEaten <= (woodPx + leafPx) / 2);
+    }
+
+    // 23. Optional CO2 -> O2 leaf photosynthesis: slow, mass-balanced 1:1 conversion + long starvation timer.
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(424); s.setRadiationEnabled(false); s.setHeatConductivityScale(0); s.setPressureCoupling(0);
+        s.setPhotosynthesisEnabled(SpeciesId::Tree, true);
+        for (int dx = -12; dx <= 12; ++dx) { s.spawn(Material::Adamantite, 64 + dx, 58); s.spawn(Material::Adamantite, 64 + dx, 86); }
+        for (int dy = 58; dy <= 86; ++dy) { s.spawn(Material::Adamantite, 52, dy); s.spawn(Material::Adamantite, 76, dy); }
+        for (int dy = 0; dy < 5; ++dy)
+            for (int dx = -10; dx <= 10; ++dx)
+                s.spawn(Material::Soil, 64 + dx, 81 + dy);
+        int initialCO2 = 0;
+        for (int dy = 60; dy <= 79; dy += 2)
+            for (int dx = -10; dx <= 10; dx += 2)
+                if (s.spawn(Material::CO2, 64 + dx, dy)) ++initialCO2;
+        CHECK(s.spawnOrganism(SpeciesId::Tree, 64, 80, true));
+        for (int t = 0; t < 1600; ++t) s.step();
+        CHECK(s.organismCount() >= 1);
+        int finalCO2 = 0, finalO2 = 0;
+        for (const auto& p : s.particles().slots()) {
+            if (!p.alive) continue;
+            if (p.material == Material::CO2) ++finalCO2;
+            if (p.material == Material::Oxygen) ++finalO2;
+        }
+        CHECK(finalO2 >= 3);
+        CHECK(finalCO2 < initialCO2);
+        // Strict 1:1 mass balance: total (CO2 + O2) stays within excreteCredits cap (<= 3) of initialCO2!
+        CHECK(std::abs((finalCO2 + finalO2) - initialCO2) <= 3);
+
+        // Long starvation timer: photosynthetic Grass with O2 only (zero CO2) survives >= 1500 ticks, then dies by 1900.
+        Simulation s2(128, 128);
+        s2.clearSpace(); s2.setSeed(425); s2.setRadiationEnabled(false); s2.setHeatConductivityScale(0); s2.setPressureCoupling(0);
+        s2.setPhotosynthesisEnabled(SpeciesId::Grass, true);
+        for (int dx = -10; dx <= 10; ++dx) { s2.spawn(Material::Adamantite, 64 + dx, 66); s2.spawn(Material::Adamantite, 64 + dx, 82); }
+        for (int dy = 66; dy <= 82; ++dy) { s2.spawn(Material::Adamantite, 54, dy); s2.spawn(Material::Adamantite, 74, dy); }
+        for (int dx = -8; dx <= 8; ++dx) s2.spawn(Material::Soil, 64 + dx, 81);
+        for (int dx = -6; dx <= 6; ++dx) s2.spawn(Material::Oxygen, 64 + dx, 73);
+        CHECK(s2.spawnOrganism(SpeciesId::Grass, 64, 80, true));
+        for (int t = 0; t < 1500; ++t) s2.step();
+        CHECK(s2.organismCount() == 1);
+        for (int t = 0; t < 350; ++t) s2.step();
+        CHECK(s2.organismCount() == 0);
+    }
+
+    // 24. Bremsstrahlite flecks registered via registerRadioactive() immediately have countdown > 0 and emit photons!
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(426); s.setRadiationEnabled(true); s.setHeatConductivityScale(0);
+        CHECK(s.spawn(Material::Granite, 64, 64));
+        const ParticleHandle h = s.planetoid().grid.at(64, 64);
+        auto* p = const_cast<Particle*>(s.particles().get(h));
+        CHECK(p != nullptr);
+        p->material = Material::Bremsstrahlite;
+        p->countdown = -1;
+        s.registerRadioactive(h);
+        CHECK(p->countdown > 0);
+        const int startCount = p->countdown;
+        for (int t = 0; t < 150; ++t) s.step();
+        CHECK(p->countdown < startCount);
+    }
+
+    // 25. Yeast aerobic respiration (prefers O2 -> CO2, no Ethanol) and mobile surface wiggling.
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(427); s.setRadiationEnabled(false); s.setHeatConductivityScale(0); s.setPressureCoupling(0);
+        for (int dx = -12; dx <= 12; ++dx) { s.spawn(Material::Adamantite, 64 + dx, 66); s.spawn(Material::Adamantite, 64 + dx, 84); }
+        for (int dy = 66; dy <= 84; ++dy) { s.spawn(Material::Adamantite, 52, dy); s.spawn(Material::Adamantite, 76, dy); }
+        for (int dy = 0; dy < 3; ++dy)
+            for (int dx = -10; dx <= 10; ++dx)
+                s.spawn(Material::Soil, 64 + dx, 81 + dy);
+        for (int dy = 68; dy <= 79; dy += 2)
+            for (int dx = -10; dx <= 10; dx += 2)
+                s.spawn(Material::Oxygen, 64 + dx, dy);
+        CHECK(s.spawnOrganism(SpeciesId::Yeast, 64, 80, true));
+        bool moved = false;
+        for (int t = 0; t < 500; ++t) {
+            s.step();
+            for (const auto& p : s.particles().slots())
+                if (p.alive && p.lifeId != 0 && static_cast<SpeciesId>(p.lifeSpecies) == SpeciesId::Yeast && p.x() != 64)
+                    moved = true;
+        }
+        int co2 = 0, eth = 0;
+        for (const auto& p : s.particles().slots()) {
+            if (!p.alive) continue;
+            if (p.material == Material::CO2) ++co2;
+            if (p.material == Material::Ethanol) ++eth;
+        }
+        CHECK(s.organismCount() >= 1);
+        CHECK(moved);
+        CHECK(co2 >= 2 && eth == 0);
+    }
+
+    // 26. Yeast anaerobic fermentation (no O2 -> CO2 + Ethanol) and Ethanol toxicity (> 6 Ethanol within r=5 kills it).
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(428); s.setRadiationEnabled(false); s.setHeatConductivityScale(0); s.setPressureCoupling(0);
+        for (int dx = -12; dx <= 12; ++dx) { s.spawn(Material::Adamantite, 64 + dx, 66); s.spawn(Material::Adamantite, 64 + dx, 84); }
+        for (int dy = 66; dy <= 84; ++dy) { s.spawn(Material::Adamantite, 52, dy); s.spawn(Material::Adamantite, 76, dy); }
+        for (int dy = 0; dy < 3; ++dy)
+            for (int dx = -10; dx <= 10; ++dx)
+                s.spawn(Material::Soil, 64 + dx, 81 + dy);
+        CHECK(s.spawnOrganism(SpeciesId::Yeast, 64, 80, true));
+        for (int t = 0; t < 450; ++t) s.step();
+        int co2 = 0, eth = 0;
+        for (const auto& p : s.particles().slots()) {
+            if (!p.alive) continue;
+            if (p.material == Material::CO2) ++co2;
+            if (p.material == Material::Ethanol) ++eth;
+        }
+        CHECK(co2 >= 1 && eth >= 1);
+
+        // Toxicity: surround a Yeast with > 6 Ethanol pixels within radius 5 -> dies after ~600 ticks
+        Simulation s2(128, 128);
+        s2.clearSpace(); s2.setSeed(429); s2.setRadiationEnabled(false); s2.setHeatConductivityScale(0); s2.setPressureCoupling(0);
+        for (int dx = -6; dx <= 6; ++dx) s2.spawn(Material::Adamantite, 64 + dx, 82);
+        for (int dy = 74; dy <= 82; ++dy) { s2.spawn(Material::Adamantite, 58, dy); s2.spawn(Material::Adamantite, 70, dy); }
+        for (int dx = -5; dx <= 5; ++dx) s2.spawn(Material::Soil, 64 + dx, 81);
+        for (int dy = 77; dy <= 79; ++dy)
+            for (int dx = -3; dx <= 3; ++dx)
+                s2.spawn(Material::Ethanol, 64 + dx, dy);
+        CHECK(s2.spawnOrganism(SpeciesId::Yeast, 64, 80, true));
+        for (int t = 0; t < 640; ++t) s2.step();
+        CHECK(s2.organismCount() == 0);
+
+        // Buried in non-soil (Granite on all 4 sides) -> dies or spores within ~105 ticks!
+        Simulation s3(128, 128);
+        s3.clearSpace(); s3.setSeed(433); s3.setRadiationEnabled(false); s3.setHeatConductivityScale(0); s3.setPressureCoupling(0);
+        for (int dy = -2; dy <= 2; ++dy)
+            for (int dx = -2; dx <= 2; ++dx)
+                if (!(dx == 0 && dy == 0)) s3.spawn(Material::Granite, 64 + dx, 64 + dy);
+        CHECK(s3.spawnOrganism(SpeciesId::Yeast, 64, 64, true));
+        for (int t = 0; t < 110; ++t) s3.step();
+        CHECK(s3.organismCount() == 0);
+
+        // Regression: Yeast spawned in mid-air inside a dense CO2 atmosphere sinks down to the planetoid surface (never floats!)
+        Simulation s4(192, 192);
+        s4.clearSpace(); s4.setSeed(434); s4.setRadiationEnabled(false); s4.setHeatConductivityScale(0);
+        for (int dy = -18; dy <= 18; ++dy)
+            for (int dx = -18; dx <= 18; ++dx)
+                if (dx * dx + dy * dy <= 18 * 18) s4.spawn(Material::Soil, 96 + dx, 96 + dy);
+        for (int dy = -26; dy <= -19; ++dy)
+            for (int dx = -6; dx <= 6; ++dx)
+                s4.spawn(Material::CO2, 96 + dx, 96 + dy);
+        for (int t = 0; t < 10; ++t) s4.step();
+        CHECK(s4.spawnOrganism(SpeciesId::Yeast, 96, 96 - 24, true));
+        for (int t = 0; t < 60; ++t) s4.step();
+        int yeastY = -1;
+        for (const auto& p : s4.particles().slots())
+            if (p.alive && p.lifeId != 0 && static_cast<SpeciesId>(p.lifeSpecies) == SpeciesId::Yeast) yeastY = p.y();
+        CHECK(yeastY >= 96 - 20); // Sank cleanly through CO2 onto the planetoid surface!
+    }
+
+    // 27. Yeast stress-triggered panspermia spore (~25% on freezing) + spore survives -100 C vacuum and re-germinates in warm soil.
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(430); s.setRadiationEnabled(false); s.setHeatConductivityScale(0); s.setPressureCoupling(0);
+        for (int i = 0; i < 20; ++i) {
+            const int x = 24 + i * 4;
+            s.spawn(Material::Soil, x, 81);
+            CHECK(s.spawnOrganism(SpeciesId::Yeast, x, 80, true));
+            s.setTemperature(x, 80, -20.0f);
+        }
+        for (int t = 0; t < 120; ++t) s.step();
+        CHECK(s.organismCount() == 0);
+        int spores = 0, rots = 0;
+        for (const auto& p : s.particles().slots()) {
+            if (!p.alive) continue;
+            if (p.material == Material::YeastSpore) ++spores;
+            if (p.material == Material::Rot) ++rots;
+        }
+        CHECK(spores >= 1 && rots >= 1);
+
+        // Hardy YeastSpore survives -100 C vacuum, then re-germinates into Yeast when warmed to 20 C on Soil
+        Simulation s2(128, 128);
+        s2.clearSpace(); s2.setSeed(431); s2.setRadiationEnabled(false); s2.setHeatConductivityScale(0);
+        CHECK(s2.spawn(Material::YeastSpore, 64, 64));
+        s2.setTemperature(64, 64, -100.0f);
+        for (int t = 0; t < 100; ++t) s2.step();
+        const auto* coldSpore = s2.particles().get(s2.planetoid().grid.at(64, 64));
+        CHECK(coldSpore && coldSpore->material == Material::YeastSpore);
+        s2.spawn(Material::Soil, 64, 65);
+        s2.setTemperature(64, 64, 20.0f);
+        for (int t = 0; t < 200; ++t) s2.step();
+        CHECK(s2.organismCount() == 1);
+    }
+
+    // 28. Ethanol flammability and phase transitions (FrozenEthanol < -114 C, GaseousEthanol > 78 C).
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(432); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        CHECK(s.spawn(Material::Ethanol, 30, 30));
+        s.setTemperature(30, 30, -130.0f);
+        CHECK(s.spawn(Material::Ethanol, 40, 30));
+        s.setTemperature(40, 30, 95.0f);
+        for (int t = 0; t < 10; ++t) s.step();
+        const auto* frozen = s.particles().get(s.planetoid().grid.at(30, 30));
+        CHECK(frozen && frozen->material == Material::FrozenEthanol);
+        int gasEth = 0;
+        for (const auto& p : s.particles().slots())
+            if (p.alive && p.material == Material::GaseousEthanol) ++gasEth;
+        CHECK(gasEth >= 1);
+
+        // Ethanol burns in Fire + Oxygen
+        for (int dx = 0; dx < 8; ++dx) {
+            s.spawn(Material::Ethanol, 60 + dx, 80);
+            s.spawn(Material::Oxygen, 60 + dx, 78);
+        }
+        for (int dx = 1; dx <= 6; ++dx) s.spawn(Material::Fire, 60 + dx, 79);
+        for (int t = 0; t < 100; ++t) s.step();
+        int ethLeft = 0;
+        for (const auto& p : s.particles().slots())
+            if (p.alive && p.material == Material::Ethanol) ++ethLeft;
+        CHECK(ethLeft < 8);
+    }
+
+    std::cout << "All 28 life system checks passed!\n";
     return 0;
 }

@@ -737,6 +737,7 @@ void buildPlanetInto(Simulation& world, const PlanetRecipe& rec, Cell c, std::mt
                                     fp->mass = defaultParticleMass(rule.material);
                                     fp->temperature = thermalProperties(rule.material).dispenseTemperature;
                                     grid.layer(fp->owner).replace(fp->local.x, fp->local.y, fh, rule.material);
+                                    if (rule.material == Material::Bremsstrahlite) world.registerRadioactive(fh);
                                 }
                             }
                         }
