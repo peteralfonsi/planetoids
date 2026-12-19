@@ -756,7 +756,7 @@ const std::array<ReactionRule, RxCount>& makeReactionTable() {
             .id = RxSaltWater,
             .name = "Salt dissolves in Water -> Brine",
             .primary = Material::Salt,
-            .chancePerMille = 80,
+            .chancePerMille = 35,
             .primaryOutcome = {
                 .kind = ReactionOutcomeKind::Transform,
                 .matA = Material::Brine,
@@ -771,8 +771,9 @@ const std::array<ReactionRule, RxCount>& makeReactionTable() {
         };
         t[RxSaltIce] = ReactionRule{
             .id = RxSaltIce,
-            .name = "Salt melts Ice -> Brine",
+            .name = "Salt melts Ice -> Brine (above -20 C eutectic)",
             .primary = Material::Salt,
+            .minTemp = -20.0f,
             .chancePerMille = 45,
             .primaryOutcome = {
                 .kind = ReactionOutcomeKind::Transform,

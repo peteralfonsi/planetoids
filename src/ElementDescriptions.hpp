@@ -1,0 +1,176 @@
+#pragma once
+#include "Types.hpp"
+
+namespace ui {
+
+// Single centralized table of mouseover descriptions shown in the bottom UI bar.
+// Edit any string here to customize the in-game tooltip text for elements and tools.
+
+inline const char* elementDescription(sim::Material m) {
+    switch (m) {
+        // --- Powders ---
+        case sim::Material::Sand:
+            return "Sand: fine silica grains; melts into glass, mixes with hot water into slurry.";
+        case sim::Material::Soil:
+            return "Soil: organic earth, great for plants; chars into carbon.";
+        case sim::Material::Clay:
+            return "Clay: sticky, high-repose earth; forms towers.";
+        case sim::Material::Slurry:
+            return "Slurry: wet mud mixture.";
+        case sim::Material::Sandstone:
+            return "Sandstone: sedimentary rock.";
+        case sim::Material::Granite:
+            return "Granite: sturdy igneous rock.";
+        case sim::Material::Basalt:
+            return "Basalt: dense volcanic rock; carbonates into sandstone.";
+        case sim::Material::Olivine:
+            return "Olivine: dense mantle mineral; carbonates into sandstone.";
+        case sim::Material::Pumice:
+            return "Pumice: porous light volcanic rock that floats on water.";
+        case sim::Material::Quartz:
+            return "Quartz: translucent crystalline silica.";
+        case sim::Material::Obsidian:
+            return "Obsidian: volcanic glass formed by fast-cooling lava.";
+        case sim::Material::Glass:
+            return "Glass: transparent silicate solid.";
+        case sim::Material::Ice:
+            return "Ice: frozen water.";
+        case sim::Material::Iron:
+            return "Iron: heavy metal.";
+        case sim::Material::Gold:
+            return "Gold: very dense, inert metal.";
+        case sim::Material::Iridium:
+            return "Iridium: ultra-dense meteor metal.";
+        case sim::Material::Osmium:
+            return "Osmium: densest meteor metal.";
+        case sim::Material::Lead:
+            return "Lead: dense low-melting metal.";
+        case sim::Material::Gallium:
+            return "Gallium: melts near room temp; molten gallium embrittles fused solids.";
+        case sim::Material::Platinum:
+            return "Platinum: dense metal; catalyzes many reactions.";
+        case sim::Material::Carbon:
+            return "Carbon: slow-burning fuel.";
+        case sim::Material::Sulfur:
+            return "Sulfur: burns in oxygen into smoke, or with hydrogen into sulfuric acid.";
+        case sim::Material::Soot:
+            return "Soot: fine carbon fallout from smoke.";
+        case sim::Material::Wood:
+            return "Wood: flammable solid produced by trees.";
+        case sim::Material::Sponge:
+            return "Sponge: absorbs nearby liquids; squeezes out above 100 C or in blasts. Shift-click to tune.";
+        case sim::Material::Mirror:
+            return "Mirror: 98% directional specular reflector; bounces photon beams across its local surface normal.";
+        case sim::Material::Salt:
+            return "Salt: dissolves in water and melts ice into brine.";
+
+        // --- Liquids ---
+        case sim::Material::Water:
+            return "Water: voted #1 material for oceans.";
+        case sim::Material::Brine:
+            return "Brine: salty, denser water.";
+        case sim::Material::Oil:
+            return "Oil: light flammable hydrocarbon liquid.";
+        case sim::Material::Lava:
+            return "Lava: molten rock.";
+        case sim::Material::SulfuricAcid:
+            return "Sulfuric Acid: corrodes many materials.";
+        case sim::Material::Soap:
+            return "Soap: surface-tension liquid that blows interplanetary cargo bubbles (Shift-click to tune).";
+        case sim::Material::Glue:
+            return "Glue: fuses loose powders into solid clusters.";
+        case sim::Material::Mercury:
+            return "Mercury: dense liquid metal with high thermal conductivity.";
+
+        // --- Gases ---
+        case sim::Material::Steam:
+            return "Steam: hot water vapor.";
+        case sim::Material::Oxygen:
+            return "Oxygen: useful for breathing and fire.";
+        case sim::Material::Nitrogen:
+            return "Nitrogen: inert atmospheric gas.";
+        case sim::Material::Hydrogen:
+            return "Hydrogen: the lightest gas.";
+        case sim::Material::CO2:
+            return "CO2: heavy gas.";
+        case sim::Material::Helium:
+            return "Helium: a light, inert gas.";
+        case sim::Material::Ammonia:
+            return "Ammonia: pungent gas, can burn into nitrogen.";
+        case sim::Material::Methane:
+            return "Methane: flammable hydrocarbon gas.";
+        case sim::Material::Chlorine:
+            return "Chlorine: heavy reactive green gas.";
+        case sim::Material::Fire:
+            return "Fire!!";
+        case sim::Material::Smoke:
+            return "Smoke: the residue of fire";
+        case sim::Material::Plasma:
+            return "Plasma: ultra-hot purple gas.";
+
+        // --- Explosives ---
+        case sim::Material::Bomb:
+            return "Bomb: your run-of-the mill explosive.";
+        case sim::Material::Nova:
+            return "Nova: implosion charge; draws surroundings inward with negative pressure before a huge blast.";
+        case sim::Material::Quake:
+            return "Quake: seismic burrower; tunnels into rock before detonating deep underground.";
+        case sim::Material::Thermite:
+            return "Thermite: tunnels furiously through rock into molten iron on ignition.";
+        case sim::Material::Frost:
+            return "Frost: detonates on contact to flash-freeze its surroundings.";
+        case sim::Material::Nitroglycerin:
+            return "Nitroglycerin: sensitive liquid explosive.";
+        case sim::Material::Fuse:
+            return "Fuse: fuseable slow-burning cord.";
+
+        // --- Radioactive ---
+        case sim::Material::Bremsstrahlite:
+            return "Bremsstrahlite: sporadically emits ultra-high-energy photons (Shift-click to tune).";
+        case sim::Material::Cryolite:
+            return "Cryolite: endothermic crystal that continuously cools nearby matter toward absolute zero.";
+        case sim::Material::Calorite:
+            return "Calorite: exothermic crystal that continuously heats nearby matter.";
+        case sim::Material::Phosphor:
+            return "Phosphor: absorbs lower-energy photons & re-emits as green light (Shift-click to tune).";
+
+        // --- Special ---
+        case sim::Material::Adamantite:
+            return "Adamantite: immovable, indestructible pinned solid wall.";
+        case sim::Material::Anar:
+            return "Anar: anti-gravity material repelled by planetoids; forms floating clouds and hollow shellworlds.";
+        case sim::Material::Grail:
+            return "Grail: pinned artificial gravity anchor; creates a permanent local gravity well (Shift-click to tune).";
+
+        default:
+            return "Phase-shifted or exotic material variant.";
+    }
+}
+
+inline const char* photonDescription() {
+    return "Photon: light/radiation packet; Shift-click to configure wavelength, packet weight & 10-deg beam mode.";
+}
+
+inline const char* toolDescription(int toolIndex) {
+    switch (toolIndex) {
+        case 0:  return "HEAT: raises temperature of brushed matter.";
+        case 1:  return "COOL: lowers temperature of brushed matter.";
+        case 2:  return "MIX: stirs and swaps neighboring pixels within the brush.";
+        case 3:  return "PGRV +: temporary attractive gravity pull toward the cursor while held.";
+        case 4:  return "NGRV -: temporary repulsive anti-gravity push away from the cursor while held.";
+        case 5:  return "PUSH: click and drag a planetoid to impart orbital velocity.";
+        case 6:  return "STOP: halts the clicked planetoid's velocity immediately.";
+        case 7:  return "PLANET: spawns a procedural planetoid (and optional moons) at the cursor.";
+        case 8:  return "SET TEMP: clamps brushed pixels to a target temperature (Shift-click to set C).";
+        case 9:  return "METEORS: launches a meteor shower (Shift-click to set meteor count 1-30).";
+        case 10: return "PRESS +: injects positive pressure / outward blast waves into the pressure grid.";
+        case 11: return "PRESS -: injects negative pressure / inward suction into the pressure grid.";
+        case 12: return "WIND: drag to blow directional wind currents across gases, liquids, powders & bubbles.";
+        case 13: return "COMET: click and drag to launch an icy comet with a glowing tail.";
+        case 14: return "BOULDER: drops a fused solid boulder (Shift-click to choose element & size).";
+        case 15: return "CRYSTAL: grows a fused crystal spire (Shift-click to choose element & height).";
+        default: return "";
+    }
+}
+
+} // namespace ui

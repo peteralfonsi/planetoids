@@ -389,7 +389,7 @@ PlanetRecipe makePlanetRecipe(std::mt19937& rng, bool isMoon, float maxMass = 10
         const unsigned sr = rng() % 100U;
         if (sr < 5U) {
             rec.stripes.palette[k] = randomCrap[rng() % std::size(randomCrap)];
-        } else if (sr < 13U) {
+        } else if (sr < 8U) {
             rec.stripes.palette[k] = Material::Salt;
         } else {
             rec.stripes.palette[k] = stripeRocks[(dominant + k) % std::size(stripeRocks)];

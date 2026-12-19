@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(planetoid_prototype VERSION 0.22.5 LANGUAGES C CXX)
+project(planetoid_prototype VERSION 0.23.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

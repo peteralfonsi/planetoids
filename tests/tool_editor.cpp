@@ -7,19 +7,19 @@ int main() {
     if(!pm.warning || pm.text!="27.5 pm" || nm.warning || nm.text!="1 nm") return 8;
     sim::Simulation world(256,256); world.clearSpace();
     ui::Palette palette;
-    // Radioactive (tab 4, below Explosives) has BREMS (23, slot 0), PHOTON (24, slot 1), CRYOLITE (29), CALORITE (46).
+    // Radioactive (tab 4, below Explosives) has BREMS (23, slot 0, row 0), PHOTON (24, slot 1, row 1).
     palette.input({30,190},1280,800,true);
     if(palette.photonTool() || palette.paintMaterial()!=sim::Material::Bremsstrahlite ||
-       palette.configurationHit({260,760},1280,800)!=3 ||
-       palette.configurationHit({260,786},1280,800)!=2) return 9;
-    palette.input({260,786},1280,800,true);
+       palette.configurationHit({260,738},1280,800)!=3 ||
+       palette.configurationHit({260,762},1280,800)!=2) return 9;
+    palette.input({260,762},1280,800,true);
     if(!palette.photonTool()) return 10;
-    palette.input({260,760},1280,800,true);
+    palette.input({260,738},1280,800,true);
     if(palette.photonTool() || palette.paintMaterial()!=sim::Material::Bremsstrahlite) return 11;
-    // Tools (tab 6) uses the same 2-row column-major layout (SET TEMP = index 8, METEORS = index 9).
+    // Tools (tab 6) uses the same 3-row column-major layout (SET TEMP = index 8 -> col 2 row 2; METEORS = index 9 -> col 3 row 0).
     palette.input({30,242},1280,800,true);
-    if(palette.configurationHit({240+4*96+20,760},1280,800)!=1 ||
-       palette.configurationHit({240+4*96+20,786},1280,800)!=4) return 20;
+    if(palette.configurationHit({240+2*96+20,786},1280,800)!=1 ||
+       palette.configurationHit({240+3*96+20,738},1280,800)!=4) return 20;
     ui::ToolEditor editor;
     editor.kind=1; editor.draft[0]="-273.15";
     if(!editor.apply(palette,world) || std::abs(palette.targetTemperature()-sim::MinTemperature)>.001f) return 1;
@@ -52,19 +52,29 @@ int main() {
     if(editor.apply(palette,world) || palette.meteorCount()!=7) return 19;
 
     // Verify FROZEN / MOLTEN / GASEOUS checkboxes are mutually exclusive and apply to gases too.
-    // Phase boxes at w=1280, h=800 (Strip=54, PhaseWidth=112): x=1176..1272, y = 750/766/782.
-    palette.input({30,138},1280,800,true); // Gases (tab 2: y = 74 + 2*26 = 126..150)
-    palette.input({260,786},1280,800,true); // Oxygen (slot 1, bottom of col 0)
+    // Phase boxes at w=1280, h=800 (Strip=94, DescBarHeight=18): x=1176..1272, y = 736/754/772/790.
+    palette.input({30,138},1280,800,true); // Gases (tab 2)
+    palette.input({260,762},1280,800,true); // Oxygen (slot 1, row 1 of col 0)
     if (palette.paintBase() != sim::Material::Oxygen) return 21;
-    palette.input({1200,770},1280,800,true); // MOLTEN checkbox
+    palette.input({1200,754},1280,800,true); // MOLTEN checkbox
     if (palette.paintMaterial() != sim::Material::LiquidOxygen) return 22;
-    palette.input({1200,754},1280,800,true); // FROZEN checkbox (replaces MOLTEN)
+    palette.input({1200,736},1280,800,true); // FROZEN checkbox (replaces MOLTEN)
     if (palette.paintMaterial() != sim::Material::SolidOxygen) return 23;
-    palette.input({1200,786},1280,800,true); // GASEOUS checkbox (replaces FROZEN)
+    palette.input({1200,772},1280,800,true); // GASEOUS checkbox (replaces FROZEN)
     if (palette.paintMaterial() != sim::Material::Oxygen) return 24;
     palette.input({30,86},1280,800,true); // Powders (tab 0)
-    palette.input({260,786},1280,800,true); // Iron (slot 1)
+    palette.input({260,762},1280,800,true); // Iron (slot 1, row 1)
     if (palette.paintMaterial() != sim::Material::GaseousIron) return 25;
-    palette.input({1200,786},1280,800,true); // Uncheck GASEOUS -> back to base Iron
+    palette.input({1200,772},1280,800,true); // Uncheck GASEOUS -> back to base Iron
     if (palette.paintMaterial() != sim::Material::Iron) return 26;
+
+    // Verify centralized element & tool mouseover descriptions cover every element and tool.
+    for (const auto& e : ui::Elements) {
+        const std::string desc = ui::elementDescription(e.material);
+        if (desc.empty() || desc.find("Phase-shifted") != std::string::npos) return 27;
+    }
+    for (int t = 0; t < 16; ++t) {
+        if (std::string(ui::toolDescription(t)).empty()) return 28;
+    }
+    if (std::string(ui::photonDescription()).empty()) return 29;
 }

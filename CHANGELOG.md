@@ -1,5 +1,21 @@
 # Planetoids changelog
 
+## 0.23 UI pass
+
+### 0.23.1
+
+- **`Salt` + `Ice` eutectic fix & stripe tuning** (`src/Reactions.cpp`, `src/Planetoids.cpp`, `tests/reactions.cpp`, `tests/benchmark.cpp`):
+  - Added `minTemp = -20 °C` (the brine eutectic point) to `RxSaltIce` so `Salt` on cold iceball worlds no longer melts `Ice` into `Brine` only for it to refreeze into `Ice` on the next tick in an endless chunk-waking loop.
+  - Reduced `Salt` stripe slot probability (`8% → 3%` per slot, ~14% of planetoids instead of 34%) so `Salt` stripes are genuinely moderate-to-rare, and slowed `Salt + Water → Brine` dissolution slightly (`80 → 35` per mille) for smoother behavior.
+  - Expanded `--planetoids` benchmark output to report `gas`, `sched`, `solids`, `transport`, and `owners` alongside the existing categories.
+
+### 0.23.0
+
+- **3-row element palette & centralized mouseover descriptions** (`src/Palette.hpp`, `src/ElementDescriptions.hpp`):
+  - Expanded the bottom element/tool palette from 2 rows to **3 rows** (keeping column-major number ordering: top → middle → bottom per column) so significantly more elements are visible without scrolling.
+  - Added an `18 px` description bar right above the 3 rows inside the non-viewport bottom UI strip that displays brief interaction/behavior tooltips in small font when hovering any element, Photon, or tool.
+  - Centralized all element, Photon, and tool mouseover descriptions in a single easy-to-edit header: `src/ElementDescriptions.hpp`.
+
 ## 0.22 Surface tension & membranes
 
 ### 0.22.5

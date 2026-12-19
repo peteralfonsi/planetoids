@@ -118,7 +118,12 @@ int main(int argc,char** argv) {
                   << " phases=" << sum[int(sim::TimingCategory::PhaseChanges)] / samples
                   << " sources=" << sum[int(sim::TimingCategory::Sources)] / samples
                   << " powder=" << sum[int(sim::TimingCategory::Powder)] / samples
-                  << " liquid=" << sum[int(sim::TimingCategory::Liquid)] / samples << '\n';
+                  << " liquid=" << sum[int(sim::TimingCategory::Liquid)] / samples
+                  << " gas=" << sum[int(sim::TimingCategory::Gas)] / samples
+                  << " sched=" << sum[int(sim::TimingCategory::Scheduling)] / samples
+                  << " solids=" << sum[int(sim::TimingCategory::Solids)] / samples
+                  << " transport=" << sum[int(sim::TimingCategory::Transport)] / samples
+                  << " owners=" << sum[int(sim::TimingCategory::Ownership)] / samples << '\n';
         std::cout << liquids.field().grids.size() << " remaining centers, "
                   << liquids.scheduledCount() << " scheduled\n";
         return 0;

@@ -727,6 +727,14 @@ int main() {
             }
         }
         CHECK(steam >= 5 && salt >= 1);
+        // Salt + Ice below -20 C eutectic stays frozen (no infinite melt/refreeze churn!)
+        s.spawn(Material::Salt, 20, 90); s.setTemperature(20, 90, -50.0f);
+        s.spawn(Material::Ice,  21, 90); s.setTemperature(21, 90, -50.0f);
+        for (int t = 0; t < 40; ++t) s.step();
+        const auto* coldSalt = s.particles().get(s.planetoid().grid.at(20, 90));
+        const auto* coldIce  = s.particles().get(s.planetoid().grid.at(21, 90));
+        CHECK(coldSalt && coldSalt->material == Material::Salt);
+        CHECK(coldIce  && coldIce->material  == Material::Ice);
     }
 
     std::cout << "All 26 reaction system checks passed!\n";

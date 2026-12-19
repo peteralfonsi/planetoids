@@ -1,4 +1,5 @@
 #pragma once
+#include "ElementDescriptions.hpp"
 #include "Simulation.hpp"
 #include "raylib.h"
 #include <algorithm>
@@ -9,12 +10,13 @@
 
 namespace ui {
 constexpr int Sidebar = 228;
-constexpr int Strip = 54;
+constexpr int DescBarHeight = 18;
+constexpr int Strip = 94;
 constexpr int Tile = 88;
 constexpr int TileHeight = 20;
 constexpr int TileFont = 18;
-constexpr int TileRows = 2;
-constexpr int TileRowGap = 6;
+constexpr int TileRows = 3;
+constexpr int TileRowGap = 4;
 constexpr int Pitch = Tile + 8;
 constexpr Color Panel{21, 25, 36, 255};
 constexpr Color PanelEdge{49, 58, 76, 255};
@@ -473,7 +475,7 @@ class Palette {
     bool soapBubbleMode_=false;
     int soapBubbleSize_=7;
     static constexpr int PhaseWidth=112;
-    static Rectangle phaseBox(int i,int w,int h) { return {float(w-PhaseWidth+8),float(h-Strip+2+i*14),float(PhaseWidth-16),12}; }
+    static Rectangle phaseBox(int i,int w,int h) { return {float(w-PhaseWidth+8),float(h-Strip+DescBarHeight+5+i*18),float(PhaseWidth-16),15}; }
     sim::Material variant(sim::Material base) const {
         if(!phase || phase==4) return base;
         if(phase==1) {
@@ -509,9 +511,9 @@ class Palette {
     Rectangle tile(int index, int height) const {
         const int col = index / TileRows;
         const int row = index % TileRows;
-        constexpr int pad = (Strip - TileRows * TileHeight - (TileRows - 1) * TileRowGap) / 2;
+        constexpr int pad = (Strip - DescBarHeight - TileRows * TileHeight - (TileRows - 1) * TileRowGap) / 2;
         return {float(Sidebar + 12 + col * Pitch - scroll),
-                float(height - Strip + pad + row * (TileHeight + TileRowGap)),
+                float(height - Strip + DescBarHeight + pad + row * (TileHeight + TileRowGap)),
                 float(Tile), float(TileHeight)};
     }
     static int fitFont(const char* text, int maxWidth) {
@@ -685,7 +687,7 @@ public:
         DrawLine(Sidebar - 1, 0, Sidebar - 1, h, PanelEdge);
         DrawLine(Sidebar, h - Strip, w, h - Strip, PanelEdge);
         label("PLANETOIDS", 16, 14, TextMain, 26);
-        label("0.22.5", 148, 19, Accent, 18);
+        label("0.23.1", 148, 19, Accent, 18);
         label("PALETTE", 16, 51, TextMuted);
         for (int i = 0; i < int(selected.size()); ++i) {
             auto rect = tab(i);
@@ -696,7 +698,9 @@ public:
             label(Categories[i], 29, int(rect.y) + 3, active ? Accent : TextMain);
             label(">", Sidebar - 37, int(rect.y) + 3, active ? Accent : TextMuted);
         }
-        BeginScissorMode(Sidebar, h - Strip, std::max(0,w - Sidebar - PhaseWidth), Strip);
+        const bool inTileStrip = mouse.x >= Sidebar && mouse.x < w - PhaseWidth && mouse.y >= h - Strip + DescBarHeight && mouse.y < h;
+        const char* hoveredDesc = nullptr;
+        BeginScissorMode(Sidebar, h - Strip + DescBarHeight, std::max(0,w - Sidebar - PhaseWidth), Strip - DescBarHeight);
         if (category == Tools) {
             for (int i = 0; i < int(std::size(ToolNames)); ++i) {
                 const auto r = tile(i, h);
@@ -711,8 +715,10 @@ public:
                 const int fs = fitFont(ToolNames[i], Tile - 4);
                 label(ToolNames[i], int(r.x) + (Tile - width(ToolNames[i], fs)) / 2,
                       int(r.y) + (TileHeight - fs) / 2, tint, fs);
+                const bool hov = inTileStrip && CheckCollisionPointRec(mouse, r);
+                if (hov) hoveredDesc = toolDescription(i);
                 if (active) DrawRectangleLinesEx({r.x - 2, r.y - 2, Tile + 4, TileHeight + 4}, 2, Accent);
-                else if (CheckCollisionPointRec(mouse, r)) DrawRectangleLinesEx(r, 1, Accent);
+                else if (hov) DrawRectangleLinesEx(r, 1, Accent);
             }
         }
         if(category==Radioactive) {
@@ -721,15 +727,17 @@ public:
             const char* caption=TextFormat("PHOTON %d",sim::PhotonElementId);
             const int fs=fitFont(caption,Tile-4);
             label(caption,int(r.x)+(Tile-width(caption,fs))/2,int(r.y)+(TileHeight-fs)/2,WHITE,fs);
+            const bool hov = inTileStrip && CheckCollisionPointRec(mouse, r);
+            if (hov) hoveredDesc = photonDescription();
             if(photonSelected_) DrawRectangleLinesEx({r.x-2,r.y-2,Tile+4,TileHeight+4},2,Accent);
-            else if(CheckCollisionPointRec(mouse,r)) DrawRectangleLinesEx(r,1,Accent);
+            else if(hov) DrawRectangleLinesEx(r,1,Accent);
         }
         int slot = 0;
         for (int i = 0; i < int(tiles.size()); ++i) {
             const auto& e = Elements[i];
             if (e.category != category) continue;
             if (category == Radioactive && slot == 1) ++slot;
-            if ((e.material == sim::Material::Adamantite || e.material == sim::Material::Quartz || e.material == sim::Material::Glass || e.material == sim::Material::Obsidian || e.material == sim::Material::Iridium || e.material == sim::Material::Osmium || e.material == sim::Material::Nova || e.material == sim::Material::Quake || e.material == sim::Material::Thermite || e.material == sim::Material::Frost || e.material == sim::Material::Gallium || e.material == sim::Material::Calorite) && frame != lastFrame) refresh(i, frame);
+            if ((e.material == sim::Material::Adamantite || e.material == sim::Material::Quartz || e.material == sim::Material::Glass || e.material == sim::Material::Obsidian || e.material == sim::Material::Iridium || e.material == sim::Material::Osmium || e.material == sim::Material::Nova || e.material == sim::Material::Quake || e.material == sim::Material::Thermite || e.material == sim::Material::Frost || e.material == sim::Material::Gallium || e.material == sim::Material::Calorite || e.material == sim::Material::Phosphor || e.material == sim::Material::Mirror || e.material == sim::Material::Soap) && frame != lastFrame) refresh(i, frame);
             const Rectangle r = tile(slot++, h);
             const int x = int(r.x), y = int(r.y);
             DrawTextureEx(tiles[i], {r.x, r.y}, 0, 2, WHITE);
@@ -742,13 +750,23 @@ public:
             const int top = y + (TileHeight - fs) / 2;
             if (dark) label(text, left + 1, top + 1, BLACK, fs);
             label(text, left, top, dark ? WHITE : Color{14, 17, 24, 255}, fs);
+            const bool hov = inTileStrip && CheckCollisionPointRec(mouse, r);
+            if (hov) hoveredDesc = elementDescription(e.material);
             if (i == selected[category] && (category!=Radioactive || !photonSelected_)) DrawRectangleLinesEx({r.x - 2, r.y - 2, Tile + 4, TileHeight + 4}, 2, Accent);
-            else if (CheckCollisionPointRec(mouse, r)) DrawRectangleLinesEx(r, 2, WHITE);
+            else if (hov) DrawRectangleLinesEx(r, 2, WHITE);
         }
         lastFrame = frame;
         EndScissorMode();
-        DrawRectangle(w-PhaseWidth,h-Strip,PhaseWidth,Strip,Panel);
-        DrawLine(w-PhaseWidth,h-Strip,w-PhaseWidth,h,PanelEdge);
+        // Mouseover description strip above the 3 element rows (non-viewport UI).
+        DrawRectangle(Sidebar, h - Strip, w - Sidebar, DescBarHeight, Color{16, 20, 30, 255});
+        DrawLine(Sidebar, h - Strip + DescBarHeight, w, h - Strip + DescBarHeight, PanelEdge);
+        if (hoveredDesc && hoveredDesc[0] != '\0') {
+            BeginScissorMode(Sidebar + 8, h - Strip, std::max(0, w - Sidebar - 16), DescBarHeight);
+            label(hoveredDesc, Sidebar + 10, h - Strip + 2, TextMain, 14);
+            EndScissorMode();
+        }
+        DrawRectangle(w-PhaseWidth,h-Strip+DescBarHeight+1,PhaseWidth,Strip-DescBarHeight-1,Panel);
+        DrawLine(w-PhaseWidth,h-Strip+DescBarHeight,w-PhaseWidth,h,PanelEdge);
         for(int i=1;i<=4;++i) {
             const auto r=phaseBox(i-1,w,h);
             DrawRectangleLines(int(r.x),int(r.y)+1,10,10,phase==i?Accent:TextMuted);
