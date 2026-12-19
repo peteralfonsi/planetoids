@@ -42,9 +42,21 @@ bool Simulation::spawn(Material material, int x, int y, std::uint32_t seed, Mate
         radioactive->aux0=std::uniform_int_distribution<int>(40,120)(radiationRng_);
         radioactive->countdown=std::uniform_int_distribution<int>(100,300)(radiationRng_);
         radioactiveHandles_.push_back(handle);
+    } else if (material == Material::Sponge) {
+        auto* sp = particles_.get(handle);
+        sp->aux0 = 0;
+        sp->aux1 = spongeCapacity_;
+    } else if (material == Material::Phosphor) {
+        auto* ph = particles_.get(handle);
+        ph->aux0 = int(std::lround(phosphorWavelength_));
+        ph->aux1 = int(std::lround(phosphorWeight_));
     }
     if (isGas(material)) initGasState(*particles_.get(handle));
     if (material == Material::Lava) hasLava_ = true;
+    if (surfaceTensionProperties(material).enabled) {
+        hasMembraneLiquid_ = true;
+        membraneLiquidPool_.push_back(handle);
+    }
     if (!isSolid(material)) {
         const auto* sp = particles_.get(handle);
         if (scheduledChunks_.empty() || particleCount() <= 15000) {
@@ -105,6 +117,8 @@ bool Simulation::eraseAt(int x, int y) {
     if (handle == 0) return false;
     auto* p = particles_.get(handle);
     if (p->solidGroup != 0) detachFromSolidGroup(handle, *p);
+    if (p->membraneId != 0) detachFromMembrane(handle, *p);
+    if (p->material == Material::Phosphor) phosphorEnergy_.erase(handle);
     planetoid_.grid.remove(*p,handle);
     if (p->material == Material::Grail) {
         particles_.destroy(handle);
@@ -133,6 +147,7 @@ bool Simulation::eraseAt(int x, int y) {
 
 void Simulation::clear() {
     photons_.clear(); radioactiveHandles_.clear();
+    phosphorEnergy_.clear();
     pressure_.clear();
     for (ParticleHandle handle : particles_.activeHandles()) {
         if (Particle* particle = particles_.get(handle)) {
@@ -147,6 +162,10 @@ void Simulation::clear() {
     scheduledChunks_.clear();
     solidClusters_.clear();
     nextSolidGroup_ = 1;
+    membranes_.clear();
+    membraneLiquidPool_.clear();
+    nextMembraneId_ = 1;
+    hasMembraneLiquid_ = false;
     scheduleDirty_ = false;
     thermalActive_=false;
     hasLava_=false;
@@ -1200,7 +1219,7 @@ void Simulation::step() {
                 for (int b = 0; b < buildGasBuckets; ++b) gasBufs[b].clear();
                 r.each([&](int, int, ParticleHandle h) {
                     const auto* p = particles_.get(h);
-                    if (isSolid(p->material) || p->solidGroup != 0) return;
+                    if (isSolid(p->material) || p->solidGroup != 0 || p->membraneId != 0) return;
                     if (isFreeGas(*p)) {
                         const bool timedGas = p->countdown >= 0 ||
                             p->material == Material::Fire || p->material == Material::Smoke ||
@@ -1331,12 +1350,19 @@ void Simulation::step() {
         }
         return false;
     };
-    const bool shuffleParticles = (scheduled_.size() <= 30000) || ((tickCount_ & 1U) == 0);
+    // Evaluate per-chunk skip mask ONCE per tick instead of repeating chunkQuiet/sleeping
+    // lookups in both the shuffle pass and the material step pass.
+    static std::vector<std::uint8_t> chunkSkip;
+    chunkSkip.resize(scheduledChunks_.size());
+    for (std::size_t ci = 0; ci < scheduledChunks_.size(); ++ci) {
+        chunkSkip[ci] = skipChunkThisTick(ci, scheduledChunks_[ci]) ? 1U : 0U;
+    }
+    const bool shuffleParticles = (scheduled_.size() <= 30000) || ((tickCount_ & 3U) == 0);
     if (shuffleParticles) {
         for (std::size_t ci = 0; ci < scheduledChunks_.size(); ++ci) {
+            if (chunkSkip[ci]) continue;
             const auto& chunk = scheduledChunks_[ci];
             if (chunk.settledPowder || (chunk.pureGas && scheduled_.size() > 20000)) continue;
-            if (skipChunkThisTick(ci, chunk)) continue;
             const std::size_t len = chunk.end - chunk.begin;
             for (std::size_t i = len; i > 1; --i) {
                 const std::size_t j = (static_cast<std::uint64_t>(nextRand32()) * i) >> 32;
@@ -1359,7 +1385,7 @@ void Simulation::step() {
     std::array<double, 4> sampleMs{}; // 0=Powder, 1=Liquid, 2=Gas, 3=Debris
     for (std::size_t ci = 0; ci < scheduledChunks_.size(); ++ci) {
         const auto& chunk = scheduledChunks_[ci];
-        if (skipChunkThisTick(ci, chunk)) continue;
+        if (chunkSkip[ci]) continue;
         inPureGasChunk_ = chunk.pureGas && gasStride > 1 && !pressure_.chunkHasBlast(chunk.wx >> 6, chunk.wy >> 6);
         for (std::size_t i = chunk.begin; i < chunk.end; ++i) {
             const ParticleHandle handle = active[i];
@@ -1395,6 +1421,7 @@ void Simulation::step() {
     planetoid_.materialFrame = -1;
     updateComets();
     if (!solidClusters_.empty()) timed(TimingCategory::Solids, [&]{ updateSolids(); });
+    if (!membranes_.empty() || hasMembraneLiquid_) updateMembranes();
     if (!debrisSteps_.empty()) timed(TimingCategory::Debris,[&]{ moveDebris(); });
     const bool ownersDue = (particleCount() > 120000) ? ((tickCount_ % 3ULL) == 0ULL)
         : ((particleCount() <= 60000) || ((tickCount_ & 1ULL) == 0ULL));

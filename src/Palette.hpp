@@ -154,6 +154,7 @@ inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsign
         case sim::Material::GaseousOil: return rgba(58+v/3, 60+v/3, 66+v/3, 78);
         case sim::Material::GaseousPlatinum: return rgba(224+v/3, 230+v/3, 240+v/3, 76);
         case sim::Material::GaseousAcid: return rgba(182+v/2, 224+v/2, 68+v/2, 82);
+        case sim::Material::GaseousSoap: return rgba(240+v/3, 236+v/3, 206+v/3, 76);
         case sim::Material::GaseousSulfur: return rgba(226+v/2, 188+v/2, 66+v/2, 78);
         case sim::Material::GaseousLead: return rgba(186+v/2, 122+v/2, 108+v/2, 76);
         case sim::Material::GaseousGallium: return rgba(164+v/2, 214+v/2, 188+v/2, 76);
@@ -199,6 +200,68 @@ inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsign
                        std::clamp(44 + v / 2, 0, 255));
         }
         case sim::Material::FrozenAcid: return rgb(196 + v / 2, 236 + v / 2, 112 + v / 2);
+        case sim::Material::Soap: {
+            // Yellowish-white soap with occasional iridescent rainbow shimmers!
+            if (((x + frame * 5U) % 29U) < 3U) {
+                constexpr Color shimmer[] = {
+                    {255, 168, 224, 255}, {162, 236, 255, 255},
+                    {255, 244, 162, 255}, {182, 255, 204, 255}, {214, 184, 255, 255}
+                };
+                return shimmer[(x / 17U + frame / 4U) % 5U];
+            }
+            const int accent = (seed % 5 == 0) ? int(std::lround(4 * std::sin((liquidFrame + (x % 19) * 2) * 0.25f))) : 0;
+            return rgb(std::clamp(242 + v / 3 + accent, 0, 255),
+                       std::clamp(238 + v / 3 + accent, 0, 255),
+                       std::clamp(198 + v / 2, 0, 255));
+        }
+        case sim::Material::FrozenSoap: return rgb(236 + v / 3, 234 + v / 3, 212 + v / 2);
+        case sim::Material::Glue: {
+            const int accent = (seed % 5 == 0) ? int(std::lround(4 * std::sin((liquidFrame + (x % 17) * 2) * 0.22f))) : 0;
+            return rgb(std::clamp(234 + v / 2 + accent, 0, 255),
+                       std::clamp(198 + v / 2 + accent, 0, 255),
+                       std::clamp(52 + v / 2, 0, 255));
+        }
+        case sim::Material::FrozenGlue: return rgb(214 + v / 2, 184 + v / 2, 74 + v / 2);
+        case sim::Material::Sponge: {
+            const bool pore = ((x ^ (x >> 3)) % 7U) == 0U;
+            return pore ? rgb(146 + v / 2, 112 + v / 2, 48 + v / 2)
+                        : rgb(192 + v / 2, 152 + v / 2, 72 + v / 2);
+        }
+        case sim::Material::Phosphor: {
+            const bool glow = ((x + frame * 3U) % 19U) == 0U;
+            return glow ? rgb(196, 255, 202) : rgb(134 + v / 2, 224 + v / 2, 146 + v / 2);
+        }
+        case sim::Material::MoltenPhosphor: return rgb(192 + v, 240 + v / 2, 160 + v);
+        case sim::Material::Fuse: {
+            const bool thread = ((x % 5U) == 0U);
+            return thread ? rgb(176 + v / 2, 92 + v / 2, 62 + v / 2)
+                          : rgb(116 + v / 2, 108 + v / 2, 94 + v / 2);
+        }
+        case sim::Material::Mirror: {
+            const bool glint = ((x + frame * 2U) % 23U) == 0U;
+            return glint ? rgb(252, 254, 255) : rgb(212 + v / 3, 224 + v / 3, 238 + v / 3);
+        }
+        case sim::Material::MoltenMirror: return rgb(232 + v / 2, 220 + v / 2, 210 + v / 2);
+        case sim::Material::Mercury: {
+            const int accent = (seed % 4 == 0) ? int(std::lround(8 * std::sin((liquidFrame + (x % 13) * 2) * 0.30f))) : 0;
+            return rgb(std::clamp(198 + v / 2 + accent, 0, 255),
+                       std::clamp(206 + v / 2 + accent, 0, 255),
+                       std::clamp(220 + v / 2 + accent, 0, 255));
+        }
+        case sim::Material::FrozenMercury: return rgb(186 + v / 2, 198 + v / 2, 216 + v / 2);
+        case sim::Material::GaseousMercury: return rgba(196 + v / 3, 208 + v / 3, 224 + v / 3, 76);
+        case sim::Material::Salt: {
+            const bool facet = ((x % 11U) == 0U);
+            return facet ? rgb(250, 250, 246) : rgb(228 + v / 3, 230 + v / 3, 224 + v / 3);
+        }
+        case sim::Material::MoltenSalt: return rgb(238 + v / 2, 214 + v / 2, 186 + v / 2);
+        case sim::Material::GaseousSalt: return rgba(232 + v / 3, 232 + v / 3, 226 + v / 3, 76);
+        case sim::Material::Brine: {
+            const int accent = (seed % 5 == 0) ? int(std::lround(5 * std::sin((liquidFrame + (x % 19) * 2) * 0.25f))) : 0;
+            return rgb(std::clamp(42 + v / 2 + accent, 0, 255),
+                       std::clamp(132 + v / 2 + accent, 0, 255),
+                       std::clamp(174 + v / 2 + accent, 0, 255));
+        }
         case sim::Material::Lava: return rgb(235+v,70+v*2,18+v/2);
         case sim::Material::MoltenIron: return rgb(210+v,90+v,35+v);
         case sim::Material::MoltenGold: return rgb(235+v,160+v,35+v);
@@ -310,6 +373,15 @@ constexpr Element Elements[] = {
     {sim::Material::Platinum, Powders, "PLATINUM"},
     {sim::Material::Nitroglycerin, Explosives, "NITRO"},
     {sim::Material::SulfuricAcid, Liquids, "ACID"},
+    {sim::Material::Soap, Liquids, "SOAP"},
+    {sim::Material::Glue, Liquids, "GLUE"},
+    {sim::Material::Sponge, Powders, "SPONGE"},
+    {sim::Material::Phosphor, Radioactive, "PHOSPHOR"},
+    {sim::Material::Fuse, Explosives, "FUSE"},
+    {sim::Material::Mirror, Powders, "MIRROR"},
+    {sim::Material::Mercury, Liquids, "MERCURY"},
+    {sim::Material::Salt, Powders, "SALT"},
+    {sim::Material::Brine, Liquids, "BRINE"},
 };
 
 inline const char* materialName(sim::Material m) {
@@ -369,6 +441,15 @@ inline const char* materialName(sim::Material m) {
         case sim::Material::GaseousPlatinum: return "GASEOUS PLATINUM";
         case sim::Material::FrozenAcid: return "FROZEN ACID";
         case sim::Material::GaseousAcid: return "GASEOUS ACID";
+        case sim::Material::FrozenSoap: return "FROZEN SOAP";
+        case sim::Material::GaseousSoap: return "GASEOUS SOAP";
+        case sim::Material::FrozenGlue: return "FROZEN GLUE";
+        case sim::Material::FrozenMercury: return "FROZEN MERCURY";
+        case sim::Material::GaseousMercury: return "GASEOUS MERCURY";
+        case sim::Material::MoltenSalt: return "MOLTEN SALT";
+        case sim::Material::GaseousSalt: return "GASEOUS SALT";
+        case sim::Material::MoltenPhosphor: return "MOLTEN PHOSPHOR";
+        case sim::Material::MoltenMirror: return "MOLTEN MIRROR";
         default: return "UNKNOWN";
     }
 }
@@ -383,11 +464,14 @@ class Palette {
     bool photonSelected_=false;
     float targetTemperature_=20.f;
     double photonWeight_=1.;
+    bool photonBeam_=false;
     int meteorCount_=3;
     sim::Material boulderMaterial_{};
     int boulderSize_=5;
     sim::Material crystalMaterial_{};
     int crystalSize_=14;
+    bool soapBubbleMode_=false;
+    int soapBubbleSize_=7;
     static constexpr int PhaseWidth=112;
     static Rectangle phaseBox(int i,int w,int h) { return {float(w-PhaseWidth+8),float(h-Strip+2+i*14),float(PhaseWidth-16),12}; }
     sim::Material variant(sim::Material base) const {
@@ -464,6 +548,8 @@ public:
     void setTargetTemperature(float t) { targetTemperature_=std::clamp(t,sim::MinTemperature,sim::MaxTemperature); }
     double photonWeight() const { return photonWeight_; }
     void setPhotonWeight(double n) { photonWeight_=std::clamp(n,0.000001,1e9); }
+    bool photonBeam() const { return photonBeam_; }
+    void setPhotonBeam(bool b) { photonBeam_=b; }
     int meteorCount() const { return meteorCount_; }
     void setMeteorCount(int n) { meteorCount_=std::clamp(n,1,30); }
     sim::Material boulderMaterial() const { return boulderMaterial_; }
@@ -474,6 +560,13 @@ public:
     void setCrystalMaterial(sim::Material m) { crystalMaterial_=sim::isFuseable(m)?m:sim::Material{}; }
     int crystalSize() const { return crystalSize_; }
     void setCrystalSize(int n) { crystalSize_=std::clamp(n,6,22); }
+    bool soapBubbleMode() const { return soapBubbleMode_; }
+    void setSoapBubbleMode(bool b) { soapBubbleMode_=b; }
+    int soapBubbleSize() const { return soapBubbleSize_; }
+    void setSoapBubbleSize(int n) { soapBubbleSize_=std::clamp(n,4,16); }
+    bool soapBubbleActive() const {
+        return category==Liquids && !photonSelected_ && paintMaterial()==sim::Material::Soap && soapBubbleMode_;
+    }
     int configurationHit(Vector2 mouse,int w,int h) const {
         if(mouse.x>=w-PhaseWidth || mouse.y<h-Strip || mouse.x<Sidebar) return 0;
         if(category==Tools && CheckCollisionPointRec(mouse,tile(8,h))) return 1;
@@ -482,6 +575,31 @@ public:
         if(category==Tools && CheckCollisionPointRec(mouse,tile(15,h))) return 6;
         if(category==Radioactive && CheckCollisionPointRec(mouse,tile(0,h))) return 3;
         if(category==Radioactive && CheckCollisionPointRec(mouse,tile(1,h))) return 2;
+        if(category==Radioactive) {
+            int idx=0;
+            for(const auto& e:Elements) {
+                if(e.category!=Radioactive) continue;
+                if(idx==1) ++idx; // slot 1 is reserved for Photon
+                if(e.material==sim::Material::Phosphor && CheckCollisionPointRec(mouse,tile(idx,h))) return 9;
+                ++idx;
+            }
+        }
+        if(category==Powders) {
+            int idx=0;
+            for(const auto& e:Elements) {
+                if(e.category!=Powders) continue;
+                if(e.material==sim::Material::Sponge && CheckCollisionPointRec(mouse,tile(idx,h))) return 8;
+                ++idx;
+            }
+        }
+        if(category==Liquids) {
+            int idx=0;
+            for(const auto& e:Elements) {
+                if(e.category!=Liquids) continue;
+                if(e.material==sim::Material::Soap && CheckCollisionPointRec(mouse,tile(idx,h))) return 7;
+                ++idx;
+            }
+        }
         return 0;
     }
     bool pushing() const { return category == Tools && selected[Tools] == 5; }
@@ -567,7 +685,7 @@ public:
         DrawLine(Sidebar - 1, 0, Sidebar - 1, h, PanelEdge);
         DrawLine(Sidebar, h - Strip, w, h - Strip, PanelEdge);
         label("PLANETOIDS", 16, 14, TextMain, 26);
-        label("0.21.6", 148, 19, Accent, 18);
+        label("0.22.5", 148, 19, Accent, 18);
         label("PALETTE", 16, 51, TextMuted);
         for (int i = 0; i < int(selected.size()); ++i) {
             auto rect = tab(i);

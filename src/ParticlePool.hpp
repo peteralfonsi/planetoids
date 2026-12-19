@@ -34,7 +34,9 @@ struct Particle {
     bool vacancyOnly = false;
     bool displacedPowder = false;
     bool compressed = false;
+    bool membraneShell = false;
     std::uint32_t solidGroup = 0;
+    std::uint32_t membraneId = 0;
     std::uint64_t lastPowderSwap = 0;
     std::uint64_t nextWaterSink = 0;
 
@@ -73,7 +75,7 @@ inline double heatCapacity(const Particle& p) {
 }
 
 inline bool isFreeGas(const Particle& p) {
-    return isGas(p.material) && !p.compressed;
+    return isGas(p.material) && !p.compressed && p.membraneId == 0;
 }
 
 inline bool isLiquidLike(const Particle& p) {

@@ -681,6 +681,112 @@ const std::array<ReactionRule, RxCount>& makeReactionTable() {
             },
         };
 
+        // --- Exotic: Glue fuses loose solids/powders within radius 2 (consumes charge, vanishes at 0) ---
+        t[RxGlueFuse] = ReactionRule{
+            .id = RxGlueFuse,
+            .name = "Glue fuses unfused solids/powders within radius 2",
+            .primary = Material::Glue,
+            .chancePerMille = 220,
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::Keep,
+                .decrementCharge = true,
+                .defaultCharge = 4,
+                .exhaustedMat = Material{}, // vanish when charge reaches 0
+            },
+            .reagent1 = {
+                .match = ReagentMatch::AnyUnfusedFuseable,
+                .radius = 2,
+                .outcome = { .kind = ReactionOutcomeKind::FuseSolid },
+            },
+        };
+
+        // --- Fuse: steady pixel-by-pixel slow burning solid/powder ---
+        t[RxFuseBurn] = ReactionRule{
+            .id = RxFuseBurn,
+            .name = "Fuse steady burn -> Fire spark",
+            .eventOnly = true,
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::TransformArm,
+                .matA = Material::Fire,
+                .minTemp = 1200.0f,
+                .pendingRuleId = RxFireDecaySmoke,
+                .delayMin = 12,
+                .delayMax = 24,
+                .extraFireCount = 1,
+                .extraFireTemp = 1100.0f,
+            },
+        };
+        t[RxFuseFire] = ReactionRule{
+            .id = RxFuseFire,
+            .name = "Fuse + Fire/Plasma -> steady burn",
+            .primary = Material::Fuse,
+            .chancePerMille = 450,
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::ArmPending,
+                .minTemp = 600.0f,
+                .pendingRuleId = RxFuseBurn,
+                .delayMin = 6,
+                .delayMax = 10,
+                .detachFused = true,
+            },
+            .reagent1 = {
+                .match = ReagentMatch::FireOrPlasma,
+                .radius = 2,
+                .outcome = { .kind = ReactionOutcomeKind::Keep },
+            },
+        };
+        t[RxFuseHeat] = ReactionRule{
+            .id = RxFuseHeat,
+            .name = "Fuse heat ignition (>=260 C)",
+            .primary = Material::Fuse,
+            .minTemp = 260.0f,
+            .chancePerMille = 250,
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::ArmPending,
+                .minTemp = 600.0f,
+                .pendingRuleId = RxFuseBurn,
+                .delayMin = 6,
+                .delayMax = 10,
+                .detachFused = true,
+            },
+        };
+
+        // --- Salt + Water / Ice -> Brine ---
+        t[RxSaltWater] = ReactionRule{
+            .id = RxSaltWater,
+            .name = "Salt dissolves in Water -> Brine",
+            .primary = Material::Salt,
+            .chancePerMille = 80,
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::Transform,
+                .matA = Material::Brine,
+                .detachFused = true,
+            },
+            .reagent1 = {
+                .match = ReagentMatch::Exact,
+                .material = Material::Water,
+                .radius = 1,
+                .outcome = { .kind = ReactionOutcomeKind::Transform, .matA = Material::Brine },
+            },
+        };
+        t[RxSaltIce] = ReactionRule{
+            .id = RxSaltIce,
+            .name = "Salt melts Ice -> Brine",
+            .primary = Material::Salt,
+            .chancePerMille = 45,
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::Transform,
+                .matA = Material::Brine,
+                .detachFused = true,
+            },
+            .reagent1 = {
+                .match = ReagentMatch::Exact,
+                .material = Material::Ice,
+                .radius = 1,
+                .outcome = { .kind = ReactionOutcomeKind::Transform, .matA = Material::Brine, .detachFused = true },
+            },
+        };
+
         return t;
     }();
     return table;
@@ -744,6 +850,8 @@ bool matchesReagent(const ReagentSpec& spec, const Particle& q) {
         case ReagentMatch::Exact: return q.material == spec.material;
         case ReagentMatch::FireOrPlasma: return q.material == Material::Fire || q.material == Material::Plasma;
         case ReagentMatch::AnyFusedSolid: return q.solidGroup != 0;
+        case ReagentMatch::AnyUnfusedFuseable:
+            return q.solidGroup == 0 && q.membraneId == 0 && isFuseable(q.material);
         case ReagentMatch::AnyAmmonia:
             return q.material == Material::Ammonia || q.material == Material::LiquidAmmonia || q.material == Material::SolidAmmonia;
         case ReagentMatch::AnyOxygen:
@@ -768,6 +876,7 @@ const ReactionRule* reactionById(int id) {
 }
 
 bool materialHasActiveReactions(Material m) {
+    if (m == Material::Sponge) return true;
     const int slot = materialId(m) + MatIndexOffset;
     if (slot < 0 || slot >= MatIndexSpan) return false;
     return activeRuleIndex()[static_cast<std::size_t>(slot)].count > 0;
@@ -899,20 +1008,26 @@ bool Simulation::applyReactionOutcome(ParticleHandle handle, Particle& particle,
         spreadReactionChain(handle, oldMat, chainRule, cMin, cMax, sourceRule->chainDepth);
     }
 
-    // 5. Per-reaction charge consumption (e.g. SulfuricAcid reverts to Sulfur after N reactions)
+    // 5. Per-reaction charge consumption (e.g. SulfuricAcid reverts to Sulfur, Glue vanishes at 0)
     if (out.decrementCharge) {
         if (particle.aux1 <= 0) particle.aux1 = static_cast<std::int32_t>(out.defaultCharge);
-        if (--particle.aux1 <= 0 && out.exhaustedMat != Material{}) {
+        if (--particle.aux1 <= 0) {
+            if (out.exhaustedMat != Material{}) {
+                if (particle.solidGroup != 0) detachFromSolidGroup(handle, particle);
+                particle.material = out.exhaustedMat;
+                particle.mass = defaultParticleMass(out.exhaustedMat);
+                particle.compressed = false;
+                particle.aux1 = 0;
+                particle.motionX = particle.motionY = 0.0f;
+                particle.blockedTicks = 0;
+                initGasState(particle);
+                planetoid_.grid.layer(particle.owner).replace(particle.local.x, particle.local.y, handle, out.exhaustedMat);
+                planetoid_.grid.disturb(px, py, particle.owner);
+                ++visualRevision_;
+                return true;
+            }
             if (particle.solidGroup != 0) detachFromSolidGroup(handle, particle);
-            particle.material = out.exhaustedMat;
-            particle.mass = defaultParticleMass(out.exhaustedMat);
-            particle.compressed = false;
-            particle.aux1 = 0;
-            particle.motionX = particle.motionY = 0.0f;
-            particle.blockedTicks = 0;
-            initGasState(particle);
-            planetoid_.grid.layer(particle.owner).replace(particle.local.x, particle.local.y, handle, out.exhaustedMat);
-            planetoid_.grid.disturb(px, py, particle.owner);
+            eraseAt(px, py);
             ++visualRevision_;
             return true;
         }
@@ -932,6 +1047,35 @@ bool Simulation::applyReactionOutcome(ParticleHandle handle, Particle& particle,
                 scheduleUnfused(handle, particle);
                 ++visualRevision_;
                 return true;
+            }
+            return false;
+
+        case ReactionOutcomeKind::FuseSolid:
+            if (particle.solidGroup == 0 && isFuseable(particle.material)) {
+                // Check if already touching an existing fused cluster on the same owner layer.
+                bool touchesCluster = false;
+                int bondX = 0, bondY = 0;
+                bool hasBondNeighbor = false;
+                constexpr Cell dirs[4] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                for (Cell d : dirs) {
+                    const int nx = px + d.x, ny = py + d.y;
+                    if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                    const auto* q = particles_.get(planetoid_.grid.at(nx, ny));
+                    if (!q || q->owner != particle.owner) continue;
+                    if (q->solidGroup != 0) { touchesCluster = true; break; }
+                    if (!hasBondNeighbor && q->membraneId == 0 && isFuseable(q->material)) {
+                        bondX = nx; bondY = ny; hasBondNeighbor = true;
+                    }
+                }
+                // A valid fused solid needs >= 2 connected pixels; if not already touching
+                // a cluster, bond it with an adjacent fuseable neighbor in the same step!
+                if (!touchesCluster && !hasBondNeighbor) return false;
+                if (fuseExisting(px, py)) {
+                    if (!touchesCluster && hasBondNeighbor) fuseExisting(bondX, bondY);
+                    planetoid_.grid.layer(particle.owner).disturb(particle.local.x, particle.local.y);
+                    planetoid_.grid.disturb(px, py, particle.owner);
+                    return true;
+                }
             }
             return false;
 
@@ -1067,6 +1211,71 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
         if (!isGas(particle.material)) return false;
     }
 
+    // 1b. Sponge absorption & heat/blast squeeze-out (works identically for loose & fused Sponge).
+    if (particle.material == Material::Sponge) {
+        const int px = particle.x(), py = particle.y();
+        const int cap = particle.aux1 > 0 ? particle.aux1 : spongeCapacity_;
+        constexpr Cell dirs[4] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        const bool squeeze = particle.aux0 > 0 &&
+            (particle.temperature >= 100.0f || std::abs(pressure_.sample(px, py).p) >= 6.0f);
+        if (squeeze) {
+            const Material stored = (particle.phaseOrigin != Material{}) ? particle.phaseOrigin : Material::Water;
+            const std::size_t start = rng_() % 4U;
+            for (std::size_t i = 0; i < 4U; ++i) {
+                const Cell d = dirs[(start + i) % 4U];
+                const int nx = px + d.x, ny = py + d.y;
+                if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                const ParticleHandle occ = planetoid_.grid.at(nx, ny);
+                if (occ) {
+                    const auto* oq = particles_.get(occ);
+                    if (!oq || !isFreeGas(*oq)) continue;
+                    displaceFreeGasAt(nx, ny, stored);
+                    if (planetoid_.grid.at(nx, ny)) continue;
+                }
+                if (spawn(stored, nx, ny)) {
+                    if (auto* spawned = particles_.get(planetoid_.grid.at(nx, ny))) {
+                        spawned->temperature = std::min(particle.temperature, 95.0f);
+                    }
+                    --particle.aux0;
+                    particle.mass = std::max(0.6f, particle.mass - 0.5f);
+                    if (particle.aux0 <= 0) { particle.aux0 = 0; particle.phaseOrigin = {}; }
+                    planetoid_.grid.layer(particle.owner).disturb(particle.local.x, particle.local.y);
+                    ++visualRevision_;
+                    return false;
+                }
+            }
+            return false;
+        }
+        if (particle.aux0 < cap && particle.temperature < 90.0f && (rng_() % 100U) < 35U) {
+            const std::size_t start = rng_() % 4U;
+            for (std::size_t i = 0; i < 4U; ++i) {
+                const Cell d = dirs[(start + i) % 4U];
+                const int nx = px + d.x, ny = py + d.y;
+                if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                const ParticleHandle nh = planetoid_.grid.at(nx, ny);
+                if (!nh) continue;
+                const auto* q = particles_.get(nh);
+                if (!q || q->membraneId != 0) continue;
+                const bool absorbable = (q->material == Material::Water || q->material == Material::Brine ||
+                                         q->material == Material::Oil || q->material == Material::SulfuricAcid ||
+                                         q->material == Material::Soap || q->material == Material::Glue ||
+                                         q->material == Material::Mercury);
+                if (!absorbable) continue;
+                if (particle.aux0 > 0 && particle.phaseOrigin != Material{} && q->material != particle.phaseOrigin) continue;
+                const Material absorbedMat = q->material;
+                if (eraseAt(nx, ny)) {
+                    particle.phaseOrigin = absorbedMat;
+                    ++particle.aux0;
+                    particle.mass += 0.5f;
+                    planetoid_.grid.layer(particle.owner).disturb(particle.local.x, particle.local.y);
+                    ++visualRevision_;
+                    return false;
+                }
+            }
+        }
+        return false;
+    }
+
     // 2. O(1) fast-path: non-reactive materials return immediately (~1 ns).
     const int slot = materialId(particle.material) + MatIndexOffset;
     if (slot < 0 || slot >= MatIndexSpan) return false;
@@ -1107,10 +1316,15 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
             if (!h2) continue;
         }
 
+        bool r1Applied = true;
         if (h1) {
             if (Particle* p1 = particles_.get(h1)) {
-                applyReactionOutcome(h1, *p1, rule.reagent1.outcome, nullptr);
+                r1Applied = applyReactionOutcome(h1, *p1, rule.reagent1.outcome, nullptr);
             }
+        }
+        // Never expend Glue charges if FuseSolid failed to form a bond (e.g. isolated grain).
+        if (rule.reagent1.outcome.kind == ReactionOutcomeKind::FuseSolid && !r1Applied) {
+            continue;
         }
         if (h2) {
             if (Particle* p2 = particles_.get(h2)) {

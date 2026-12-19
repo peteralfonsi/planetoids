@@ -581,6 +581,154 @@ int main() {
         CHECK(n2 >= 1 && h2o >= 1);
     }
 
-    std::cout << "All 20 reaction system checks passed!\n";
+    // 21. Glue fuses nearby loose powders within radius 2, vanishes after 4 charges, and converts to Oil at 100 C.
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(123); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        // Place a 7x5 patch of loose Sand with 2 Glue droplets embedded in the middle
+        for (int dy = -2; dy <= 2; ++dy) {
+            for (int dx = -3; dx <= 3; ++dx) {
+                if ((dx == 0 && dy == 0) || (dx == 1 && dy == 0)) continue;
+                s.spawn(Material::Sand, 64 + dx, 64 + dy);
+            }
+        }
+        s.spawn(Material::Glue, 64, 64);
+        s.spawn(Material::Glue, 65, 64);
+        for (int t = 0; t < 120; ++t) s.step();
+        int fusedSand = 0, glueLeft = 0;
+        for (auto h : s.particles().activeHandles()) {
+            if (const auto* p = s.particles().get(h)) {
+                if (p->material == Material::Sand && p->solidGroup != 0) ++fusedSand;
+                if (p->material == Material::Glue) ++glueLeft;
+            }
+        }
+        CHECK(fusedSand >= 8); // 2 Glue pixels * 4 charges -> >= 8 Sand pixels fused!
+        CHECK(glueLeft == 0);  // Both glue pixels exhausted their 4 charges and vanished!
+
+        // Separate Glue heated to 120 C converts into Oil
+        s.spawn(Material::Glue, 20, 20);
+        s.setTemperature(20, 20, 120.0f);
+        for (int t = 0; t < 5; ++t) s.step();
+        const auto* hot = s.particles().get(s.planetoid().grid.at(20, 20));
+        CHECK(hot && hot->material == Material::Oil);
+    }
+
+    // 22. Glue never expends charges on already-fused solids.
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(124); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        for (int dx = 0; dx < 4; ++dx) s.spawnFused(Material::Sand, 62 + dx, 64);
+        s.spawn(Material::Glue, 64, 63);
+        for (int t = 0; t < 60; ++t) s.step();
+        int glueLeft = 0;
+        for (auto h : s.particles().activeHandles())
+            if (const auto* p = s.particles().get(h); p && p->material == Material::Glue) ++glueLeft;
+        CHECK(glueLeft == 1);
+    }
+
+    // 23. Sponge absorbs Water up to configurable capacity, gains mass, and squeezes it out when heated > 100 C.
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(125); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        s.setSpongeCapacity(12);
+        s.spawn(Material::Sponge, 64, 64);
+        for (int dy = -2; dy <= 2; ++dy)
+            for (int dx = -2; dx <= 2; ++dx)
+                if (dx != 0 || dy != 0) s.spawn(Material::Water, 64 + dx, 64 + dy);
+        for (int t = 0; t < 120; ++t) s.step();
+        const auto* sp = s.particles().get(s.planetoid().grid.at(64, 64));
+        CHECK(sp && sp->material == Material::Sponge);
+        CHECK(sp->aux0 >= 3 && sp->aux0 <= 12);
+        const int absorbed = sp->aux0;
+        // Heat Sponge to 120 C -> squeezes Water back out!
+        s.setTemperature(64, 64, 120.0f);
+        for (int t = 0; t < 40; ++t) s.step();
+        sp = s.particles().get(s.planetoid().grid.at(64, 64));
+        CHECK(sp && sp->aux0 < absorbed);
+    }
+
+    // 24. Phosphor absorbs lower-energy photons (>530 nm) and immediately emits 530 nm green photon at configured weight.
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(126); s.setRadiationEnabled(true); s.setHeatConductivityScale(0);
+        s.setPhosphorWavelength(530.0);
+        s.setPhosphorWeight(25.0);
+        s.spawn(Material::Phosphor, 64, 64);
+        // Send a 1060 nm (half-energy) photon with weight 60 -> enough energy for 1x 530 nm weight-25 photon!
+        s.spawnPhoton(58, 64, 4.0, 0.0, 1060.0, 60.0);
+        bool sawGreenEmit = false;
+        for (int t = 0; t < 10; ++t) {
+            s.step();
+            for (const auto& ph : s.photons()) {
+                if (std::abs(ph.wavelength - 530.0) < 1.0 && std::abs(ph.weight - 25.0) < 1e-3) {
+                    sawGreenEmit = true;
+                }
+            }
+            if (sawGreenEmit) break;
+        }
+        CHECK(sawGreenEmit);
+    }
+
+    // 25. Directional Mirror reflects a 45-degree photon specularly across the mirror surface normal.
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(127); s.setRadiationEnabled(true); s.setHeatConductivityScale(0);
+        // Horizontal mirror bar at y = 64..65
+        for (int dx = -10; dx <= 10; ++dx) {
+            s.spawnFused(Material::Mirror, 64 + dx, 64);
+            s.spawnFused(Material::Mirror, 64 + dx, 65);
+        }
+        // Incoming photon heading down-right (+3, +3) toward (64, 64)
+        s.spawnPhoton(58, 58, 3.0, 3.0, 500.0, 10.0);
+        bool reflectedUpRight = false;
+        for (int t = 0; t < 8; ++t) {
+            s.step();
+            for (const auto& ph : s.photons()) {
+                if (ph.vx > 1.5 && ph.vy < -1.5) reflectedUpRight = true;
+            }
+            if (reflectedUpRight) break;
+        }
+        CHECK(reflectedUpRight);
+    }
+
+    // 26. Fuse steady burn, Mercury density (8.0), and Salt + Water/Ice -> Brine -> Steam + Salt.
+    {
+        CHECK(std::abs(properties(Material::Mercury).density - 8.0f) < 0.01f);
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(128); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        // Fuse line lit at left end
+        for (int dx = 0; dx < 8; ++dx) s.spawnFused(Material::Fuse, 20 + dx, 30);
+        s.spawn(Material::Fire, 19, 30);
+        s.spawn(Material::Fire, 20, 29);
+        // Salt + Water -> Brine, Salt + Ice -> Brine
+        s.spawn(Material::Salt, 60, 60); s.spawn(Material::Water, 61, 60);
+        s.spawn(Material::Salt, 60, 70); s.spawn(Material::Ice, 61, 70);
+        for (int t = 0; t < 90; ++t) s.step();
+        int fuseLeft = 0, brineCount = 0;
+        for (auto h : s.particles().activeHandles()) {
+            if (const auto* p = s.particles().get(h)) {
+                if (p->material == Material::Fuse) ++fuseLeft;
+                if (p->material == Material::Brine) ++brineCount;
+            }
+        }
+        CHECK(fuseLeft < 8);
+        CHECK(brineCount >= 2);
+        // Boiling Brine produces Steam and precipitates Salt
+        for (int dx = 0; dx < 20; ++dx) {
+            s.spawn(Material::Brine, 80 + dx, 80);
+            s.setTemperature(80 + dx, 80, 130.0f);
+        }
+        for (int t = 0; t < 10; ++t) s.step();
+        int steam = 0, salt = 0;
+        for (auto h : s.particles().activeHandles()) {
+            if (const auto* p = s.particles().get(h)) {
+                if (p->material == Material::Steam) ++steam;
+                if (p->material == Material::Salt) ++salt;
+            }
+        }
+        CHECK(steam >= 5 && salt >= 1);
+    }
+
+    std::cout << "All 26 reaction system checks passed!\n";
     return 0;
 }

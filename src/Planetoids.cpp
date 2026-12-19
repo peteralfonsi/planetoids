@@ -301,7 +301,7 @@ PlanetRecipe makePlanetRecipe(std::mt19937& rng, bool isMoon, float maxMass = 10
     if (rec.ocean.enabled) {
         const unsigned lr = rng() % 100U;
         if (lr < 80U) {
-            rec.ocean.material = Material::Water;
+            rec.ocean.material = ((rng() % 100U) < 10U) ? Material::Brine : Material::Water;
         } else if (lr < 90U) {
             rec.ocean.material = Material::Oil;
         } else {
@@ -386,19 +386,22 @@ PlanetRecipe makePlanetRecipe(std::mt19937& rng, bool isMoon, float maxMass = 10
     rec.stripes.count = 2 + int(rng() % 4U);
     rec.stripes.paletteSize = 5;
     for (int k = 0; k < 5; ++k) {
-        if (rng() % 100U < 5U) {
+        const unsigned sr = rng() % 100U;
+        if (sr < 5U) {
             rec.stripes.palette[k] = randomCrap[rng() % std::size(randomCrap)];
+        } else if (sr < 13U) {
+            rec.stripes.palette[k] = Material::Salt;
         } else {
             rec.stripes.palette[k] = stripeRocks[(dominant + k) % std::size(stripeRocks)];
         }
     }
 
-    // 8. Core choices: 70% none, 15% iron/gold, 5% heavy meteor, 5% anar shellworld, 5% random heavy crap.
+    // 8. Core choices: 65% none, 15% iron/gold, 5% mercury, 5% heavy meteor, 5% anar shellworld, 5% random heavy crap.
     {
         const unsigned cr = rng() % 100U;
-        if (cr < 70U) {
+        if (cr < 65U) {
             rec.core.style = CoreSpec::Style::None;
-        } else if (cr < 85U) {
+        } else if (cr < 80U) {
             // 1-2 of Iron / Gold
             const unsigned sub = rng() % 3U;
             rec.core.outerRadiusFrac = 0.14f + (rng() % 7U) * 0.01f;
@@ -414,6 +417,11 @@ PlanetRecipe makePlanetRecipe(std::mt19937& rng, bool isMoon, float maxMass = 10
                 rec.core.inner = Material::Gold;
                 rec.core.innerRadiusFrac = rec.core.outerRadiusFrac * 0.45f;
             }
+        } else if (cr < 85U) {
+            // 5% liquid Mercury core
+            rec.core.style = CoreSpec::Style::Single;
+            rec.core.outer = Material::Mercury;
+            rec.core.outerRadiusFrac = 0.14f + (rng() % 7U) * 0.01f;
         } else if (cr < 90U) {
             // 1-2 of heavy meteor elements (Lead, Iridium, Osmium)
             constexpr Material heavyMeteor[] = {Material::Lead, Material::Iridium, Material::Osmium};
@@ -930,7 +938,7 @@ void buildPlanetInto(Simulation& world, const PlanetRecipe& rec, Cell c, std::mt
         const int boulderCount = std::clamp(int(std::lround(float(baseCount) * freqScale)), baseCount, 54);
         constexpr Material boulderMats[] = {
             Material::Basalt, Material::Granite, Material::Olivine,
-            Material::Sandstone, Material::Iron, Material::Obsidian
+            Material::Sandstone, Material::Iron, Material::Obsidian, Material::Salt
         };
         std::vector<Cell> boulderCenters;
         for (int bi = 0; bi < boulderCount; ++bi) {
@@ -975,6 +983,7 @@ void buildPlanetInto(Simulation& world, const PlanetRecipe& rec, Cell c, std::mt
     //    Uses 0.5-cell sub-stepping so angled shafts/tips are strictly 4-connected!
     if (rec.features.quartzCrystals) {
         const int crystalCount = std::clamp(radius / 5, 6, 18);
+        const Material crystalMat = ((rng() % 100U) < 25U) ? Material::Salt : Material::Quartz;
         std::vector<Cell> crystalBases;
         auto drawCrystalShaft = [&](Cell origin, float dxDir, float dyDir, int len, int baseHalfW) {
             const float txDir = -dyDir, tyDir = dxDir;
@@ -988,7 +997,7 @@ void buildPlanetInto(Simulation& world, const PlanetRecipe& rec, Cell c, std::mt
                     const float side = float(w2) * 0.5f;
                     const int wx = origin.x + int(std::lround(dxDir * step + txDir * side));
                     const int wy = origin.y + int(std::lround(dyDir * step + tyDir * side));
-                    placeFused(Material::Quartz, wx, wy);
+                    placeFused(crystalMat, wx, wy);
                 }
             }
         };
@@ -1633,9 +1642,13 @@ void Simulation::seedPlanetoids(std::uint32_t seed) {
                 }
                 if (!clear) continue;
 
-                const Material mat = ((gen() % 100U) < 50U)
+                Material mat = ((gen() % 100U) < 50U)
                     ? rockAsteroids[gen() % std::size(rockAsteroids)]
                     : wildAsteroids[gen() % std::size(wildAsteroids)];
+                // Make Bremsstrahlite asteroids ~5x rarer so they remain a special surprise.
+                if (mat == Material::Bremsstrahlite && (gen() % 5U) != 0U) {
+                    mat = rockAsteroids[gen() % std::size(rockAsteroids)];
+                }
                 const float temp = thermalProperties(mat).dispenseTemperature;
                 const float bRad = randRange(gen, 2.2f, 5.2f);
                 const float phase = randRange(gen, 0.f, 6.283185f);

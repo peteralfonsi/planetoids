@@ -29,7 +29,9 @@ ParticleHandle ParticlePool::create(Material material, int x, int y, std::uint32
     particle.blockedTicks = 0;
     particle.displacedPowder = false;
     particle.compressed = false;
+    particle.membraneShell = false;
     particle.solidGroup = 0;
+    particle.membraneId = 0;
     particle.lastPowderSwap = 0;
     particle.nextWaterSink = 0;
     particle.vx = 0.0f;
@@ -45,7 +47,7 @@ ParticleHandle ParticlePool::create(Material material, int x, int y, std::uint32
     particle.lifetime = 0;
     particle.visualSeed = visualSeed;
     particle.aux0 = 0;
-    particle.aux1 = 0;
+    particle.aux1 = (material == Material::SulfuricAcid || material == Material::Glue) ? 4 : 0;
     particle.alive = true;
     if (particle.generation == 0) particle.generation = 1;
 

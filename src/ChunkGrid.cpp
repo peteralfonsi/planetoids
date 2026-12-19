@@ -346,9 +346,12 @@ bool ChunkGrid::updateSleep(int reach, bool wakeAll, bool* wokeAny) {
         c->quiet = wake ? 0 : std::min(c->quiet + 1, SleepTicks);
         const bool nowAsleep = c->quiet >= SleepTicks;
         const bool hasGas = c->gasCount > 0;
-        const bool wokeChunk = (asleep && !nowAsleep) || (nowAsleep && !c->hadGas && hasGas);
+        // Only treat a chunk wake as urgent when it actually holds particles to schedule;
+        // empty chunks waking up or already-scheduled gas drifting into a sleeping chunk
+        // should never force a full 150k-particle scheduled_ rebuild!
+        const bool wokeChunk = (asleep && !nowAsleep && c->occupied > 0);
         if (wokeChunk && wokeAny) *wokeAny = true;
-        rebuild |= (asleep != nowAsleep) || (nowAsleep && !c->hadGas && hasGas);
+        rebuild |= (asleep != nowAsleep && (c->occupied > 0 || hasGas)) || (nowAsleep && !c->hadGas && hasGas);
         c->hadGas = hasGas;
     }
     // Retire only after neighbors have seen all changes. An empty chunk

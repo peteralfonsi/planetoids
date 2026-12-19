@@ -347,6 +347,84 @@ void Simulation::advanceRadiation() {
             if(!mh) continue;
             auto* matter=particles_.get(mh);
             if(!matter) continue;
+            // Directional specular reflection for Mirror pixels using local 5x5 surface normal.
+            if (matter->material == Material::Mirror && nextUnit() < 0.98) {
+                double nxSum = 0.0, nySum = 0.0;
+                for (int ndy = -2; ndy <= 2; ++ndy) {
+                    for (int ndx = -2; ndx <= 2; ++ndx) {
+                        if (ndx == 0 && ndy == 0) continue;
+                        const int qx = x + ndx, qy = y + ndy;
+                        if (qx < 0 || qx >= worldW || qy < 0 || qy >= worldH) continue;
+                        const ParticleHandle nh = fastAt(qx, qy);
+                        if (!nh) continue;
+                        const auto* nq = particles_.get(nh);
+                        if (nq && !isFreeGas(*nq)) {
+                            nxSum -= double(ndx);
+                            nySum -= double(ndy);
+                        }
+                    }
+                }
+                double nLen = std::hypot(nxSum, nySum);
+                double normX = 0.0, normY = 0.0;
+                if (nLen > 0.25) {
+                    normX = nxSum / nLen;
+                    normY = nySum / nLen;
+                } else {
+                    // Fallback to incoming DDA face normal if isolated 1-px mirror
+                    normX = (tx - dx >= ty - dy) ? double(-sx) : 0.0;
+                    normY = (tx - dx <  ty - dy) ? double(-sy) : 0.0;
+                    if (normX == 0.0 && normY == 0.0) { normX = -p.vx; normY = -p.vy; }
+                    const double fl = std::max(1e-6, std::hypot(normX, normY));
+                    normX /= fl; normY /= fl;
+                }
+                const double vDotN = p.vx * normX + p.vy * normY;
+                if (vDotN > 0.0) { normX = -normX; normY = -normY; }
+                const double dot = p.vx * normX + p.vy * normY;
+                p.vx = p.vx - 2.0 * dot * normX;
+                p.vy = p.vy - 2.0 * dot * normY;
+                p.x = (x + 0.5) + normX * 1.15;
+                p.y = (y + 0.5) + normY * 1.15;
+                p.trail.push_back({float(p.x), float(p.y), radiationTick_});
+                stopped = true;
+                break;
+            }
+            // Tunable Phosphor: absorbs photons lower-energy than its configured wavelength
+            // (p.wavelength > emitWl) and immediately emits a photon at emitWl with emitWeight
+            // once enough energy has accumulated!
+            if (matter->material == Material::Phosphor) {
+                const double emitWl = matter->aux0 > 0 ? double(matter->aux0) : phosphorWavelength_;
+                const double emitWeight = matter->aux1 > 0 ? double(matter->aux1) : phosphorWeight_;
+                if (p.wavelength > emitWl) {
+                    double& stored = phosphorEnergy_[mh];
+                    stored += p.weight * (PhotonEnergyWavelength / p.wavelength);
+                    const double needed = emitWeight * (PhotonEnergyWavelength / emitWl);
+                    int emitted = 0;
+                    while (stored >= needed && emitted < 4 && photons_.size() < MaxPhotonPixels) {
+                        Cell open[4]; int oc = 0;
+                        for (Cell d : {Cell{1,0}, Cell{-1,0}, Cell{0,1}, Cell{0,-1}}) {
+                            const int ex = x + d.x, ey = y + d.y;
+                            if (ex < 0 || ex >= worldW || ey < 0 || ey >= worldH) continue;
+                            const ParticleHandle eh = fastAt(ex, ey);
+                            if (!eh || (particles_.get(eh) && isFreeGas(*particles_.get(eh)))) open[oc++] = d;
+                        }
+                        const Cell d = oc > 0 ? open[radiationRng_() % oc] : Cell{0, -1};
+                        const double baseA = std::atan2(double(d.y), double(d.x));
+                        const double ang = baseA + (nextUnit() - 0.5) * std::numbers::pi;
+                        if (spawnPhoton(x + d.x, y + d.y,
+                                        std::cos(ang) * settings_.photonSpeed,
+                                        std::sin(ang) * settings_.photonSpeed,
+                                        emitWl, emitWeight)) {
+                            stored -= needed;
+                            ++emitted;
+                        } else {
+                            break;
+                        }
+                    }
+                    if (stored < 1e-12) phosphorEnergy_.erase(mh);
+                    removed = true;
+                    break;
+                }
+            }
             const auto optics=opticalProperties(matter->material);
             if (optics.transmission > 0.0f || optics.scattering > 0.0f) {
                 const double draw=nextUnit();

@@ -77,8 +77,14 @@ enum ReactionId : std::int16_t {
     RxAcidSlurry       = 58, // Acid + Slurry -> 50% CO2 / 50% Water
     RxAcidIce          = 59, // Acid + Ice -> Water
     RxAcidOil          = 60, // Acid + Oil -> 60% Carbon / 40% Smoke
-    // Exotic: Molten Gallium liquid-metal embrittlement of ALL fused solids:
+    // Exotic: Molten Gallium liquid-metal embrittlement, Glue solid fusion, Fuse & Salt/Brine:
     RxGalliumEmbrittle = 61, // MoltenGallium + AnyFusedSolid -> detach into powder
+    RxGlueFuse         = 62, // Glue + AnyUnfusedFuseable -> fuse into solid cluster (consumes charge -> vanish)
+    RxFuseBurn         = 63, // Fuse countdown -> Fire spark (slow steady burn)
+    RxFuseFire         = 64, // Fuse + Fire/Plasma -> ignite slow burn
+    RxFuseHeat         = 65, // Fuse (>=260 C) -> ignite slow burn
+    RxSaltWater        = 66, // Salt + Water -> Brine + Brine
+    RxSaltIce          = 67, // Salt + Ice -> Brine + Brine (melts ice!)
     RxCount
 };
 
@@ -89,6 +95,7 @@ enum class ReactionOutcomeKind : std::uint8_t {
     ArmPending,    // Keep current material, schedule `pendingRuleId` after `delayMin..delayMax` ticks
     TransformArm,  // Change material to `matA` AND schedule `pendingRuleId` after `delayMin..delayMax` ticks
     DetachFused,   // Keep material intact, detach from solidGroup back into loose powder
+    FuseSolid,     // Keep material intact, fuse loose powder into a solidGroup cluster
 };
 
 struct ReactionOutcome {
@@ -118,6 +125,7 @@ enum class ReagentMatch : std::uint8_t {
     Exact,
     FireOrPlasma,
     AnyFusedSolid,
+    AnyUnfusedFuseable,
     AnyAmmonia,
     AnyOxygen,
 };

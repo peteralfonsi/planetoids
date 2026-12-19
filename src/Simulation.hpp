@@ -64,6 +64,12 @@ public:
     void advanceRadiation();
     double bremsstrahliteWeight() const { return bremsstrahliteWeight_; }
     void setBremsstrahliteWeight(double value) { if(std::isfinite(value)) bremsstrahliteWeight_=std::clamp(value,.000001,1e9); }
+    int spongeCapacity() const { return spongeCapacity_; }
+    void setSpongeCapacity(int value) { spongeCapacity_ = std::clamp(value, 1, 40); }
+    double phosphorWavelength() const { return phosphorWavelength_; }
+    void setPhosphorWavelength(double value) { if(std::isfinite(value)) phosphorWavelength_ = std::clamp(value, 100.0, 5000.0); }
+    double phosphorWeight() const { return phosphorWeight_; }
+    void setPhosphorWeight(double value) { if(std::isfinite(value)) phosphorWeight_ = std::clamp(value, 1.0, 1e6); }
     void setProfiling(bool enabled) { profilingEnabled_=enabled; }
     const SimulationTimings& timings() const { return timings_; }
     bool setTemperature(int x,int y,float celsius);
@@ -112,9 +118,19 @@ public:
 
     bool spawn(Material material, int x, int y, std::uint32_t seed = 0, Material origin = {});
     bool spawnFused(Material material, int x, int y, std::uint32_t seed = 0, Material origin = {});
+    bool spawnBubble(int cx, int cy, int radius = 7, Material material = Material::Soap);
     void displaceFreeGasAt(int x, int y, Material incoming = {});
     bool fuseExisting(int x, int y);
     void detachFromSolidGroup(ParticleHandle handle, Particle& particle);
+    void detachFromMembrane(ParticleHandle handle, Particle& particle);
+    std::size_t membraneCount() const { return membranes_.size(); }
+    struct MembraneRenderInfo {
+        float cx, cy, rx, ry, angle;
+        int age;
+        std::uint32_t id;
+        Material material;
+    };
+    std::vector<MembraneRenderInfo> membraneRenderList() const;
     void setSolidClusterVelocity(std::uint32_t groupId, float vx, float vy);
     void triggerReaction(ParticleHandle handle, int reactionId, int delayTicks = 0);
     std::size_t solidClusterCount() const { return solidClusters_.size(); }
@@ -164,6 +180,10 @@ private:
     std::vector<Photon> photons_;
     std::vector<ParticleHandle> radioactiveHandles_;
     double bremsstrahliteWeight_=1.;
+    int spongeCapacity_ = 15;
+    double phosphorWavelength_ = 530.0; // Default green emission (nm)
+    double phosphorWeight_ = 25.0;      // Default packet count per emission
+    std::unordered_map<ParticleHandle, double> phosphorEnergy_;
     void emitRadioactive();
     void consumeEmission(ParticleHandle h);
     std::uint64_t radiationTick_ = 0;
@@ -231,6 +251,33 @@ private:
     };
     std::vector<SolidCluster> solidClusters_;
     std::uint32_t nextSolidGroup_ = 1;
+    struct Membrane {
+        std::uint32_t id = 0;
+        Material material = Material::Soap;
+        std::vector<ParticleHandle> shell;
+        std::vector<ParticleHandle> cargo;
+        float cx = 0.0f, cy = 0.0f;
+        int radius = 7;
+        float vx = 0.0f, vy = 0.0f;
+        float carryX = 0.0f, carryY = 0.0f;
+        float aspect = 1.0f;      // Squishy ellipse ratio (>1 stretched along squishAngle)
+        float aspectVel = 0.0f;   // Harmonic spring velocity for jiggle
+        float squishAngle = 0.0f; // Orientation of ellipse major axis (radians)
+        float wanderAngle = 0.0f; // Smooth interplanetary meandering heading
+        std::uint64_t originBody = 0; // Persistent GravityGrid::body ID where this bubble formed
+        std::size_t initialShellCount = 0;
+        std::size_t conservedShellMass = 0;
+        int age = 0;
+    };
+    std::vector<Membrane> membranes_;
+    std::vector<ParticleHandle> membraneLiquidPool_;
+    std::uint32_t nextMembraneId_ = 1;
+    bool hasMembraneLiquid_ = false;
+    void popMembrane(Membrane& m);
+    bool tryShiftMembrane(Membrane& m, int dx, int dy);
+    void reshapeMembrane(Membrane& m);
+    void tryNucleateMembranes();
+    void updateMembranes();
     SolidCluster* findSolidCluster(std::uint32_t id);
     void updateSolids();
     void scheduleUnfused(ParticleHandle handle, const Particle& particle);

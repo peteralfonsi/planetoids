@@ -320,6 +320,9 @@ void Simulation::updatePhases() {
             }
         } else if (original == Material::Obsidian && p.temperature > spec.heatPoint) {
             result = ((rng_() % 100U) < 70U) ? Material::Lava : Material::MoltenGlass;
+        } else if (original == Material::Brine && p.temperature > spec.heatPoint) {
+            // Boiling Brine precipitates Salt crystals (~25% direct Salt, ~75% Steam).
+            result = ((rng_() % 100U) < 25U) ? Material::Salt : Material::Steam;
         } else if (spec.heatInto != Material{} && p.temperature > spec.heatPoint) result = spec.heatInto;
         else if (spec.coolInto != Material{} && p.temperature < spec.coolPoint) result = spec.coolInto;
         if (result == original) continue;
@@ -338,6 +341,7 @@ void Simulation::updatePhases() {
         p.failedSurface = p.failedSort = 0;
         const ParticleHandle h = makeHandle(static_cast<std::uint32_t>(idx), p.generation);
         if (p.solidGroup != 0 && !isPowderMaterial(result)) detachFromSolidGroup(h, p);
+        if (p.membraneId != 0 && p.membraneShell && result != original) detachFromMembrane(h, p);
         auto& layer = planetoid_.grid.layer(p.owner);
         layer.replace(p.local.x, p.local.y, h, result);
         planetoid_.grid.disturb(p.x(), p.y(), p.owner);

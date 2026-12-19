@@ -102,28 +102,53 @@ void drawBlackbodyAuras(const sim::Simulation& world,PixelWindow window,float zo
     const float left=window.left,top=window.top;
     const float right=left+window.width*window.stride,bottom=top+window.height*window.stride;
     const float margin=std::max(8.f,8.f/zoom);
-    static std::unordered_map<std::uint64_t,HotRegion> regions;
-    regions.clear();
+    const int minGx=int(std::floor((left-margin)/spacing));
+    const int minGy=int(std::floor((top-margin)/spacing));
+    const int maxGx=int(std::floor((right+margin)/spacing));
+    const int maxGy=int(std::floor((bottom+margin)/spacing));
+    const int gw=std::max(1,maxGx-minGx+1);
+    const int gh=std::max(1,maxGy-minGy+1);
+    const std::size_t gridCells=std::size_t(gw)*std::size_t(gh);
+    // Flat reusable viewport grid (zero unordered_map heap allocations per frame).
+    static std::vector<HotRegion> grid;
+    static std::vector<int> used;
+    if(grid.size()<gridCells) grid.assign(gridCells,HotRegion{0.f,0.f,0.f});
+    used.clear();
     const auto& slots=world.particles().slots();
     const auto& grids=world.field().grids;
     for(const auto& p:slots) {
         if(!p.alive || p.temperature<=525.f) continue;
         const float x=p.x()+.5f,y=p.y()+.5f;
         if(x<left-margin || x>right+margin || y<top-margin || y>bottom+margin) continue;
-        const auto key=(std::uint64_t(unsigned(p.x()/spacing))<<32)|unsigned(p.y()/spacing);
-        auto [it,inserted]=regions.try_emplace(key,HotRegion{x,y,p.temperature});
-        if(!inserted && p.temperature>it->second.temperature) it->second={x,y,p.temperature};
-        if(interpolate && (inserted || it->second.temperature==p.temperature) && p.owner>=0) {
-            const auto off=grids[p.owner].displayOffset();
-            it->second.x=x+off.x; it->second.y=y+off.y;
+        const int gx=int(std::floor(float(p.x())/spacing))-minGx;
+        const int gy=int(std::floor(float(p.y())/spacing))-minGy;
+        if(gx<0 || gx>=gw || gy<0 || gy>=gh) continue;
+        const int idx=gy*gw+gx;
+        auto& cell=grid[idx];
+        if(cell.temperature==0.f) {
+            used.push_back(idx);
+            cell={x,y,p.temperature};
+            if(interpolate && p.owner>=0) {
+                const auto off=grids[p.owner].displayOffset();
+                cell.x+=off.x; cell.y+=off.y;
+            }
+        } else if(p.temperature>cell.temperature) {
+            cell={x,y,p.temperature};
+            if(interpolate && p.owner>=0) {
+                const auto off=grids[p.owner].displayOffset();
+                cell.x+=off.x; cell.y+=off.y;
+            }
         }
     }
-    if(regions.empty()) return;
+    if(used.empty()) return;
     static std::vector<HotRegion> visible;
     visible.clear();
-    visible.reserve(regions.size());
-    for(const auto& [key,region]:regions) { (void)key; visible.push_back(region); }
-    constexpr std::size_t budget=2500;
+    visible.reserve(used.size());
+    for(int idx:used) {
+        visible.push_back(grid[idx]);
+        grid[idx].temperature=0.f;
+    }
+    constexpr std::size_t budget=2000;
     if(visible.size()>budget) {
         std::nth_element(visible.begin(),visible.begin()+budget,visible.end(),[](const auto& a,const auto& b) {
             return a.temperature>b.temperature;
@@ -145,11 +170,23 @@ void drawBlackbodyAuras(const sim::Simulation& world,PixelWindow window,float zo
 
 void drawGasAuras(const sim::Simulation& world,PixelWindow window,float zoom,bool interpolate,unsigned frame,Texture2D aura) {
     (void)frame;
+    if(world.planetoid().grid.gasCount()==0) return;
     struct GasRegion { float x,y; float r,g,b; int count; bool fire; };
-    const int spacing=std::max(4,int(std::ceil(8.f/zoom)));
     const float left=window.left,top=window.top;
     const float right=left+window.width*window.stride,bottom=top+window.height*window.stride;
     const float margin=std::max(8.f,8.f/zoom);
+    int spacing=std::max(4,int(std::ceil(8.f/zoom)));
+    // Keep the flat viewport grid compact (~<= 2000 cells) upfront to avoid coarsening passes.
+    const float viewW=(right-left)+2.f*margin;
+    const float viewH=(bottom-top)+2.f*margin;
+    while((viewW/float(spacing))*(viewH/float(spacing))>3200.f) spacing*=2;
+    const int minGx=int(std::floor((left-margin)/spacing));
+    const int minGy=int(std::floor((top-margin)/spacing));
+    const int maxGx=int(std::floor((right+margin)/spacing));
+    const int maxGy=int(std::floor((bottom+margin)/spacing));
+    const int gw=std::max(1,maxGx-minGx+1);
+    const int gh=std::max(1,maxGy-minGy+1);
+    const std::size_t gridCells=std::size_t(gw)*std::size_t(gh);
     static constexpr int Offset=-sim::MinMaterialId;
     static const auto baseColors=[] {
         std::array<Color,sim::MaterialCount+Offset> table{};
@@ -157,74 +194,64 @@ void drawGasAuras(const sim::Simulation& world,PixelWindow window,float zoom,boo
             table[i]=grain(static_cast<sim::Material>(i-Offset),1,0);
         return table;
     }();
-    static std::unordered_map<std::uint64_t,GasRegion> regions;
-    regions.clear();
-    const auto& slots=world.particles().slots();
+    static std::vector<GasRegion> grid;
+    static std::vector<int> used;
+    if(grid.size()<gridCells) grid.assign(gridCells,GasRegion{0.f,0.f,0.f,0.f,0.f,0,false});
+    used.clear();
+
+    const auto& pool=world.particles();
     const auto& grids=world.field().grids;
-    for(const auto& p:slots) {
-        if(!p.alive || !sim::isFreeGas(p)) continue;
-        float x=p.x()+.5f,y=p.y()+.5f;
-        if(x<left-margin || x>right+margin || y<top-margin || y>bottom+margin) continue;
-        if(interpolate && p.owner>=0) {
-            const auto off=grids[p.owner].displayOffset();
-            x+=off.x; y+=off.y;
-        }
-        const auto key=(std::uint64_t(unsigned(p.x()/spacing))<<32)|unsigned(p.y()/spacing);
-        const bool isFire=p.material==sim::Material::Fire;
-        Color c=baseColors[static_cast<std::size_t>(sim::materialId(p.material)+Offset)];
-        if(isFire && p.aux0>0) {
-            const float t=std::clamp(float(p.countdown)/float(p.aux0),0.f,1.f);
-            c=t>0.5f ? Color{255,static_cast<unsigned char>(135.f+105.f*(t-0.5f)*2.f),static_cast<unsigned char>(24.f+72.f*(t-0.5f)*2.f),200}
-                     : Color{static_cast<unsigned char>(202.f+53.f*t*2.f),static_cast<unsigned char>(34.f+101.f*t*2.f),20,175};
-        }
-        auto [it,inserted]=regions.try_emplace(key,GasRegion{x,y,float(c.r),float(c.g),float(c.b),1,isFire});
-        if(!inserted) {
-            auto& reg=it->second;
-            reg.x+=x; reg.y+=y; reg.r+=c.r; reg.g+=c.g; reg.b+=c.b; ++reg.count;
-            reg.fire |= isFire;
-        }
+    // Chunk-culled traversal: skip all solid/powder chunks with gasCount==0 and all off-screen chunks!
+    auto scanLayer=[&](const sim::ChunkGrid& layer,sim::Vec2 dispOff) {
+        layer.regions([&](const sim::ChunkGrid::Region& r) {
+            if(r.gasCount==0) return;
+            const float wx0=float(r.x+layer.offset.x)+dispOff.x;
+            const float wy0=float(r.y+layer.offset.y)+dispOff.y;
+            if(wx0+float(sim::ChunkGrid::ChunkSize)<left-margin || wx0>right+margin ||
+               wy0+float(sim::ChunkGrid::ChunkSize)<top-margin || wy0>bottom+margin) return;
+            r.each([&](int,int,sim::ParticleHandle h) {
+                const auto* p=pool.get(h);
+                if(!p || !sim::isGas(p->material) || p->compressed) return;
+                const float x=p->x()+.5f+dispOff.x, y=p->y()+.5f+dispOff.y;
+                if(x<left-margin || x>right+margin || y<top-margin || y>bottom+margin) return;
+                const int gx=int(std::floor(float(p->x())/spacing))-minGx;
+                const int gy=int(std::floor(float(p->y())/spacing))-minGy;
+                if(gx<0 || gx>=gw || gy<0 || gy>=gh) return;
+                const int idx=gy*gw+gx;
+                const bool isFire=p->material==sim::Material::Fire;
+                Color c=baseColors[static_cast<std::size_t>(sim::materialId(p->material)+Offset)];
+                if(isFire && p->aux0>0) {
+                    const float t=std::clamp(float(p->countdown)/float(p->aux0),0.f,1.f);
+                    c=t>0.5f ? Color{255,static_cast<unsigned char>(135.f+105.f*(t-0.5f)*2.f),static_cast<unsigned char>(24.f+72.f*(t-0.5f)*2.f),200}
+                             : Color{static_cast<unsigned char>(202.f+53.f*t*2.f),static_cast<unsigned char>(34.f+101.f*t*2.f),20,175};
+                }
+                auto& reg=grid[idx];
+                if(reg.count==0) {
+                    used.push_back(idx);
+                    reg={x,y,float(c.r),float(c.g),float(c.b),1,isFire};
+                } else {
+                    reg.x+=x; reg.y+=y; reg.r+=c.r; reg.g+=c.g; reg.b+=c.b; ++reg.count;
+                    reg.fire |= isFire;
+                }
+            });
+        });
+    };
+    scanLayer(world.planetoid().grid.free,{});
+    for(const auto& g:grids) {
+        scanLayer(*g.local,interpolate ? g.displayOffset() : sim::Vec2{});
     }
-    if(regions.empty()) return;
-    // Never drop regions with a stride (which punches patchy dark holes at
-    // intermediate zoom). Instead, coarsen the region grid if needed so every
-    // gas region is drawn with smooth overlapping coverage.
-    int drawSpacing = spacing;
-    static std::unordered_map<std::uint64_t,GasRegion> coarse;
-    const auto* activeRegions = &regions;
-    while (activeRegions->size() > 2200) {
-        drawSpacing *= 2;
-        coarse.clear();
-        for (const auto& [k, reg] : *activeRegions) {
-            const float inv = 1.f / float(reg.count);
-            const int gx = int(reg.x * inv) / drawSpacing;
-            const int gy = int(reg.y * inv) / drawSpacing;
-            const auto ck = (std::uint64_t(unsigned(gx)) << 32) | unsigned(gy);
-            auto [it, ins] = coarse.try_emplace(ck, reg);
-            if (!ins) {
-                auto& dst = it->second;
-                dst.x += reg.x; dst.y += reg.y;
-                dst.r += reg.r; dst.g += reg.g; dst.b += reg.b;
-                dst.count += reg.count;
-                dst.fire |= reg.fire;
-            }
-        }
-        if (activeRegions == &regions) {
-            regions.swap(coarse);
-        } else {
-            regions.swap(coarse);
-            activeRegions = &regions;
-        }
-    }
-    const float maxCellGas=float(drawSpacing*drawSpacing);
-    for(const auto& [key,region]:*activeRegions) {
-        (void)key;
+    if(used.empty()) return;
+    const float maxCellGas=float(spacing*spacing);
+    for(int idx:used) {
+        const auto region=grid[idx];
+        grid[idx].count=0;
         const float inv=1.f/float(region.count);
         const float cx=region.x*inv, cy=region.y*inv;
         const Color avg{static_cast<unsigned char>(region.r*inv),
                         static_cast<unsigned char>(region.g*inv),
                         static_cast<unsigned char>(region.b*inv),255};
         const float density=std::clamp(float(region.count)/std::max(1.f,maxCellGas*0.45f),0.f,1.f);
-        const float radius=std::max(region.fire ? 6.8f : 8.0f, float(drawSpacing)*1.65f);
+        const float radius=std::max(region.fire ? 6.8f : 8.0f, float(spacing)*1.65f);
         const float opacity=region.fire ? (0.34f + 0.24f*density) : (0.16f + 0.26f*std::sqrt(density));
         DrawTexturePro(aura,{0,0,float(aura.width),float(aura.height)},
                        {cx-radius,cy-radius,2*radius,2*radius},{0,0},0,Fade(avg,opacity));
@@ -624,7 +651,7 @@ void drawStarfield(Texture2D clouds,const Camera2D& camera,int width,int height)
 int main() {
     SetTraceLogLevel(LOG_WARNING);
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
-    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.21.6");
+    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.22.5");
     SetExitKey(KEY_NULL);
     SetWindowMinSize(670, 604);
     SetTargetFPS(60);
@@ -876,6 +903,7 @@ int main() {
         if(leftPress && held && palette.planetTool()) simulation.placePlanetoid(int(cursor.x),int(cursor.y));
         if(leftPress && held && palette.boulderTool()) simulation.spawnBoulder(int(cursor.x),int(cursor.y),palette.boulderMaterial(),palette.boulderSize());
         if(leftPress && held && palette.crystalTool()) simulation.spawnCrystal(int(cursor.x),int(cursor.y),palette.crystalMaterial(),palette.crystalSize());
+        if(leftPress && held && palette.soapBubbleActive()) simulation.spawnBubble(int(cursor.x),int(cursor.y),palette.soapBubbleSize(),sim::Material::Soap);
         const auto applyThermal=[&] {
             if(!held || !palette.thermalSign()) return;
             const int cx=int(std::floor(cursor.x)),cy=int(std::floor(cursor.y));
@@ -1028,8 +1056,11 @@ int main() {
             const double right=left+window.width*window.stride,bottom=top+window.height*window.stride;
             // Select the shortest wavelengths first when the trail budget is
             // exceeded; photon energy per packet is proportional to 1/lambda.
-            std::vector<std::size_t> trails;
-            if(views.current==View::Temperature) {
+            static std::vector<std::size_t> trails;
+            static std::vector<std::uint8_t> selectedTrail;
+            trails.clear();
+            const bool showTrails = (views.current==View::Temperature);
+            if(showTrails) {
                 for(std::size_t i=0;i<photons.size();++i) {
                     const auto& p=photons[i];
                     if(p.x>=left-1920 && p.y>=top-1920 && p.x<=right+1920 && p.y<=bottom+1920) trails.push_back(i);
@@ -1040,19 +1071,17 @@ int main() {
                     });
                     trails.resize(2500);
                 }
+                selectedTrail.assign(photons.size(), 0);
+                for(auto i:trails) selectedTrail[i]=1;
             }
-            std::vector<bool> selectedTrail(photons.size());
-            for(auto i:trails) selectedTrail[i]=true;
             int highEnergyGlows=0;
             for(std::size_t index=0;index<photons.size();++index) {
                 const auto& photon=photons[index];
-                if(photon.wavelength>=780 && !debugPanel.infrared && views.current!=View::Temperature) continue;
+                if(photon.wavelength>=780 && !debugPanel.infrared && !showTrails) continue;
                 const bool inView=photon.x>=left-4 && photon.y>=top-4 && photon.x<=right+4 && photon.y<=bottom+4;
-                // A fast photon can leave a visible trail even after its head
-                // has moved off screen; 1,920 is 120 ticks at max speed 16.
-                const bool trailNear=photon.x>=left-1920 && photon.y>=top-1920 &&
+                const bool drawTrail=showTrails && selectedTrail[index] &&
+                                     photon.x>=left-1920 && photon.y>=top-1920 &&
                                      photon.x<=right+1920 && photon.y<=bottom+1920;
-                const bool drawTrail=selectedTrail[index] && trailNear;
                 const bool drawPixel=inView && index%pixelStride==0;
                 if(!drawTrail && !drawPixel) continue;
                 const auto color=photonColor(photon.wavelength);
@@ -1193,9 +1222,9 @@ int main() {
                     DrawRectangle(hx-4,hy-2,width(hint,17)+8,21,Color{12,17,29,220});
                     label(hint,hx,hy,TextMuted,17);
                 }
-                if (allowed && (erasing || (!sign && !palette.pushing() && !palette.stopping() && !palette.planetTool() && !palette.meteorTool() && !palette.cometTool() && !palette.boulderTool() && !palette.crystalTool() && !palette.thermalSign() && !palette.pressureSign() && !palette.windTool() && !shift && painting))) {
+                if (allowed && (erasing || (!sign && !palette.pushing() && !palette.stopping() && !palette.planetTool() && !palette.meteorTool() && !palette.cometTool() && !palette.boulderTool() && !palette.crystalTool() && !palette.soapBubbleActive() && !palette.thermalSign() && !palette.pressureSign() && !palette.windTool() && !shift && painting))) {
                     brush.stroke(simulation, palette.paintMaterial(), erasing, cellX, cellY, brushRadius, palette.mixing(),palette.paintOrigin(),palette.photonTool(),
-                                 palette.setTemperatureTool(),palette.targetTemperature(),palette.photonWeight(),palette.fusedSelected());
+                                 palette.setTemperatureTool(),palette.targetTemperature(),palette.photonWeight(),palette.fusedSelected(),palette.photonBeam());
                     if(!erasing && paused && palette.setTemperatureTool()) simulation.updatePhases();
                     stroked = true;
                 }

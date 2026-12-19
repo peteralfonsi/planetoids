@@ -84,7 +84,7 @@ inline void rasterize(std::vector<Color>& pixels, const sim::Simulation& world, 
         if(incandescent && !temperature && p->material!=sim::Material::Fire) c=blackbodyTint(c,p->temperature);
         if (x >= 0 && x < w * stride && y >= 0 && y < h * stride) {
             auto& dst = pixels[(y / stride) * w + x / stride];
-            if (sim::isFreeGas(*p) && !temperature) {
+            if (sim::isGas(p->material) && !p->compressed && !temperature) {
                 // When zoomed out, let free gas render primarily through drawGasAuras
                 // instead of stamping opaque pixels over whole stride blocks.
                 if (stride == 1 && dst.a == 0) dst = c;

@@ -1,5 +1,74 @@
 # Planetoids changelog
 
+## 0.22 Surface tension & membranes
+
+### 0.22.5
+
+- **`Sleep / schedule` & `Draw + input` performance optimizations** (`src/ChunkGrid.cpp`, `src/Membrane.cpp`, `src/Simulation.cpp`, `src/main.cpp`):
+  - Prevented empty chunks waking up or already-scheduled gas drifting into sleeping chunks from triggering full 150k-particle `scheduled_` rebuilds, and removed `scheduleDirty_ = true` / per-tick `disturb()` triggers from floating bubbles (using O(1) `scheduleUnfused()` on pop).
+  - Cached the per-chunk skip mask once per tick instead of repeating `chunkQuiet`/`sleeping` lookups twice, and throttled intra-chunk Fisher-Yates shuffles to 1-in-4 ticks on large scenes (chunk order remains randomized every tick).
+  - Replaced per-frame `std::unordered_map` allocations in `drawGasAuras()` and `drawBlackbodyAuras()` with flat reusable 2D viewport grids, added chunk-level culling (`r.gasCount == 0` and off-screen chunk skipping) to `drawGasAuras()`, and eliminated per-frame `selectedTrail` vector allocations in Normal view.
+- **New elements & mechanics (`Glue`, `Sponge`, `Phosphor`, `Fuse`, `Mirror`, `Mercury`, `Salt`, `Brine`)** (`src/Types.hpp`, `src/Palette.hpp`, `src/Reactions.*`, `src/Radiation.cpp`, `src/Thermal.cpp`, `src/ToolEditor.hpp`, `src/Brush.hpp`, `src/Planetoids.cpp`, `tests/reactions.cpp`):
+  - **`Glue` (`GLUE`):** Saturated golden-yellow liquid that fuses loose powders/solids within radius 2 (4 charges, vanishes at 0, never wastes charges on already-fused solids); converts into `Oil` at `100 °C`.
+  - **`Sponge` (`SPONGE`):** Yellowish-brown porous powder/solid that absorbs adjacent liquids (`Water`, `Brine`, `Oil`, `Acid`, `Soap`, `Glue`, `Mercury`) up to a shift-click configurable capacity (`1–40`, default `15`), gains mass, and squeezes them back out when heated `>= 100 °C` or hit by blast pressure.
+  - **`Phosphor` (`PHOSPHOR`):** Tunable glowing crystal in **Radioactive** (shift-click to configure emission wavelength, default `530 nm` green, and packet count, default `25`); absorbs any lower-energy photons (`wavelength > target`) and immediately emits at the configured wavelength/weight once enough energy accumulates.
+  - **`Mirror` (`MIRROR`):** Specular directional optical reflector (98% reflectivity across the local 5×5 surface normal) that bounces photon beams directionally.
+  - **`Fuse` (`FUSE`):** Slow, steady-burning fuseable solid in **Explosives** that burns pixel-by-pixel to ignite explosives on a predictable delay.
+  - **`Mercury` (`MERCURY`):** High-density (`8.0`) liquid metal with high thermal conductivity (`-39 °C` freeze / `357 °C` boil) and a 5% planetoid core chance.
+  - **`Salt` (`SALT`) & `Brine` (`BRINE`):** `Salt` dissolves in `Water` and melts `Ice` into denser, `-20 °C`-freezing `Brine`, which precipitates `Salt` crystals when boiled into `Steam`; added moderate-to-rare `Salt` stripes, `Salt` boulders/crystals, and 10% `Brine` water replacement in planet generation.
+  - **Photon `BEAM 10°` mode:** Added an `ISOTROPIC` / `BEAM 10 deg` toggle to the Photon shift-click modal that fires photons in a 10°-wide cone aimed toward the nearest planetoid.
+
+### 0.22.4
+
+- **Bubble-bubble separation & wider cargo pickup** (`src/Membrane.cpp`, `tests/membranes.cpp`):
+  - Added gentle short-range bubble-bubble repulsion in open space and randomized heading rerolls (`wanderAngle` + separation kick) for both bubbles on collision so colliding bubbles in space never get stuck pushing against each other.
+  - Extended spontaneous nucleation cargo scooping to radius `12 px` (70% chance, `1–4` particles) for both loose powders and non-soap liquids, even for splashed/airborne bubbles near a surface.
+- **Rarer `Bremsstrahlite` asteroids** (`src/Planetoids.cpp`):
+  - Reduced `Bremsstrahlite` asteroid spawn frequency by 5× (~0.33% per asteroid) so they remain a rare treat.
+
+### 0.22.3
+
+- **Origin-aware buoyancy & meandering interplanetary transport** (`src/Membrane.cpp`, `src/Simulation.hpp`, `tests/membranes.cpp`):
+  - Membranes now record the persistent `GravityGrid::body` ID of the planetoid where they formed (`originBody`).
+  - Bubbles remain buoyant on their home planetoid (floating upward into space), but are **not buoyant** inside any *other* planetoid's gravity radius — instead they gently descend onto the foreign world and pop softly on touchdown to deliver their cargo.
+  - In interplanetary space, bubbles now follow a smooth, lazy meandering curve (`wanderAngle`) with a subtle homing bias toward planetoids other than their planet of origin.
+  - Cargo-carrying bubbles now squish rim cargo inward into open interior cells during `reshapeMembrane()` so they continue to oscillate smoothly whenever there is room inside, only skipping a wobble if the interior is packed too full to fit.
+
+### 0.22.2
+
+- **Fixed `Missing layer cell` crash when soap falls onto surfaces** (`src/Membrane.cpp`, `tests/membranes.cpp`):
+  - Fixed displaced particles in `tryShiftMembrane()` and `reshapeMembrane()` being left alive off-grid when all vacated trailing cells were occupied by other pixels of the same moving bubble; any leftover displaced particle is now safely placed in a nearby open cell or destroyed cleanly.
+  - Prevented `tryNucleateMembranes()` from placing a new ring over occupied non-gas cells.
+- **Restored frequent, bounded, mass-conserving ellipse wobble** (`src/Membrane.cpp`, `src/Simulation.hpp`):
+  - Updated `reshapeMembrane()` to use Euclidean signed-distance bands with strict watertight (`adj >= 2`) verification against `conservedShellMass` so ~all bubbles (`radius >= 4`) wobble gently (`rx/ry` bounded in `[0.70, 1.42]`) and can never drift into extreme stretched ellipses or get stuck stretched.
+  - Eliminated soap duplication / trailing soap droplets: temporary perimeter-stretch pixels are cleanly destroyed when a bubble relaxes back toward a circle (or pops) instead of being shed behind as free `Soap`.
+- **Prevented gas cargo from escaping bubbles** (`src/ParticlePool.hpp`, `src/Membrane.cpp`, `src/Density.cpp`, `src/Powder.cpp`, `src/WorldPixels.hpp`, `src/main.cpp`):
+  - Excluded enclosed membrane cargo (`membraneId != 0`) from `isFreeGas()` and density-swap checks so external gases/powders can never swap with or displace gas trapped inside a bubble, while keeping gas-aura rendering intact.
+  - Verified all enclosed cargo stays strictly inside the deformed ellipse during `reshapeMembrane()` so wobbling never extrudes rim cargo outside the shell.
+- **Higher `Soap` thermal inertia & ground-grain cargo scooping** (`src/Types.hpp`, `src/Membrane.cpp`):
+  - Increased `Soap`'s specific heat (`3.6 → 12.0`) and boiling point (`105°C → 180°C`) so low-energy ambient radiation doesn't accidentally boil and pop bubbles.
+  - Bubbles nucleating low near a planet surface now occasionally (~45%) scoop up `1–3` loose powder grains from the ground as zero-G cargo to carry into space.
+
+### 0.22.1
+
+- **Strict hole-popping & clean pool nucleation** (`src/Membrane.cpp`, `tests/membranes.cpp`):
+  - Bubbles now pop immediately back into normal liquid `Soap` if even 1 shell pixel is lost OR if any shell pixel has fewer than 2 8-connected shell neighbors (catching any gap/breach).
+  - Prevented nucleating bubbles from capturing same-material `Soap` from their parent pool as interior cargo, lifted nucleated centers cleanly off the pool (`r + 3`), and let newly launched bubbles glide past stray loose `Soap` droplets instead of getting stuck right after takeoff.
+  - Added local puddle-depth probing in `tryNucleateMembranes()` (shallow calm pools form small `4–6 px` bubbles; deeper pools or wind unlock larger bubbles) and made scattered/airborne `Soap` (e.g. blown by wind) much more likely to form bubbles than calm ground pools.
+- **Squishy ellipse wobble** (`src/Membrane.cpp`, `src/Simulation.hpp`):
+  - Added a harmonic spring-damper ellipse wobble (`aspect`, `aspectVel`, `squishAngle`) + watertight `reshapeMembrane()` so bubbles gently breathe between circle and ellipse, stretch along wind/airflow, and squish-jiggle when bouncing off surfaces without ever opening gaps in the ring.
+
+### 0.22.0
+
+- **Generic Surface Tension & Enclosed Membrane System** (`src/Membrane.cpp`, `src/Types.hpp`, `src/ParticlePool.*`, `src/Simulation.*`, `src/Thermal.cpp`, `tests/membranes.cpp`):
+  - Added `SurfaceTensionProperties` (`enabled`, `strength`, `minRadius`, `maxRadius`, `canEncloseEmpty`, `buoyant`, `popPressure`, `spontaneousPerMille`) to support both empty/partially-filled bubbles (like `Soap`) and future full-interior membranes (like phospholipid macrobacteria).
+  - Active membranes move as coherent thin-shell rings (`Particle::membraneId` + `membraneShell`), respond smoothly to airflow/wind and buoyancy, glide across space between planets, bounce softly on gentle contact, and pop cleanly under strong blast pressure, high-speed impact, or shell loss/boiling.
+  - **Zero-gravity enclosed cargo:** Materials enclosed inside a membrane (`membraneId != 0, !membraneShell`) do not experience gravity and travel atomically with the bubble (while still running thermal/chemical reactions!), returning immediately to gravity when the bubble pops.
+  - **Spontaneous bubble nucleation:** Pools of inert liquid `Soap` occasionally nucleate diverse-sized bubbles automatically (mass-conserving by gathering nearby liquid soap, boosted by wind/pressure ripples), with zero CPU overhead in worlds without surface-tension liquids.
+- **New element: `SOAP` (Liquids, with `FrozenSoap` & `GaseousSoap`)** (`src/Types.hpp`, `src/Palette.hpp`, `src/ToolEditor.hpp`, `src/main.cpp`):
+  - Yellowish-white liquid with occasional iridescent rainbow shimmers.
+  - **Shift-click `SOAP`** opens a dispenser modal to toggle between **LIQUID** and **BUBBLE** dispensing modes and adjust **Bubble radius** (`4–16 px`).
+
 ## 0.21 Reactions
 
 ### 0.21.6

@@ -13,15 +13,19 @@ struct ToolEditor {
     int kind=0, focus=0;
     bool selectAll=true, invalid=false;
     bool draggingSlider=false;
+    bool bubbleModeDraft=false;
+    bool photonBeamDraft=false;
     int sizeDraft=3;
     Vector2 origin{};
     std::array<std::string,2> draft;
 
     Rectangle rect(float x,float y,float w,float h) const { return {origin.x+x,origin.y+y,w,h}; }
     bool isShapeTool() const { return kind==5 || kind==6; }
-    int fields() const { return kind==2 ? 2 : 1; }
-    int minSize() const { return kind==5 ? 2 : 6; }
-    int maxSize() const { return kind==5 ? 8 : 22; }
+    bool isSoapTool() const { return kind==7; }
+    bool isSpongeTool() const { return kind==8; }
+    int fields() const { return (kind==2 || kind==9) ? 2 : 1; }
+    int minSize() const { return kind==5 ? 2 : (kind==7 ? 4 : (kind==8 ? 1 : 6)); }
+    int maxSize() const { return kind==5 ? 8 : (kind==7 ? 16 : (kind==8 ? 40 : 22)); }
 
     static std::string normalizeName(const std::string& raw) {
         std::size_t a=0, b=raw.size();
@@ -39,7 +43,7 @@ struct ToolEditor {
         for(const auto& e : Elements) {
             if(sim::isFuseable(e.material) && norm == normalizeName(e.name)) { out = e.material; return true; }
         }
-        for(int id = -45; id <= 55; ++id) {
+        for(int id = sim::MinMaterialId; id < sim::MaterialCount; ++id) {
             const auto m = static_cast<sim::Material>(id);
             if(!sim::isFuseable(m)) continue;
             const char* mn = materialName(m);
@@ -50,7 +54,7 @@ struct ToolEditor {
 
     void open(int which,const Palette& palette,const sim::Simulation& world,Vector2 mouse) {
         kind=which; focus=0; selectAll=true; invalid=false; draggingSlider=false;
-        const float h = (which==2 || which==5 || which==6) ? 192.f : 142.f;
+        const float h = which==2 ? 236.f : (which==5 || which==6 || which==7 || which==9) ? 192.f : 142.f;
         origin={std::clamp(mouse.x,Sidebar+8.f,GetScreenWidth()-368.f),
                 std::clamp(mouse.y-h,8.f,GetScreenHeight()-Strip-(h-2.f))};
         if(kind==1) draft[0]=TextFormat("%.2f",palette.targetTemperature());
@@ -62,9 +66,18 @@ struct ToolEditor {
         } else if(kind==6) {
             draft[0]=palette.crystalMaterial()==sim::Material{} ? "" : materialName(palette.crystalMaterial());
             sizeDraft=palette.crystalSize();
+        } else if(kind==7) {
+            bubbleModeDraft=palette.soapBubbleMode();
+            sizeDraft=palette.soapBubbleSize();
+        } else if(kind==8) {
+            sizeDraft=world.spongeCapacity();
+        } else if(kind==9) {
+            draft[0]=TextFormat("%.6g",world.phosphorWavelength());
+            draft[1]=TextFormat("%.6g",world.phosphorWeight());
         } else {
             draft[0]=TextFormat("%.12g",world.settings().photonWavelength);
             draft[1]=TextFormat("%.6g",palette.photonWeight());
+            photonBeamDraft=palette.photonBeam();
         }
     }
     bool parse(int i,double& value) const {
@@ -74,6 +87,15 @@ struct ToolEditor {
         return errno!=ERANGE && end!=draft[i].c_str() && *end=='\0' && std::isfinite(value);
     }
     bool apply(Palette& palette,sim::Simulation& world) {
+        if(isSoapTool()) {
+            palette.setSoapBubbleMode(bubbleModeDraft);
+            palette.setSoapBubbleSize(sizeDraft);
+            kind=0; return true;
+        }
+        if(isSpongeTool()) {
+            world.setSpongeCapacity(sizeDraft);
+            kind=0; return true;
+        }
         if(isShapeTool()) {
             sim::Material mat{};
             if(!resolveFuseableMaterial(draft[0], mat)) { invalid=true; return false; }
@@ -85,25 +107,43 @@ struct ToolEditor {
         if(!parse(0,a) || (kind==1 && (a< -273.15 || a>9726.85)) ||
            (kind==2 && (a<.001 || a>100000 || !parse(1,b) || b<.000001 || b>1e9)) ||
            (kind==3 && (a<.000001 || a>1e9)) ||
-           (kind==4 && (a<1 || a>30 || std::floor(a)!=a))) {
+           (kind==4 && (a<1 || a>30 || std::floor(a)!=a)) ||
+           (kind==9 && (a<100 || a>5000 || !parse(1,b) || b<1 || b>1e6))) {
             invalid=true; return false;
         }
         if(kind==1) palette.setTargetTemperature(float(a));
         else if(kind==3) world.setBremsstrahliteWeight(a);
         else if(kind==4) palette.setMeteorCount(int(a));
-        else { world.setPhotonWavelength(a); palette.setPhotonWeight(b); }
+        else if(kind==9) { world.setPhosphorWavelength(a); world.setPhosphorWeight(b); }
+        else { world.setPhotonWavelength(a); palette.setPhotonWeight(b); palette.setPhotonBeam(photonBeamDraft); }
         kind=0; return true;
     }
     void input(Palette& palette,sim::Simulation& world,Vector2 mouse,bool click) {
         if(IsKeyPressed(KEY_ESCAPE) || (click && CheckCollisionPointRec(mouse,rect(322,8,28,26)))) { kind=0; draggingSlider=false; return; }
-        if(isShapeTool()) {
-            const auto track = rect(18, 108, 316, 20);
+        if(isShapeTool() || isSoapTool() || isSpongeTool()) {
+            const auto track = rect(18, isSpongeTool() ? 64.f : 108.f, 316, 20);
             if(click && CheckCollisionPointRec(mouse, track)) draggingSlider=true;
             if(!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) draggingSlider=false;
             if(draggingSlider) {
                 const float t = std::clamp((mouse.x - track.x) / track.width, 0.f, 1.f);
                 sizeDraft = minSize() + int(std::lround(t * float(maxSize() - minSize())));
             }
+        }
+        if(isSpongeTool()) {
+            if(IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER) ||
+               (click && CheckCollisionPointRec(mouse, rect(244, 103, 90, 27)))) apply(palette,world);
+            return;
+        }
+        if(isSoapTool()) {
+            if(click && CheckCollisionPointRec(mouse, rect(18, 48, 152, 28))) bubbleModeDraft = false;
+            if(click && CheckCollisionPointRec(mouse, rect(182, 48, 152, 28))) bubbleModeDraft = true;
+            if(IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER) ||
+               (click && CheckCollisionPointRec(mouse, rect(244, 151, 90, 27)))) apply(palette,world);
+            return;
+        }
+        if(kind==2) {
+            if(click && CheckCollisionPointRec(mouse, rect(18, 144, 152, 28))) photonBeamDraft = false;
+            if(click && CheckCollisionPointRec(mouse, rect(182, 144, 152, 28))) photonBeamDraft = true;
         }
         if(click && CheckCollisionPointRec(mouse,rect(18,48+focus*48,316,28))) { selectAll=true; }
         else if(click) for(int i=0;i<fields();++i)
@@ -125,19 +165,43 @@ struct ToolEditor {
             else if(!draft[focus].empty()) draft[focus].pop_back();
             selectAll=false; invalid=false;
         }
-        const int buttonY = (fields()==2 || isShapeTool()) ? 151 : 103;
+        const int buttonY = kind==2 ? 195 : (fields()==2 || isShapeTool()) ? 151 : 103;
         if(IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER) ||
            (click && CheckCollisionPointRec(mouse,rect(244,float(buttonY),90,27)))) apply(palette,world);
     }
     void draw() const {
-        const int height=(fields()==2 || isShapeTool())?188:140;
+        const int height = kind==2 ? 232 : (fields()==2 || isShapeTool() || isSoapTool()) ? 188 : 140;
         DrawRectangleRec(rect(0,0,360,float(height)),Panel);
         DrawRectangleLinesEx(rect(0,0,360,float(height)),1,Accent);
-        const char* title = kind==1?"SET TEMPERATURE":kind==3?"BREMSSTRAHLITE":kind==4?"METEOR SHOWER":kind==5?"BOULDER TOOL":kind==6?"CRYSTAL TOOL":"PHOTON";
+        const char* title = kind==1?"SET TEMPERATURE":kind==3?"BREMSSTRAHLITE":kind==4?"METEOR SHOWER":kind==5?"BOULDER TOOL":kind==6?"CRYSTAL TOOL":kind==7?"SOAP DISPENSER":kind==8?"SPONGE CAPACITY":kind==9?"PHOSPHOR":"PHOTON";
         label(title,int(origin.x)+18,int(origin.y)+10,Accent,21);
         DrawRectangleRec(rect(322,8,28,26),PanelEdge);
         label("X",int(origin.x)+331,int(origin.y)+10,TextMuted,20);
-        if(isShapeTool()) {
+        if(isSpongeTool()) {
+            label(TextFormat("Liquid capacity: %d px", sizeDraft), int(origin.x)+18, int(origin.y)+42, TextMuted, 16);
+            const auto track = rect(18, 70, 316, 8);
+            DrawRectangleRec(track, PanelEdge);
+            const float frac = float(sizeDraft - minSize()) / float(std::max(1, maxSize() - minSize()));
+            DrawRectangleRec({track.x, track.y, track.width * frac, track.height}, Accent);
+            DrawCircle(int(track.x + track.width * frac), int(track.y + track.height * 0.5f), 7.f, TextMain);
+        } else if(isSoapTool()) {
+            label("Dispense mode", int(origin.x)+18, int(origin.y)+31, TextMuted, 15);
+            const auto liqBtn = rect(18, 48, 152, 28);
+            const auto bubBtn = rect(182, 48, 152, 28);
+            DrawRectangleRec(liqBtn, PanelEdge);
+            DrawRectangleRec(bubBtn, PanelEdge);
+            if(!bubbleModeDraft) DrawRectangleLinesEx(liqBtn, 1.5f, Accent);
+            else DrawRectangleLinesEx(bubBtn, 1.5f, Accent);
+            label("LIQUID", int(liqBtn.x)+44, int(liqBtn.y)+4, !bubbleModeDraft ? Accent : TextMuted, 19);
+            label("BUBBLE", int(bubBtn.x)+42, int(bubBtn.y)+4, bubbleModeDraft ? Accent : TextMuted, 19);
+
+            label(TextFormat("Bubble radius: %d px", sizeDraft), int(origin.x)+18, int(origin.y)+88, TextMuted, 15);
+            const auto track = rect(18, 114, 316, 8);
+            DrawRectangleRec(track, PanelEdge);
+            const float frac = float(sizeDraft - minSize()) / float(std::max(1, maxSize() - minSize()));
+            DrawRectangleRec({track.x, track.y, track.width * frac, track.height}, Accent);
+            DrawCircle(int(track.x + track.width * frac), int(track.y + track.height * 0.5f), 7.f, TextMain);
+        } else if(isShapeTool()) {
             sim::Material preview{};
             const bool validMat = resolveFuseableMaterial(draft[0], preview);
             const char* resolved = !validMat ? "? Unknown powder"
@@ -161,15 +225,26 @@ struct ToolEditor {
             DrawCircle(int(track.x + track.width * frac), int(track.y + track.height * 0.5f), 7.f, TextMain);
         } else {
             for(int i=0;i<fields();++i) {
-                const char* caption=kind==1?"Temperature C":kind==3?"Base packets (UV x8)":kind==4?"Number of meteors (1-30)":i==0?"Wavelength (nm)":"Packets per photon";
+                const char* caption=kind==1?"Temperature C":kind==3?"Base packets (UV x8)":kind==4?"Number of meteors (1-30)":kind==9?(i==0?"Emit wavelength (nm, 530=green)":"Packets per emission"):i==0?"Wavelength (nm)":"Packets per photon";
                 label(caption,int(origin.x)+18,int(origin.y)+31+i*48,TextMuted,15);
                 const auto box=rect(18,48+i*48,316,28);
                 DrawRectangleRec(box,PanelEdge);
                 if(focus==i) DrawRectangleLinesEx(box,1,Accent);
                 label(draft[i].c_str(),int(box.x)+6,int(box.y)+3,TextMain,19);
             }
+            if(kind==2) {
+                label("Emission mode", int(origin.x)+18, int(origin.y)+127, TextMuted, 15);
+                const auto isoBtn = rect(18, 144, 152, 28);
+                const auto beamBtn = rect(182, 144, 152, 28);
+                DrawRectangleRec(isoBtn, PanelEdge);
+                DrawRectangleRec(beamBtn, PanelEdge);
+                if(!photonBeamDraft) DrawRectangleLinesEx(isoBtn, 1.5f, Accent);
+                else DrawRectangleLinesEx(beamBtn, 1.5f, Accent);
+                label("ISOTROPIC", int(isoBtn.x)+28, int(isoBtn.y)+4, !photonBeamDraft ? Accent : TextMuted, 18);
+                label("BEAM 10 deg", int(beamBtn.x)+22, int(beamBtn.y)+4, photonBeamDraft ? Accent : TextMuted, 18);
+            }
         }
-        const int buttonY=(fields()==2 || isShapeTool())?151:103;
+        const int buttonY = kind==2 ? 195 : (fields()==2 || isShapeTool() || isSoapTool()) ? 151 : 103;
         DrawRectangleRec(rect(244,float(buttonY),90,27),PanelEdge);
         label("APPLY",int(origin.x)+255,int(origin.y)+buttonY+4,Accent,18);
         label(invalid?"Invalid value":"Enter to apply",int(origin.x)+18,int(origin.y)+buttonY+5,invalid?Color{255,140,140,255}:TextMuted,16);

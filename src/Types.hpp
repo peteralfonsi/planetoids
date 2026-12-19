@@ -32,7 +32,8 @@ enum class Material : std::int16_t {
     Fire=36, Smoke=37, Soot=38, Bomb=39, Plasma=40, Nova=41,
     Ammonia=42, Methane=43, Chlorine=44, Gallium=45, Calorite=46,
     Quake=47, Thermite=48, Frost=49,
-    Wood=50, Platinum=51, Nitroglycerin=52, SulfuricAcid=53,
+    Wood=50, Platinum=51, Nitroglycerin=52, SulfuricAcid=53, Soap=54, Glue=55,
+    Sponge=56, Phosphor=57, Fuse=58, Mirror=59, Mercury=60, Salt=61, Brine=62,
     FrozenOil=-1, MoltenIron=-2, MoltenGold=-3, MoltenGlass=-4,
     MoltenPumice=-5, MoltenQuartz=-6, MoltenAnar=-7, MoltenCarbon=-8,
     MoltenSlurry=-9, MoltenClay=-10, MoltenGrail=-11,
@@ -49,13 +50,18 @@ enum class Material : std::int16_t {
     GaseousGrail=-49,
     MoltenPlatinum=-50, GaseousPlatinum=-51,
     FrozenAcid=-52, GaseousAcid=-53,
+    FrozenSoap=-54, GaseousSoap=-55,
+    FrozenGlue=-56,
+    FrozenMercury=-57, GaseousMercury=-58,
+    MoltenSalt=-59, GaseousSalt=-60,
+    MoltenPhosphor=-61, MoltenMirror=-62,
 };
 // Photon uses the next element number but lives in the radiation layer,
 // not the material grid. Reserve the ID so later materials cannot reuse it.
 inline constexpr int PhotonElementId = 24;
 // Exclusive upper bound (max positive Material ID + 1) so MaterialCount + (-MinMaterialId) covers all IDs.
-inline constexpr int MaterialCount = 54;
-inline constexpr int MinMaterialId = -53;
+inline constexpr int MaterialCount = 63;
+inline constexpr int MinMaterialId = -62;
 inline constexpr int materialId(Material m) { return static_cast<int>(m); }
 inline constexpr bool repelledByGravity(Material m) {
     return m == Material::Anar || m == Material::MoltenAnar || m == Material::GaseousAnar;
@@ -67,6 +73,8 @@ inline constexpr bool isSolid(Material material) {
 
 inline constexpr bool isGas(Material material) {
     if (material == Material::GaseousPlatinum || material == Material::GaseousAcid ||
+        material == Material::GaseousSoap || material == Material::GaseousMercury ||
+        material == Material::GaseousSalt ||
         (material <= Material::GaseousOil && material >= Material::GaseousGrail)) return true;
     switch (material) {
         case Material::Steam: case Material::Oxygen: case Material::Nitrogen:
@@ -94,6 +102,10 @@ inline constexpr bool isLiquid(Material material) {
     if (material == Material::Water || material == Material::Oil || material == Material::Lava ||
         material == Material::MoltenGallium || material == Material::MoltenPlatinum ||
         material == Material::Nitroglycerin || material == Material::SulfuricAcid ||
+        material == Material::Soap || material == Material::Glue ||
+        material == Material::Mercury || material == Material::Brine ||
+        material == Material::MoltenSalt || material == Material::MoltenPhosphor ||
+        material == Material::MoltenMirror ||
         (material <= Material::MoltenIron && material >= Material::MoltenSulfur)) return true;
     switch (material) {
         case Material::LiquidOxygen: case Material::LiquidNitrogen:
@@ -185,6 +197,24 @@ inline constexpr MaterialProperties properties(Material material) {
         case Material::SulfuricAcid: return {1.84f, 0.44f, 0.22f, 0.0f, 0.04f};
         case Material::FrozenAcid: return {1.95f, 0.65f, 1.4f, 32.0f};
         case Material::GaseousAcid: return {0.28f, 0.34f, 0.0f, 0.0f, 0.0f};
+        case Material::Soap: return {0.96f, 0.45f, 0.24f, 0.0f, 0.05f};
+        case Material::FrozenSoap: return {1.02f, 0.65f, 1.4f, 32.0f};
+        case Material::GaseousSoap: return {0.14f, 0.34f, 0.0f, 0.0f, 0.0f};
+        case Material::Glue: return {1.18f, 0.42f, 0.35f, 0.0f, 0.04f};
+        case Material::FrozenGlue: return {1.22f, 0.65f, 1.6f, 34.0f};
+        case Material::Sponge: return {0.62f, 0.78f, 2.4f, 44.0f};
+        case Material::Phosphor: return {2.35f, 0.72f, 2.2f, 34.0f};
+        case Material::MoltenPhosphor: return {2.25f, 0.45f, 0.22f, 0.0f, 0.05f};
+        case Material::Fuse: return {1.05f, 0.76f, 2.5f, 42.0f};
+        case Material::Mirror: return {2.60f, 0.72f, 2.4f, 34.0f};
+        case Material::MoltenMirror: return {2.50f, 0.45f, 0.22f, 0.0f, 0.05f};
+        case Material::Mercury: return {8.00f, 0.46f, 0.22f, 0.0f, 0.05f};
+        case Material::FrozenMercury: return {8.40f, 0.74f, 2.6f, 32.0f};
+        case Material::GaseousMercury: return {0.42f, 0.34f, 0.0f, 0.0f, 0.0f};
+        case Material::Salt: return {2.16f, 0.70f, 1.8f, 34.0f};
+        case Material::MoltenSalt: return {1.95f, 0.46f, 0.22f, 0.0f, 0.05f};
+        case Material::GaseousSalt: return {0.26f, 0.34f, 0.0f, 0.0f, 0.0f};
+        case Material::Brine: return {1.22f, 0.45f, 0.24f, 0.0f, 0.04f};
         case Material::Plasma: return {0.015f, 0.55f, 0.0f, 0.0f, 0.0f};
         case Material::Ammonia: return {0.072f, 0.32f, 0.0f, 0.0f, 0.0f};
         case Material::Methane: return {0.068f, 0.32f, 0.0f, 0.0f, 0.0f};
@@ -351,6 +381,24 @@ inline constexpr ThermalProperties thermalProperties(Material m) {
         case Material::SulfuricAcid: return {.35f,1.42f,337,-15,Material::GaseousAcid,Material::FrozenAcid,20.f};
         case Material::FrozenAcid: return {.55f,1.20f,-15,-274,Material::SulfuricAcid,{},-30.f};
         case Material::GaseousAcid: return {.03f,1.10f,10001,337,{},Material::SulfuricAcid,380.f};
+        case Material::Soap: return {.45f,12.0f,180,-5,Material::GaseousSoap,Material::FrozenSoap,20.f};
+        case Material::FrozenSoap: return {.75f,4.0f,-5,-274,Material::Soap,{},-20.f};
+        case Material::GaseousSoap: return {.03f,3.0f,10001,180,{},Material::Soap,200.f};
+        case Material::Glue: return {.25f,2.2f,100,-12,Material::Oil,Material::FrozenGlue,20.f};
+        case Material::FrozenGlue: return {.45f,1.8f,-12,-274,Material::Glue,{},-25.f};
+        case Material::Sponge: return {.18f,1.6f,320,-274,Material::Carbon,{},20.f};
+        case Material::Phosphor: return {1.8f,.85f,1500,-274,Material::MoltenPhosphor,{},20.f};
+        case Material::MoltenPhosphor: return {1.4f,.85f,3000,1500,Material::GaseousQuartz,Material::Phosphor,1600.f};
+        case Material::Fuse: return {.22f,1.5f,320,-274,Material::Carbon,{},20.f};
+        case Material::Mirror: return {3.5f,.75f,1450,-274,Material::MoltenMirror,{},20.f};
+        case Material::MoltenMirror: return {2.5f,.80f,2900,1450,Material::GaseousGlass,Material::Mirror,1550.f};
+        case Material::Mercury: return {8.3f,.14f,357,-39,Material::GaseousMercury,Material::FrozenMercury,20.f};
+        case Material::FrozenMercury: return {12.0f,.14f,-39,-274,Material::Mercury,{},-60.f};
+        case Material::GaseousMercury: return {.05f,.11f,10001,357,{},Material::Mercury,400.f};
+        case Material::Salt: return {6.5f,.86f,801,-274,Material::MoltenSalt,{},20.f};
+        case Material::MoltenSalt: return {3.0f,1.1f,1465,801,Material::GaseousSalt,Material::Salt,880.f};
+        case Material::GaseousSalt: return {.04f,.80f,10001,1465,{},Material::MoltenSalt,1550.f};
+        case Material::Brine: return {.58f,3.8f,105,-20,Material::Steam,Material::Ice,20.f};
         case Material::Plasma: return {.80f,60.0f,10001,-274,{},{},8000.f};
         case Material::Oil: return {.15f,1.9f,300,-30,Material::GaseousOil,Material::FrozenOil};
         case Material::Iron: return {80.f,.45f,1538,-274,Material::MoltenIron};
@@ -381,6 +429,12 @@ struct OpticalProperties { float transmission, scattering; };
 inline constexpr OpticalProperties opticalProperties(Material m) {
     switch(m) {
         case Material::Water: return {.85f,.03f};
+        case Material::Soap: return {.72f,.12f};
+        case Material::Glue: return {.58f,.10f};
+        case Material::Brine: return {.78f,.05f};
+        case Material::Salt: return {.45f,.22f};
+        case Material::Mercury: return {0.f,.82f};
+        case Material::Mirror: return {0.f,.98f};
         case Material::SulfuricAcid: return {.65f,.06f};
         case Material::Oil: return {.7f,.04f};
         case Material::Ice: return {.7f,.1f};
@@ -451,6 +505,28 @@ inline constexpr bool isFuseable(Material m) {
             return false;
         default:
             return true;
+    }
+}
+
+// Surface-tension membrane parameters (used for whimsical Soap bubbles now,
+// and phospholipid membranes around macrobacteria in future updates).
+struct SurfaceTensionProperties {
+    bool enabled = false;
+    float strength = 1.0f;          // Scales preferred bubble radius and durability
+    int minRadius = 5;
+    int maxRadius = 13;
+    bool canEncloseEmpty = true;    // True for soap bubbles; false for full-interior membranes
+    bool buoyant = true;            // Gently floats/drifts in atmospheres and space
+    float popPressure = 28.0f;      // Blast pressure magnitude that pops the membrane
+    std::uint16_t spontaneousPerMille = 18; // Spontaneous nucleation tendency
+};
+
+inline constexpr SurfaceTensionProperties surfaceTensionProperties(Material m) {
+    switch (m) {
+        case Material::Soap:
+            return {true, 1.0f, 5, 13, true, true, 28.0f, 18};
+        default:
+            return {};
     }
 }
 

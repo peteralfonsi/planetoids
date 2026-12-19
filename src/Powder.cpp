@@ -46,7 +46,7 @@ bool Simulation::tryPowderFallback(ParticleHandle handle, Particle& particle, co
         if (om != Material{}) {
             if (!isGas(om)) return false;
             const auto* p = particles_.get(ownLayer.at(x - ownOx, y - ownOy));
-            return p && !p->compressed;
+            return p && isFreeGas(*p);
         }
         if (fastLayer) return true;
         const auto h = grid.at(x, y);

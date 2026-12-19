@@ -23,7 +23,7 @@ public:
         const int x=2*dx-(diameter%2==0), y=2*dy-(diameter%2==0);
         return x*x+y*y<=diameter*diameter;
     }
-    void stroke(sim::Simulation& world,sim::Material material,bool erase,int x,int y,int size,bool mix=false,sim::Material origin={},bool photon=false,bool setTemperature=false,float temperature=20.f,double photonWeight=1.,bool fused=false) {
+    void stroke(sim::Simulation& world,sim::Material material,bool erase,int x,int y,int size,bool mix=false,sim::Material origin={},bool photon=false,bool setTemperature=false,float temperature=20.f,double photonWeight=1.,bool fused=false,bool photonBeam=false) {
         if(!erase && !mix && !photon && !setTemperature && material==sim::Material::Grail) {
             if(!active || wasErasing) { world.displaceFreeGasAt(x,y,material); world.spawn(material,x,y); }
             active=true; wasErasing=false; return;
@@ -47,7 +47,23 @@ public:
                 int n=noise()%8; if(n>=4) ++n;
                 world.mixPair(px,py,px+n%3-1,py+n/3-1);
             } else if(photon) {
-                const double angle=double(noise()%62832)/10000.;
+                double angle = double(noise() % 62832U) / 10000.0;
+                if (photonBeam) {
+                    // 10-degree-wide beam aimed toward the nearest planetoid (or world center).
+                    double tx = world.planetoid().grid.width() * 0.5;
+                    double ty = world.planetoid().grid.height() * 0.5;
+                    double bestD2 = 1e30;
+                    for (const auto& g : world.field().grids) {
+                        const auto pos = g.origin();
+                        const double gdx = double(pos.x) - double(px);
+                        const double gdy = double(pos.y) - double(py);
+                        const double d2 = gdx * gdx + gdy * gdy;
+                        if (d2 > 1.0 && d2 < bestD2) { bestD2 = d2; tx = pos.x; ty = pos.y; }
+                    }
+                    const double base = std::atan2(ty - double(py), tx - double(px));
+                    const double spread = ((double(noise() % 10001U) / 10000.0) - 0.5) * (10.0 * 3.141592653589793 / 180.0);
+                    angle = base + spread;
+                }
                 const int speed=world.settings().photonSpeed;
                 world.spawnPhoton(px,py,std::cos(angle)*speed,std::sin(angle)*speed,world.settings().photonWavelength,photonWeight);
             } else if(fused) world.spawnFused(material,px,py,0,origin);
