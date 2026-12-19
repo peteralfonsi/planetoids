@@ -651,7 +651,7 @@ void drawStarfield(Texture2D clouds,const Camera2D& camera,int width,int height)
 int main() {
     SetTraceLogLevel(LOG_WARNING);
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
-    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.24.3");
+    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.24.4");
     SetExitKey(KEY_NULL);
     SetWindowMinSize(670, 604);
     SetTargetFPS(60);
@@ -1357,7 +1357,9 @@ int main() {
                         label("x", int(closeBtn.x) + 5, int(closeBtn.y), TextMuted, 16);
                         if (leftPress && pointInRect(mouse, closeBtn)) pinnedOrganismId = 0;
                     }
-                    label(TextFormat("Size %d/%d px   Age %dt", info->bodyCount, info->maxHeight, info->age),
+                    label(info->maxAge > 0
+                              ? TextFormat("Size %d px   Age %d/%dt", info->bodyCount, info->age, info->maxAge)
+                              : TextFormat("Size %d px   Age %dt", info->bodyCount, info->age),
                           cx + 10, cy + 29, TextMuted, 14);
                     int ry = cy + 49;
                     for (std::uint8_t ri = 0; ri < spec.requirementCount; ++ri) {
@@ -1374,6 +1376,8 @@ int main() {
                     }
                     const char* statusLine = !info->mature
                         ? TextFormat("Metabolism: %s  |  Growing (%dt)", spec.metabolism.dietLabel, info->growTimer)
+                        : spec.reproduces
+                        ? TextFormat("Metabolism: %s  |  Seed (%dt)", spec.metabolism.dietLabel, info->reproTimer)
                         : TextFormat("Metabolism: %s  |  Mature", spec.metabolism.dietLabel);
                     label(statusLine, cx + 10, ry + 6, TextMuted, 14);
                 }

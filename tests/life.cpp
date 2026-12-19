@@ -353,6 +353,171 @@ int main() {
         CHECK(rotCount >= 1);
     }
 
-    std::cout << "All 15 life system checks passed!\n";
+    // 16. Mature Grass reproduces by dispersing GrassSeeds via pressure puffs.
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(416); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        // Enclosed terrarium so Oxygen doesn't drift away in zero-G clearSpace()
+        for (int dx = -10; dx <= 10; ++dx) { s.spawn(Material::Adamantite, 64 + dx, 68); s.spawn(Material::Adamantite, 64 + dx, 81); }
+        for (int dy = 68; dy <= 81; ++dy) { s.spawn(Material::Adamantite, 54, dy); s.spawn(Material::Adamantite, 74, dy); }
+        for (int dx = -8; dx <= 8; ++dx) s.spawn(Material::Soil, 64 + dx, 80);
+        for (int dx = -6; dx <= 6; ++dx) s.spawn(Material::Oxygen, 64 + dx, 73);
+        CHECK(s.spawnOrganism(SpeciesId::Grass, 64, 79, true));
+        bool sawDispersed = false;
+        for (int t = 0; t < 1400; ++t) {
+            s.step();
+            if (s.organismCount() > 1) { sawDispersed = true; break; }
+            for (const auto& p : s.particles().slots()) {
+                if (p.alive && p.material == Material::GrassSeed) { sawDispersed = true; break; }
+            }
+            if (sawDispersed) break;
+        }
+        CHECK(sawDispersed);
+    }
+
+    // 17. MossSeed germinates and Moss replaces top <= 2 px of surface rock/soil with Leaf.
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(417); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        for (int dy = 0; dy < 6; ++dy)
+            for (int dx = -8; dx <= 8; ++dx)
+                s.spawn(Material::Granite, 64 + dx, 80 + dy);
+        for (int dx = -6; dx <= 6; ++dx) s.spawn(Material::Oxygen, 64 + dx, 75);
+        CHECK(s.spawnOrganism(SpeciesId::Moss, 64, 80, true));
+        CHECK(s.organismCount() == 1);
+        int mossPx = 0, maxY = 0;
+        for (const auto& p : s.particles().slots()) {
+            if (p.alive && p.lifeId != 0 && static_cast<SpeciesId>(p.lifeSpecies) == SpeciesId::Moss) {
+                CHECK(p.material == Material::Leaf);
+                ++mossPx;
+                if (p.y() > maxY) maxY = p.y();
+            }
+        }
+        CHECK(mossPx >= 4 && maxY <= 82); // Never deeper than 2 px below surface y=80!
+    }
+
+    // 18. Mold thrives in Nitrogen at -40 C, keeps underlying Granite material ("Mold (GRANITE)"), stays <= 8 px deep,
+    //     and on death ~90% reverts to Granite while ~10% turns to Rot!
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(418); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        for (int dx = -12; dx <= 12; ++dx) { s.spawn(Material::Adamantite, 64 + dx, 68); s.spawn(Material::Adamantite, 64 + dx, 92); }
+        for (int dy = 68; dy <= 92; ++dy) { s.spawn(Material::Adamantite, 52, dy); s.spawn(Material::Adamantite, 76, dy); }
+        for (int dy = 0; dy < 12; ++dy)
+            for (int dx = -10; dx <= 10; ++dx) {
+                s.spawn(Material::Granite, 64 + dx, 80 + dy);
+                s.setTemperature(64 + dx, 80 + dy, -40.0f);
+            }
+        for (int dx = -8; dx <= 8; ++dx) {
+            s.spawn(Material::Nitrogen, 64 + dx, 75);
+            s.setTemperature(64 + dx, 75, -40.0f);
+        }
+        CHECK(s.spawn(Material::MoldSpore, 64, 79));
+        s.setTemperature(64, 79, -40.0f);
+        for (int t = 0; t < 1600; ++t) s.step();
+        CHECK(s.organismCount() >= 1);
+        int moldPx = 0, graniteMoldPx = 0, maxY = 0;
+        for (const auto& p : s.particles().slots()) {
+            if (p.alive && p.lifeId != 0 && static_cast<SpeciesId>(p.lifeSpecies) == SpeciesId::Mold) {
+                ++moldPx;
+                if (p.material == Material::Granite) ++graniteMoldPx;
+                if (p.y() > maxY) maxY = p.y();
+            }
+        }
+        CHECK(moldPx >= 12 && graniteMoldPx == moldPx && maxY <= 88);
+
+        // Heat the Mold colony to 120 C (> 80 C max temp) for 100 ticks to kill it;
+        // verify majority reverts to Granite (not all Rot!)
+        for (const auto& p : s.particles().slots()) {
+            if (p.alive && p.lifeId != 0 && static_cast<SpeciesId>(p.lifeSpecies) == SpeciesId::Mold)
+                s.setTemperature(p.x(), p.y(), 120.0f);
+        }
+        for (int t = 0; t < 110; ++t) s.step();
+        int graniteLeft = 0;
+        for (const auto& p : s.particles().slots())
+            if (p.alive && p.material == Material::Granite) ++graniteLeft;
+        CHECK(graniteLeft >= 200);
+    }
+
+    // 19. Lifespan senescence: a living Mushroom has a finite maxAge and dies of old age after maxAge ticks.
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(419); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        for (int dx = -10; dx <= 10; ++dx) { s.spawn(Material::Adamantite, 64 + dx, 64); s.spawn(Material::Adamantite, 64 + dx, 81); }
+        for (int dy = 64; dy <= 81; ++dy) { s.spawn(Material::Adamantite, 54, dy); s.spawn(Material::Adamantite, 74, dy); }
+        for (int dx = -8; dx <= 8; ++dx) s.spawn(Material::Soil, 64 + dx, 80);
+        for (int dx = -6; dx <= 6; ++dx) s.spawn(Material::Oxygen, 64 + dx, 72);
+        CHECK(s.spawnOrganism(SpeciesId::Mushroom, 64, 79, true));
+        const auto* rootP = s.particles().get(s.planetoid().grid.at(64, 79));
+        CHECK(rootP && rootP->lifeId != 0);
+        const std::uint32_t origId = rootP->lifeId;
+        const auto info = s.inspectOrganism(origId);
+        CHECK(info.has_value() && info->maxAge >= 4500 && info->maxAge <= 8000);
+        for (int t = 0; t <= info->maxAge + 5; ++t) s.step();
+        CHECK(!s.inspectOrganism(origId).has_value());
+    }
+
+    // 20. Moss & Mold resilience and multi-colony propagation on real self-gravitating planetoids!
+    {
+        // Moss survival + spread via pressure puffs on a Granite planetoid
+        Simulation sm(192, 192);
+        sm.clearSpace(); sm.setSeed(420); sm.setRadiationEnabled(false); sm.setHeatConductivityScale(0);
+        for (int dy = -20; dy <= 20; ++dy)
+            for (int dx = -20; dx <= 20; ++dx)
+                if (dx * dx + dy * dy <= 20 * 20) sm.spawn(Material::Granite, 96 + dx, 96 + dy);
+        for (int dy = -32; dy <= 32; ++dy)
+            for (int dx = -32; dx <= 32; ++dx) {
+                const int d2 = dx * dx + dy * dy;
+                if (d2 >= 22 * 22 && d2 <= 32 * 32 && ((dx + dy) & 1) == 0)
+                    sm.spawn(Material::Oxygen, 96 + dx, 96 + dy);
+            }
+        for (int t = 0; t < 20; ++t) sm.step();
+        CHECK(sm.spawnOrganism(SpeciesId::Moss, 96, 76, true));
+        for (int t = 0; t < 2400; ++t) sm.step();
+        CHECK(sm.organismCount() >= 2);
+
+        // Mold survival + multi-colony propagation (implantation + pressure bursts) on a Basalt planetoid in Nitrogen
+        Simulation sd(192, 192);
+        sd.clearSpace(); sd.setSeed(421); sd.setRadiationEnabled(false); sd.setHeatConductivityScale(0);
+        for (int dy = -20; dy <= 20; ++dy)
+            for (int dx = -20; dx <= 20; ++dx)
+                if (dx * dx + dy * dy <= 20 * 20) sd.spawn(Material::Basalt, 96 + dx, 96 + dy);
+        for (int dy = -32; dy <= 32; ++dy)
+            for (int dx = -32; dx <= 32; ++dx) {
+                const int d2 = dx * dx + dy * dy;
+                if (d2 >= 22 * 22 && d2 <= 32 * 32 && ((dx + dy) & 1) == 0)
+                    sd.spawn(Material::Nitrogen, 96 + dx, 96 + dy);
+            }
+        for (int t = 0; t < 20; ++t) sd.step();
+        CHECK(sd.spawnOrganism(SpeciesId::Mold, 96, 76, true));
+        for (int t = 0; t < 2400; ++t) sd.step();
+        CHECK(sd.organismCount() >= 2);
+    }
+
+    // 21. Seeds stick where they land on 45-degree slopes without sliding downhill.
+    {
+        Simulation s(192, 192);
+        s.clearSpace(); s.setSeed(422); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        // Build a Granite planetoid with a steep 45-deg ledge on top
+        for (int dy = -24; dy <= 24; ++dy)
+            for (int dx = -24; dx <= 24; ++dx)
+                if (dx * dx + dy * dy <= 24 * 24) s.spawn(Material::Granite, 96 + dx, 96 + dy);
+        // Add a 45-degree wedge protruding out on the upper-right slope
+        for (int k = 0; k < 8; ++k)
+            for (int w = 0; w <= 8 - k; ++w)
+                s.spawn(Material::Adamantite, 96 + 10 + w, 72 - k);
+        for (int t = 0; t < 15; ++t) s.step();
+        // Drop a GrassSeed on the steep 45-degree face (no atmosphere so it stays a seed)
+        const int sx = 96 + 15, sy = 72 - 5;
+        CHECK(s.spawn(Material::GrassSeed, sx, sy));
+        for (int t = 0; t < 120; ++t) s.step();
+        int finalX = -1, finalY = -1;
+        for (const auto& p : s.particles().slots()) {
+            if (p.alive && p.material == Material::GrassSeed) { finalX = p.x(); finalY = p.y(); }
+        }
+        CHECK(finalX != -1 && std::abs(finalX - sx) <= 2 && std::abs(finalY - sy) <= 2);
+    }
+
+    std::cout << "All 21 life system checks passed!\n";
     return 0;
 }

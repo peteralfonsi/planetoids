@@ -2,6 +2,19 @@
 
 ## 0.24 Life
 
+### 0.24.4
+
+- **Reproduction & Lifespans** (`src/Life.hpp`, `src/Life.cpp`, `src/Simulation.hpp`, `src/main.cpp`):
+  - Mature organisms whose requirements (and future metabolism gate) are satisfied periodically disperse seeds/spores via gentle **pressure puffs** (`PressureGrid::addPressure`/`addVelocity` + outward velocity kick), capped by local seed crowding.
+  - Added long per-species **lifespans** (`4,500–18,000` ticks depending on species) so old plants naturally senesce, rot, and cycle back into soil/rock; updated the Organism Inspector to show `Age / MaxAge` and next seed timer.
+- **Moss** (`MOSS` in Life, `MOSS SEED` in Seeds):
+  - Shallow velvety green carpet (`<= 2 px` deep within surface soil/rock) that replaces host soil/rock pixels with `Leaf`, tolerates `-15..45 °C` in `O2`/`CO2` atmospheres, and disperses `MossSeed` in pressure puffs.
+- **Mold** (`MOLD` in Life, `MOLD SPORE` in Seeds):
+  - Semicircular colonies extending up to `8 px` down from the surface in 6 distinct fun moldy colors, keeping the underlying rock/soil material intact (`Mold (<ROCK>)` hoverover).
+  - Tolerates extreme temperatures (`-50..80 °C`) and **any gas atmosphere** (`RequirementKind::NearbyAnyGas`).
+  - On death, each pixel has a **90% chance** to revert to its original rock/soil type and a **10% chance** to turn into `Rot`.
+  - Reproduces both via pressure bursts of `MoldSpore` and by directly implanting a `MoldSpore` 2–4 px away in neighboring rock/soil to seed a new colony.
+
 ### 0.24.3
 
 - **Kelp** (`src/Life.hpp`, `src/Life.cpp`, `src/Reactions.cpp`, `src/Types.hpp`, `src/Palette.hpp`, `src/ChunkRenderer.hpp`, `src/WorldPixels.hpp`):

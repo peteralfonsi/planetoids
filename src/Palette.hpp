@@ -305,6 +305,16 @@ inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsign
             return speck ? rgb(198 + v / 2, 146 + v / 2, 192 + v / 2)
                          : rgb(172 + v / 2, 128 + v / 2, 168 + v / 2);
         }
+        case sim::Material::MossSeed: {
+            const bool speck = ((x % 3U) == 0U);
+            return speck ? rgb(56 + v / 2, 142 + v / 2, 74 + v / 2)
+                         : rgb(78 + v / 2, 164 + v / 2, 88 + v / 2);
+        }
+        case sim::Material::MoldSpore: {
+            const bool speck = ((x % 3U) == 0U);
+            return speck ? rgb(164 + v / 2, 198 + v / 2, 112 + v / 2)
+                         : rgb(118 + v / 2, 174 + v / 2, 146 + v / 2);
+        }
         case sim::Material::Lava: return rgb(235+v,70+v*2,18+v/2);
         case sim::Material::MoltenIron: return rgb(210+v,90+v,35+v);
         case sim::Material::MoltenGold: return rgb(235+v,160+v,35+v);
@@ -371,6 +381,8 @@ constexpr LifeEntry LifeEntries[] = {
     {sim::SpeciesId::Tree,     "TREE"},
     {sim::SpeciesId::Kelp,     "KELP"},
     {sim::SpeciesId::Mushroom, "MUSHROOM"},
+    {sim::SpeciesId::Moss,     "MOSS"},
+    {sim::SpeciesId::Mold,     "MOLD"},
 };
 struct Element {
     sim::Material material;
@@ -442,6 +454,8 @@ constexpr Element Elements[] = {
     {sim::Material::TreeSeed, Seeds, "TREE SEED"},
     {sim::Material::KelpSeed, Seeds, "KELP SEED"},
     {sim::Material::Spore, Seeds, "SPORE"},
+    {sim::Material::MossSeed, Seeds, "MOSS SEED"},
+    {sim::Material::MoldSpore, Seeds, "MOLD SPORE"},
 };
 
 inline const char* materialName(sim::Material m) {
@@ -760,7 +774,7 @@ public:
         DrawLine(Sidebar - 1, 0, Sidebar - 1, h, PanelEdge);
         DrawLine(Sidebar, h - Strip, w, h - Strip, PanelEdge);
         label("PLANETOIDS", 16, 14, TextMain, 26);
-        label("0.24.3", 148, 19, Accent, 18);
+        label("0.24.4", 148, 19, Accent, 18);
         label("PALETTE", 16, 51, TextMuted);
         for (int i = 0; i < int(selected.size()); ++i) {
             auto rect = tab(i);

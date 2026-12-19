@@ -882,7 +882,13 @@ void Simulation::updateSolids() {
         // directly underneath them falls away (handled above) or if a blast shatters them!
         bool hasLivingPlant = false;
         for (ParticleHandle h : c.members) {
-            if (const auto* p = particles_.get(h); p && p->lifeId != 0) { hasLivingPlant = true; break; }
+            if (const auto* p = particles_.get(h); p && p->lifeId != 0) {
+                const auto sp = static_cast<SpeciesId>(p->lifeSpecies);
+                if (sp != SpeciesId::Mold && sp != SpeciesId::Moss) {
+                    hasLivingPlant = true;
+                    break;
+                }
+            }
         }
         if (hasLivingPlant) {
             if (++c.quietTicks >= 10) { c.asleep = true; c.sleepRevision = planetoid_.grid.revision(); }

@@ -71,6 +71,10 @@ inline const char* elementDescription(sim::Material m) {
             return "Kelp Seed: sinks in water and sprouts into swaying kelp on underwater soil or rock.";
         case sim::Material::Spore:
             return "Spore: sprouts into a mushroom on soil, sand, or rock in an atmosphere.";
+        case sim::Material::MossSeed:
+            return "Moss Seed: sprouts into shallow moss that replaces surface soil or rock.";
+        case sim::Material::MoldSpore:
+            return "Mold Spore: sprouts into hardy, colorful mold colonies inside surface rock or soil.";
         case sim::Material::Sponge:
             return "Sponge: absorbs nearby liquids; squeezes out above 100 C or in blasts. Shift-click to tune.";
         case sim::Material::Mirror:

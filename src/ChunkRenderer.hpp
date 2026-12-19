@@ -68,6 +68,21 @@ struct ChunkImage {
                     color = {static_cast<unsigned char>(std::clamp(154 + v, 0, 255)),
                              static_cast<unsigned char>(std::clamp(192 + v, 0, 255)),
                              static_cast<unsigned char>(std::clamp(44 + v / 2, 0, 255)), 255};
+                } else if (p->material == sim::Material::Leaf && static_cast<sim::SpeciesId>(p->lifeSpecies) == sim::SpeciesId::Moss) {
+                    const int v = int(p->visualSeed & 15U) - 8;
+                    color = {static_cast<unsigned char>(std::clamp(40 + v / 2, 0, 255)),
+                             static_cast<unsigned char>(std::clamp(134 + v, 0, 255)),
+                             static_cast<unsigned char>(std::clamp(64 + v / 2, 0, 255)), 255};
+                } else if (p->lifeId != 0 && static_cast<sim::SpeciesId>(p->lifeSpecies) == sim::SpeciesId::Mold) {
+                    static constexpr unsigned char MoldRGB[6][3] = {
+                        {62, 168, 146}, {178, 198, 56}, {144, 96, 174},
+                        {198, 118, 54}, {118, 206, 178}, {182, 92, 122}
+                    };
+                    const auto& mc = MoldRGB[static_cast<unsigned>(p->aux1) % 6U];
+                    const int v = int(p->visualSeed & 15U) - 8;
+                    color = {static_cast<unsigned char>(std::clamp((int(mc[0]) * 7 + int(color.r) * 3) / 10 + v, 0, 255)),
+                             static_cast<unsigned char>(std::clamp((int(mc[1]) * 7 + int(color.g) * 3) / 10 + v, 0, 255)),
+                             static_cast<unsigned char>(std::clamp((int(mc[2]) * 7 + int(color.b) * 3) / 10 + v, 0, 255)), 255};
                 } else if (p->material == sim::Material::Fungus && p->aux0 == 1) {
                     const int v = int(p->visualSeed & 15U) - 8;
                     const bool spot = (p->aux1 == 0 && (p->visualSeed % 7U) == 0U);

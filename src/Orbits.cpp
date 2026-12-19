@@ -110,10 +110,11 @@ void Simulation::moveDebris() {
         return a.projection>b.projection;
     });
     for (auto step : debrisSteps_) {
-        auto& p=*particles_.get(step.handle);
-        if (p.owner<0 && !tryMove(step.handle,p,step.dx,step.dy)) {
-            p.vx=p.vy=p.carryX=p.carryY=0;
-            p.wanderCellX=p.wanderCellY=0;
+        auto* p = particles_.get(step.handle);
+        if (!p) continue;
+        if (p->owner<0 && !tryMove(step.handle,*p,step.dx,step.dy)) {
+            p->vx=p->vy=p->carryX=p->carryY=0;
+            p->wanderCellX=p->wanderCellY=0;
         }
     }
     debrisSteps_.clear();

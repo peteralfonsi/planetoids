@@ -296,16 +296,18 @@ private:
         int hungerTimer = 0;
         int excreteTimer = 0;
         int growTimer = 0;
+        int reproTimer = 0;         // Countdown to next reproduction/seed-dispersal event
         int waveTimer = 0;          // Countdown to next gentle current-sway step (Kelp)
         int maxHeight = 4;
         int trunkHeight = 0;        // Current trunk/stem height (Trees & Mushrooms)
         bool trunkDone = false;     // True once trunk/stem finishes (or stops early at ceiling/atmo edge)
         std::uint8_t atmoOvershoot = 8; // Max px trunk/stem may extend past O2/CO2 atmosphere (4-11 px)
         std::uint8_t canopyStyle = 0; // Trees: 0=round,1=wide,2=pine,3=lean | Mushrooms: 1=mini,2=large,3=huge
-        std::uint8_t colorVariant = 0; // Mushrooms: 0=red toadstool, 1=woodland brown, 2=golden amber
+        std::uint8_t colorVariant = 0; // Mushrooms: 0-2 cap color | Mold: 0-5 fun colony color
         std::int8_t leanDir = 1;      // -1 or +1 lateral lean direction
         bool mature = false;
         int age = 0;
+        int maxAge = 0;             // Senescence lifespan (0 = immortal)
         bool alive = true;
     };
     std::vector<Organism> organisms_;
@@ -314,6 +316,7 @@ private:
     const Organism* findOrganism(std::uint32_t id) const;
     void killOrganism(Organism& org);
     void waveKelpStep(Organism& org);
+    bool reproduceOrganismStep(Organism& org);
     void detachFromOrganism(ParticleHandle handle, Particle& particle);
     bool growOrganismStep(Organism& org);
     bool sproutFromSeed(ParticleHandle seedHandle, SpeciesId species);

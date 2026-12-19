@@ -36,6 +36,8 @@ bool Simulation::tryPowderFallback(ParticleHandle handle, Particle& particle, co
 #ifdef SIM_PROFILE
     profile::Scope scope(profile::Powder);
 #endif
+    // Seeds and spores stick where they land instead of sliding down 45-degree slopes.
+    if (isSeedMaterial(particle.material)) return false;
     const auto& grid = planetoid_.grid;
     const auto& ownLayer = planetoid_.grid.layer(particle.owner);
     const int ownOx = ownLayer.offset.x, ownOy = ownLayer.offset.y;

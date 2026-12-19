@@ -15,6 +15,8 @@ enum class SpeciesId : std::uint8_t {
     Tree     = 2,
     Kelp     = 3,
     Mushroom = 4,
+    Moss     = 5,
+    Mold     = 6,
     Count
 };
 
@@ -25,6 +27,7 @@ enum class RequirementKind : std::uint8_t {
     NearbyGround,     // At least 1 pixel of Soil, Sand, Clay, Slurry, or Rock within `radius`
     RootContact,      // Original root pixel (body[0]) must touch ground (matA or isTreeGround if matA=={})
     NotSubmerged,     // At least 1 body pixel must touch vacuum or gas (reserved for future land animals)
+    NearbyAnyGas,     // At least 1 free gas pixel of any kind within `radius` of any body pixel
 };
 
 enum class TempCheckMode : std::uint8_t {
@@ -93,6 +96,13 @@ struct SpeciesSpec {
     MetabolismSpec metabolism{};
     bool dieOnBodyDisruption = true;
     bool hasSprite = false; // Reserved for future higher-res animal pixel-art sprites
+    int lifespanMin = 0;    // 0 = immortal; otherwise dies of old age in [lifespanMin, lifespanMax] ticks
+    int lifespanMax = 0;
+    bool reproduces = false;
+    int reproMinTicks = 0;
+    int reproMaxTicks = 0;
+    float puffPressure = 2.5f; // Pressure burst magnitude when dispersing a seed/spore
+    float puffSpeed = 1.6f;    // Initial outward launch velocity of dispersed seed/spore
 };
 
 inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
@@ -121,6 +131,13 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             s.metabolism.enabled = false;
             s.metabolism.dietLabel = "None";
             s.dieOnBodyDisruption = true;
+            s.lifespanMin = 5000;
+            s.lifespanMax = 9000;
+            s.reproduces = true;
+            s.reproMinTicks = 650;
+            s.reproMaxTicks = 1200;
+            s.puffPressure = 2.2f;
+            s.puffSpeed = 1.6f;
             return s;
         }
         case SpeciesId::Tree: {
@@ -148,6 +165,13 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             s.metabolism.enabled = false;
             s.metabolism.dietLabel = "None";
             s.dieOnBodyDisruption = true;
+            s.lifespanMin = 10000;
+            s.lifespanMax = 18000;
+            s.reproduces = true;
+            s.reproMinTicks = 900;
+            s.reproMaxTicks = 1600;
+            s.puffPressure = 2.8f;
+            s.puffSpeed = 1.9f;
             return s;
         }
         case SpeciesId::Kelp: {
@@ -174,6 +198,13 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             s.metabolism.enabled = false;
             s.metabolism.dietLabel = "None";
             s.dieOnBodyDisruption = true;
+            s.lifespanMin = 7000;
+            s.lifespanMax = 12000;
+            s.reproduces = true;
+            s.reproMinTicks = 750;
+            s.reproMaxTicks = 1350;
+            s.puffPressure = 2.0f;
+            s.puffSpeed = 1.4f;
             return s;
         }
         case SpeciesId::Mushroom: {
@@ -200,6 +231,79 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             s.metabolism.enabled = false;
             s.metabolism.dietLabel = "None";
             s.dieOnBodyDisruption = true;
+            s.lifespanMin = 4500;
+            s.lifespanMax = 8000;
+            s.reproduces = true;
+            s.reproMinTicks = 600;
+            s.reproMaxTicks = 1100;
+            s.puffPressure = 4.2f;
+            s.puffSpeed = 2.3f;
+            return s;
+        }
+        case SpeciesId::Moss: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::Moss;
+            s.name = "Moss";
+            s.description = "Moss: shallow carpet that replaces the top layer of soil or rock with leaf.";
+            s.lifeViewColor = {54, 178, 92};
+            s.primaryMaterial = Material::Leaf;
+            s.seedMaterial = Material::MossSeed;
+            s.requirementCount = 3;
+            s.requirements[0] = {
+                RequirementKind::TemperatureRange, "Temp (-15..45 C)",
+                -15.0f, 45.0f, {}, {}, 0, 90, TempCheckMode::BodyAverage
+            };
+            s.requirements[1] = {
+                RequirementKind::NearbyMaterial, "Atmo (O2/CO2)",
+                -999.0f, 999.0f, Material::Oxygen, Material::CO2, 10, 300
+            };
+            s.requirements[2] = {
+                RequirementKind::RootContact, "Rooted in ground",
+                -999.0f, 999.0f, {}, {}, 1, 30
+            };
+            s.metabolism.enabled = false;
+            s.metabolism.dietLabel = "None";
+            s.dieOnBodyDisruption = false;
+            s.lifespanMin = 7000;
+            s.lifespanMax = 13000;
+            s.reproduces = true;
+            s.reproMinTicks = 600;
+            s.reproMaxTicks = 1100;
+            s.puffPressure = 2.8f;
+            s.puffSpeed = 2.2f;
+            return s;
+        }
+        case SpeciesId::Mold: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::Mold;
+            s.name = "Mold";
+            s.description = "Mold: hardy, colorful colonies that impregnate surface rock and soil.";
+            s.lifeViewColor = {196, 224, 92};
+            s.primaryMaterial = Material::Soil; // Fallback if spawned in air; normally keeps host rock/soil material!
+            s.seedMaterial = Material::MoldSpore;
+            s.requirementCount = 3;
+            s.requirements[0] = {
+                RequirementKind::TemperatureRange, "Temp (-50..80 C)",
+                -50.0f, 80.0f, {}, {}, 0, 90, TempCheckMode::BodyAverage
+            };
+            s.requirements[1] = {
+                RequirementKind::NearbyAnyGas, "Any atmosphere",
+                -999.0f, 999.0f, {}, {}, 12, 300
+            };
+            s.requirements[2] = {
+                RequirementKind::RootContact, "Rooted in ground",
+                -999.0f, 999.0f, {}, {}, 1, 30
+            };
+            s.metabolism.enabled = false;
+            s.metabolism.dietLabel = "None";
+            s.dieOnBodyDisruption = false;
+            s.lifespanMin = 8000;
+            s.lifespanMax = 14000;
+            s.reproduces = true;
+            s.reproMinTicks = 550;
+            s.reproMaxTicks = 1000;
+            s.puffPressure = 4.6f;
+            s.puffSpeed = 2.8f;
             return s;
         }
         default:
@@ -213,7 +317,9 @@ struct OrganismInspectInfo {
     int bodyCount = 0;
     int maxHeight = 0;
     int age = 0;
+    int maxAge = 0;
     int growTimer = 0;
+    int reproTimer = 0;
     bool mature = false;
     std::array<int, 4> reqTimers{};
     std::array<bool, 4> reqMet{};
