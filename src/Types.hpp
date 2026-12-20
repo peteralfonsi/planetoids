@@ -36,6 +36,8 @@ enum class Material : std::int16_t {
     Sponge=56, Phosphor=57, Fuse=58, Mirror=59, Mercury=60, Salt=61, Brine=62,
     Leaf=63, Rot=64, GrassSeed=65, TreeSeed=66, Fungus=67, KelpSeed=68, Spore=69, MossSeed=70, MoldSpore=71,
     Ethanol=72, YeastSpore=73,
+    MethanSpore=74, ThermoSpore=75, SerpSpore=76, CarbSpore=77,
+    CryoSpore=78, BurrowerEgg=79, VineSeed=80, CoreSpore=81,
     FrozenOil=-1, MoltenIron=-2, MoltenGold=-3, MoltenGlass=-4,
     MoltenPumice=-5, MoltenQuartz=-6, MoltenAnar=-7, MoltenCarbon=-8,
     MoltenSlurry=-9, MoltenClay=-10, MoltenGrail=-11,
@@ -63,7 +65,7 @@ enum class Material : std::int16_t {
 // not the material grid. Reserve the ID so later materials cannot reuse it.
 inline constexpr int PhotonElementId = 24;
 // Exclusive upper bound (max positive Material ID + 1) so MaterialCount + (-MinMaterialId) covers all IDs.
-inline constexpr int MaterialCount = 74;
+inline constexpr int MaterialCount = 82;
 inline constexpr int MinMaterialId = -64;
 inline constexpr int materialId(Material m) { return static_cast<int>(m); }
 inline constexpr bool repelledByGravity(Material m) {
@@ -232,6 +234,14 @@ inline constexpr MaterialProperties properties(Material material) {
         case Material::FrozenEthanol: return {0.92f, 0.68f, 1.4f, 34.0f};
         case Material::GaseousEthanol: return {0.16f, 0.34f, 0.0f, 0.0f, 0.0f};
         case Material::YeastSpore: return {0.55f, 0.85f, 3.0f, 52.0f};
+        case Material::MethanSpore: return {0.55f, 0.85f, 3.0f, 52.0f};
+        case Material::ThermoSpore: return {0.58f, 0.85f, 3.0f, 52.0f};
+        case Material::SerpSpore: return {0.62f, 0.88f, 3.5f, 58.0f};
+        case Material::CarbSpore: return {0.62f, 0.88f, 3.5f, 58.0f};
+        case Material::CryoSpore: return {0.55f, 0.85f, 3.0f, 52.0f};
+        case Material::BurrowerEgg: return {1.10f, 0.96f, 5.5f, 89.0f};
+        case Material::VineSeed: return {0.92f, 0.98f, 6.0f, 89.0f};
+        case Material::CoreSpore: return {1.80f, 0.92f, 4.0f, 65.0f};
         case Material::Plasma: return {0.015f, 0.55f, 0.0f, 0.0f, 0.0f};
         case Material::Ammonia: return {0.072f, 0.32f, 0.0f, 0.0f, 0.0f};
         case Material::Methane: return {0.068f, 0.32f, 0.0f, 0.0f, 0.0f};
@@ -429,6 +439,14 @@ inline constexpr ThermalProperties thermalProperties(Material m) {
         case Material::FrozenEthanol: return {.22f,1.9f,-114,-274,Material::Ethanol,{},-130.f};
         case Material::GaseousEthanol: return {.02f,1.6f,10001,78,{},Material::Ethanol,100.f};
         case Material::YeastSpore: return {.18f,1.5f,140,-180,Material::Carbon,Material::Ice,20.f};
+        case Material::MethanSpore: return {.18f,1.5f,180,-210,Material::Carbon,Material::Ice,20.f};
+        case Material::ThermoSpore: return {.22f,1.6f,450,-160,Material::Carbon,Material::Ice,20.f};
+        case Material::SerpSpore: return {.22f,1.6f,320,-170,Material::Carbon,Material::Ice,20.f};
+        case Material::CarbSpore: return {.22f,1.6f,360,-170,Material::Carbon,Material::Ice,20.f};
+        case Material::CryoSpore: return {.18f,1.5f,240,-220,Material::Carbon,Material::Ice,20.f};
+        case Material::BurrowerEgg: return {.24f,1.7f,220,-160,Material::Carbon,Material::Ice,20.f};
+        case Material::VineSeed: return {.25f,1.7f,280,-180,Material::Carbon,Material::Ice,20.f};
+        case Material::CoreSpore: return {.35f,1.5f,750,-160,Material::Carbon,Material::Ice,20.f};
         case Material::Plasma: return {.80f,60.0f,10001,-274,{},{},8000.f};
         case Material::Oil: return {.15f,1.9f,300,-30,Material::GaseousOil,Material::FrozenOil};
         case Material::Iron: return {80.f,.45f,1538,-274,Material::MoltenIron};
@@ -535,6 +553,14 @@ inline constexpr bool isSeedMaterial(Material m) {
         case Material::MossSeed:
         case Material::MoldSpore:
         case Material::YeastSpore:
+        case Material::MethanSpore:
+        case Material::ThermoSpore:
+        case Material::SerpSpore:
+        case Material::CarbSpore:
+        case Material::CryoSpore:
+        case Material::BurrowerEgg:
+        case Material::VineSeed:
+        case Material::CoreSpore:
             return true;
         default:
             return false;

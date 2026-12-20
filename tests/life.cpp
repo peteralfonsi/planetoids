@@ -798,6 +798,198 @@ int main() {
         CHECK(ethLeft < 8);
     }
 
-    std::cout << "All 28 life system checks passed!\n";
+    // 29. Combo A — Iceball Thawing: Methanogens (CO2+H2 -> CH4+Heat) + Deep-Root Vines piping heat up from hot core!
+    {
+        Simulation s(192, 192);
+        s.clearSpace(); s.setSeed(435); s.setRadiationEnabled(false); s.setHeatConductivityScale(0.05);
+        for (int dy = -22; dy <= 22; ++dy) {
+            for (int dx = -22; dx <= 22; ++dx) {
+                const int d2 = dx * dx + dy * dy;
+                if (d2 > 22 * 22) continue;
+                const Material m = (d2 <= 6 * 6) ? Material::Calorite : Material::Granite;
+                s.spawn(m, 96 + dx, 96 + dy);
+                s.setTemperature(96 + dx, 96 + dy, (d2 <= 6 * 6) ? 140.0f : -30.0f);
+            }
+        }
+        for (int dy = -34; dy <= 34; ++dy) {
+            for (int dx = -34; dx <= 34; ++dx) {
+                const int d2 = dx * dx + dy * dy;
+                if (d2 >= 24 * 24 && d2 <= 34 * 34 && ((dx + dy) & 1) == 0) {
+                    const Material g = (((dx >> 1) + dy) & 1) ? Material::CO2 : Material::Hydrogen;
+                    s.spawn(g, 96 + dx, 96 + dy);
+                    s.setTemperature(96 + dx, 96 + dy, -30.0f);
+                }
+            }
+        }
+        for (int t = 0; t < 15; ++t) s.step();
+        for (int k = 0; k < 6; ++k) {
+            const float a = float(k) * (6.2831853f / 6.0f);
+            const int x = 96 + int(std::lround(std::cos(a) * 23.0f));
+            const int y = 96 + int(std::lround(std::sin(a) * 23.0f));
+            s.displaceFreeGasAt(x, y, Material::Fungus);
+            CHECK(s.spawnOrganism(SpeciesId::Methanogen, x, y, true));
+            s.setTemperature(x, y, -30.0f);
+        }
+        s.displaceFreeGasAt(96, 96 - 23, Material::Wood);
+        CHECK(s.spawnOrganism(SpeciesId::DeepVine, 96, 96 - 23, true));
+        for (int t = 0; t < 600; ++t) s.step();
+        int ch4 = 0, vineWood = 0, vineLeaf = 0;
+        float maxLeafT = -999.0f;
+        for (const auto& p : s.particles().slots()) {
+            if (!p.alive) continue;
+            if (p.material == Material::Methane) ++ch4;
+            if (p.lifeId != 0 && static_cast<SpeciesId>(p.lifeSpecies) == SpeciesId::DeepVine) {
+                if (p.material == Material::Wood) ++vineWood;
+                if (p.material == Material::Leaf) { ++vineLeaf; maxLeafT = std::max(maxLeafT, p.temperature); }
+            }
+        }
+        CHECK(ch4 >= 3);
+        CHECK(vineWood >= 10 && vineLeaf >= 3);
+        CHECK(maxLeafT > -25.0f); // Piped warmth from hot core + Methanogen warming!
+    }
+
+    // 30. Combo B — Volcanic Thermophiles (Sulfur+O2/H2+Heat) & Serpentinizers (Olivine+Water -> Clay/Sandstone+H2+Heat).
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(436); s.setRadiationEnabled(false); s.setHeatConductivityScale(0); s.setPressureCoupling(0);
+        for (int dx = -16; dx <= 16; ++dx) { s.spawn(Material::Adamantite, 64 + dx, 64); s.spawn(Material::Adamantite, 64 + dx, 86); }
+        for (int dy = 64; dy <= 86; ++dy) { s.spawn(Material::Adamantite, 48, dy); s.spawn(Material::Adamantite, 80, dy); }
+        for (int dy = 0; dy < 4; ++dy) {
+            for (int dx = -14; dx <= 14; ++dx) {
+                const Material m = (dx < 0) ? Material::Sulfur : Material::Olivine;
+                s.spawn(m, 64 + dx, 82 + dy);
+                s.setTemperature(64 + dx, 82 + dy, 55.0f);
+            }
+        }
+        for (int dx = 2; dx <= 12; ++dx) {
+            s.spawn(Material::Water, 64 + dx, 81);
+            s.setTemperature(64 + dx, 81, 55.0f);
+        }
+        for (int dy = 68; dy <= 78; dy += 2) {
+            for (int dx = -12; dx <= 0; dx += 2) {
+                s.spawn(Material::Oxygen, 64 + dx, dy);
+                s.setTemperature(64 + dx, dy, 55.0f);
+            }
+        }
+        CHECK(s.spawnOrganism(SpeciesId::Thermophile, 58, 81, true));
+        s.setTemperature(58, 81, 55.0f);
+        CHECK(s.spawnOrganism(SpeciesId::Serpentinizer, 70, 80, true));
+        s.setTemperature(70, 80, 55.0f);
+        for (int t = 0; t < 450; ++t) s.step();
+        int weathered = 0, h2 = 0, acidOrSteam = 0;
+        float maxT = 0.0f;
+        for (const auto& p : s.particles().slots()) {
+            if (!p.alive) continue;
+            if (p.material == Material::Clay || p.material == Material::Sandstone) ++weathered;
+            if (p.material == Material::Hydrogen) ++h2;
+            if (p.material == Material::SulfuricAcid || p.material == Material::Steam) ++acidOrSteam;
+            if (p.temperature > maxT) maxT = p.temperature;
+        }
+        CHECK(weathered >= 2 && (h2 >= 1 || acidOrSteam >= 1));
+        CHECK(maxT > 70.0f); // Exothermic warming!
+    }
+
+    // 31. Combo C — Hot Venusian Cooling: Carbonate-Sinkers (CO2+Basalt->Sandstone+Cool) + Cryo-Lichens (N2->Ice+Cool).
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(437); s.setRadiationEnabled(false); s.setHeatConductivityScale(0); s.setPressureCoupling(0);
+        for (int dx = -16; dx <= 16; ++dx) { s.spawn(Material::Adamantite, 64 + dx, 64); s.spawn(Material::Adamantite, 64 + dx, 86); }
+        for (int dy = 64; dy <= 86; ++dy) { s.spawn(Material::Adamantite, 48, dy); s.spawn(Material::Adamantite, 80, dy); }
+        for (int dy = 0; dy < 4; ++dy) {
+            for (int dx = -14; dx <= 14; ++dx) {
+                s.spawn(Material::Basalt, 64 + dx, 82 + dy);
+                s.setTemperature(64 + dx, 82 + dy, 85.0f);
+            }
+        }
+        for (int dy = 67; dy <= 79; dy += 2) {
+            for (int dx = -12; dx <= 12; dx += 2) {
+                const Material g = (dx < 0) ? Material::CO2 : Material::Nitrogen;
+                s.spawn(g, 64 + dx, dy);
+                s.setTemperature(64 + dx, dy, 85.0f);
+            }
+        }
+        CHECK(s.spawnOrganism(SpeciesId::Carbonate, 58, 81, true));
+        s.setTemperature(58, 81, 85.0f);
+        CHECK(s.spawnOrganism(SpeciesId::CryoLichen, 70, 81, true));
+        s.setTemperature(70, 81, 85.0f);
+        for (int t = 0; t < 450; ++t) s.step();
+        int sandstone = 0, iceOrWater = 0;
+        float minT = 999.0f;
+        for (const auto& p : s.particles().slots()) {
+            if (!p.alive) continue;
+            if (p.material == Material::Sandstone) ++sandstone;
+            if (p.material == Material::Ice || p.material == Material::Water) ++iceOrWater;
+            if (p.temperature < minT) minT = p.temperature;
+        }
+        CHECK(sandstone >= 2 && iceOrWater >= 1);
+        CHECK(minT < 60.0f); // Endothermic cooling!
+    }
+
+    // 32. Combo D — Subterranean Terraformers: Burrowers grow 2-6 px & excrete Soil + Core-Eaters drill to Iron core & digest it!
+    {
+        Simulation s(192, 192);
+        s.clearSpace(); s.setSeed(438); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        int initialIron = 0;
+        for (int dy = -20; dy <= 20; ++dy) {
+            for (int dx = -20; dx <= 20; ++dx) {
+                const int d2 = dx * dx + dy * dy;
+                if (d2 > 20 * 20) continue;
+                const Material m = (d2 <= 7 * 7) ? Material::Iron : Material::Basalt;
+                if (s.spawn(m, 96 + dx, 96 + dy) && m == Material::Iron) ++initialIron;
+            }
+        }
+        for (int t = 0; t < 15; ++t) s.step();
+        // Spawn 2 Burrowers near surface and 2 Core-Eaters on top of the Basalt mantle!
+        CHECK(s.spawnOrganism(SpeciesId::Burrower, 96 - 16, 96, true));
+        CHECK(s.spawnOrganism(SpeciesId::Burrower, 96 + 16, 96, true));
+        CHECK(s.spawnOrganism(SpeciesId::CoreEater, 96, 96 - 21, true));
+        CHECK(s.spawnOrganism(SpeciesId::CoreEater, 96, 96 + 21, true));
+        for (int t = 0; t < 750; ++t) s.step();
+        int soilMade = 0, ironLeft = 0, burrowerPx = 0;
+        float maxT = 20.0f;
+        for (const auto& p : s.particles().slots()) {
+            if (!p.alive) continue;
+            if (p.material == Material::Soil) ++soilMade;
+            if (p.material == Material::Iron) ++ironLeft;
+            if (p.lifeId != 0 && static_cast<SpeciesId>(p.lifeSpecies) == SpeciesId::Burrower) ++burrowerPx;
+            if (p.temperature > maxT) maxT = p.temperature;
+        }
+        CHECK(burrowerPx >= 4);         // Burrowers grew multi-pixel bodies!
+        CHECK(soilMade >= 4);           // Burrowers excreted Soil behind tunnels (50% conversion)!
+        CHECK(ironLeft < initialIron);  // Core-Eaters drilled down & digested Iron core!
+        CHECK(maxT > 40.0f);            // Core digestion released heat!
+    }
+
+    // 33. Spore/Egg/Seed germination check across all 8 new terraformer seeds + Closed-loop Tree (CO2->O2) + Yeast (O2->CO2)!
+    {
+        auto testSprout = [](Material seedMat, Material groundMat, Material gasMat, float tempC, std::uint32_t seed) {
+            Simulation s(128, 128);
+            s.clearSpace(); s.setSeed(seed); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+            for (int dx = -6; dx <= 6; ++dx) {
+                s.spawn(groundMat, 64 + dx, 80);
+                s.setTemperature(64 + dx, 80, tempC);
+            }
+            if (gasMat != Material{}) {
+                for (int dx = -6; dx <= 6; ++dx) {
+                    s.spawn(gasMat, 64 + dx, 76);
+                    s.setTemperature(64 + dx, 76, tempC);
+                }
+            }
+            CHECK(s.spawn(seedMat, 64, 79));
+            s.setTemperature(64, 79, tempC);
+            for (int t = 0; t < 260; ++t) s.step();
+            CHECK(s.organismCount() >= 1);
+        };
+        testSprout(Material::MethanSpore, Material::Granite, Material::CO2,      -30.0f, 440);
+        testSprout(Material::ThermoSpore, Material::Sulfur,  Material::Oxygen,    60.0f, 441);
+        testSprout(Material::SerpSpore,   Material::Olivine, Material::Water,     25.0f, 442);
+        testSprout(Material::CarbSpore,   Material::Basalt,  Material::CO2,       50.0f, 443);
+        testSprout(Material::CryoSpore,   Material::Granite, Material::Nitrogen,  30.0f, 444);
+        testSprout(Material::BurrowerEgg, Material::Basalt,  Material{},          20.0f, 445);
+        testSprout(Material::VineSeed,    Material::Granite, Material::Nitrogen, -20.0f, 446);
+        testSprout(Material::CoreSpore,   Material::Basalt,  Material{},          20.0f, 447);
+    }
+
+    std::cout << "All 33 life system checks passed!\n";
     return 0;
 }

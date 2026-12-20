@@ -328,6 +328,14 @@ inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsign
             return speck ? rgb(236 + v / 3, 214 + v / 3, 154 + v / 3)
                          : rgb(212 + v / 3, 188 + v / 3, 134 + v / 3);
         }
+        case sim::Material::MethanSpore: return rgb(216 + v / 3, 148 + v / 3, 66 + v / 3);
+        case sim::Material::ThermoSpore: return rgb(228 + v / 3, 98 + v / 3, 52 + v / 3);
+        case sim::Material::SerpSpore:   return rgb(118 + v / 3, 188 + v / 3, 134 + v / 3);
+        case sim::Material::CarbSpore:   return rgb(198 + v / 3, 208 + v / 3, 218 + v / 3);
+        case sim::Material::CryoSpore:   return rgb(104 + v / 3, 198 + v / 3, 232 + v / 3);
+        case sim::Material::BurrowerEgg: return rgb(224 + v / 3, 124 + v / 3, 138 + v / 3);
+        case sim::Material::VineSeed:    return rgb(68 + v / 3, 188 + v / 3, 128 + v / 3);
+        case sim::Material::CoreSpore:   return rgb(218 + v / 3, 76 + v / 3, 154 + v / 3);
         case sim::Material::Lava: return rgb(235+v,70+v*2,18+v/2);
         case sim::Material::MoltenIron: return rgb(210+v,90+v,35+v);
         case sim::Material::MoltenGold: return rgb(235+v,160+v,35+v);
@@ -390,13 +398,21 @@ struct LifeEntry {
     const char* name;
 };
 constexpr LifeEntry LifeEntries[] = {
-    {sim::SpeciesId::Grass,    "GRASS"},
-    {sim::SpeciesId::Tree,     "TREE"},
-    {sim::SpeciesId::Kelp,     "KELP"},
-    {sim::SpeciesId::Mushroom, "MUSHROOM"},
-    {sim::SpeciesId::Moss,     "MOSS"},
-    {sim::SpeciesId::Mold,     "MOLD"},
-    {sim::SpeciesId::Yeast,    "YEAST"},
+    {sim::SpeciesId::Grass,         "GRASS"},
+    {sim::SpeciesId::Tree,          "TREE"},
+    {sim::SpeciesId::Kelp,          "KELP"},
+    {sim::SpeciesId::Mushroom,      "MUSHROOM"},
+    {sim::SpeciesId::Moss,          "MOSS"},
+    {sim::SpeciesId::Mold,          "MOLD"},
+    {sim::SpeciesId::DeepVine,      "DEEP VINE"},
+    {sim::SpeciesId::Yeast,         "YEAST"},
+    {sim::SpeciesId::Methanogen,    "METHANOGEN"},
+    {sim::SpeciesId::Thermophile,   "THERMOPHILE"},
+    {sim::SpeciesId::Serpentinizer, "SERPENT"},
+    {sim::SpeciesId::Carbonate,     "CARBONATE"},
+    {sim::SpeciesId::CryoLichen,    "CRYO-LICH"},
+    {sim::SpeciesId::Burrower,      "BURROWER"},
+    {sim::SpeciesId::CoreEater,     "CORE-EATER"},
 };
 struct Element {
     sim::Material material;
@@ -472,6 +488,14 @@ constexpr Element Elements[] = {
     {sim::Material::MoldSpore, Seeds, "MOLD SPORE"},
     {sim::Material::Ethanol, Liquids, "ETHANOL"},
     {sim::Material::YeastSpore, Seeds, "YEAST SPORE"},
+    {sim::Material::MethanSpore, Seeds, "METHAN SPORE"},
+    {sim::Material::ThermoSpore, Seeds, "THERMO SPORE"},
+    {sim::Material::SerpSpore, Seeds, "SERP SPORE"},
+    {sim::Material::CarbSpore, Seeds, "CARB SPORE"},
+    {sim::Material::CryoSpore, Seeds, "CRYO SPORE"},
+    {sim::Material::BurrowerEgg, Seeds, "BURROW EGG"},
+    {sim::Material::VineSeed, Seeds, "VINE SEED"},
+    {sim::Material::CoreSpore, Seeds, "CORE SPORE"},
 };
 
 inline const char* materialName(sim::Material m) {
@@ -812,7 +836,7 @@ public:
         DrawLine(Sidebar - 1, 0, Sidebar - 1, h, PanelEdge);
         DrawLine(Sidebar, h - Strip, w, h - Strip, PanelEdge);
         label("PLANETOIDS", 16, 14, TextMain, 26);
-        label("0.25.0", 148, 19, Accent, 18);
+        label("0.25.1", 148, 19, Accent, 18);
         label("PALETTE", 16, 51, TextMuted);
         for (int i = 0; i < int(selected.size()); ++i) {
             auto rect = tab(i);

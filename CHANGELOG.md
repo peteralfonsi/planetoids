@@ -2,6 +2,20 @@
 
 ## 0.25 Mobile Organisms
 
+### 0.25.1
+
+- **Terraformer Microbes** (`src/Life.hpp`, `src/Life.cpp`, `src/Reactions.cpp`, `src/Types.hpp`, `src/Palette.hpp`):
+  - **Methanogen** (`METHANOGEN` / `METHAN SPORE`): cold-hardy (`-80..55 °C`) warmer; converts `CO2 + H2 → Methane + Water + Heat`.
+  - **Thermophile** (`THERMOPHILE` / `THERMO SPORE`): volcanic sulfur-breather (`20..240 °C`); eats `Sulfur + O2/H2 → SulfuricAcid/Steam + Heat`.
+  - **Serpentinizer** (`SERPENT` / `SERP SPORE`): rock-weathering warmer (`0..150 °C`); reacts `Olivine/Basalt + Water/Brine → Clay/Sandstone + H2 + Heat`.
+  - **Carbonate-Sinker** (`CARBONATE` / `CARB SPORE`): cooling microbe (`5..190 °C`); scrubs `CO2 + Basalt/Olivine → Sandstone + Cooling`.
+  - **Cryo-Lichen** (`CRYO-LICH` / `CRYO SPORE`): chilling microbe (`-150..130 °C`); uses `N2/NH3 → Ice/Sand + Cooling`.
+  - All microbes share the 25% stress-triggered panspermia spore + escape pressure burst mechanic.
+- **Subterranean & Geothermal Terraformers**:
+  - **Burrower** (`BURROWER` / `BURROW EGG`): multi-pixel (`2–6 px`) flexible tunneling lithoworm that eats rock/sand, grows longer as it feeds, fuses tunnel walls/roofs so caves stay open, and converts 50% of deposited rock to fertile `Soil` while leaving 50% as its original rock type.
+  - **Deep-Root Vine** (`DEEP VINE` / `VINE SEED`): surface vine that tunnels a deep woody taproot (`35–65 px`) steered toward underground heat (`Lava`/`Calorite`/hot rock) and actively pipes warmth upward to its surface leaves.
+  - **Core-Eater** (`CORE-EATER` / `CORE SPORE`): extreme (`-40..420 °C`) downward-drilling microbe that burrows straight through rock mantles to heavy metal cores (`Iron`/`Gold`/`Lead`/`Iridium`/`Osmium`/`Mercury`) and digests them into lighter `Sandstone`/`Soil` + heat.
+
 ### 0.25.0
 
 - **Reusable Mobile Microbe Locomotion** (`src/Life.hpp`, `src/Life.cpp`, `src/Powder.cpp`):

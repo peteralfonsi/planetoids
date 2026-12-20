@@ -135,30 +135,59 @@ std::optional<OrganismInspectInfo> Simulation::inspectOrganism(std::uint32_t id)
     return info;
 }
 
+void Simulation::addLocalBioHeat(int cx, int cy, int radius, float deltaC, float minCap, float maxCap) {
+    if (deltaC == 0.0f) return;
+    const int r2 = radius * radius;
+    bool changed = false;
+    for (int dy = -radius; dy <= radius; ++dy) {
+        for (int dx = -radius; dx <= radius; ++dx) {
+            if (dx * dx + dy * dy > r2) continue;
+            const int nx = cx + dx, ny = cy + dy;
+            if (!planetoid_.grid.inBounds(nx, ny)) continue;
+            auto* q = particles_.get(planetoid_.grid.at(nx, ny));
+            if (!q) continue;
+            const float nextT = (deltaC > 0.0f)
+                ? std::min(maxCap, std::max(q->temperature, q->temperature + deltaC))
+                : std::max(minCap, std::min(q->temperature, q->temperature + deltaC));
+            if (nextT != q->temperature) {
+                q->temperature = std::clamp(nextT, MinTemperature, MaxTemperature);
+                changed = true;
+            }
+        }
+    }
+    if (changed) {
+        thermalActive_ = true;
+        ++thermalRevision_;
+    }
+}
+
 void Simulation::killOrganism(Organism& org, bool stressDeath) {
     if (!org.alive) return;
     org.alive = false;
+    const auto spec = speciesSpec(org.species);
     const bool isMold = (org.species == SpeciesId::Mold);
+    const bool isMicrobe = isPanspermiaMicrobe(org.species);
     const bool isYeast = (org.species == SpeciesId::Yeast);
+    const bool isBurrower = (org.species == SpeciesId::Burrower);
     for (ParticleHandle h : org.body) {
         auto* p = particles_.get(h);
         if (!p || p->lifeId != org.id) continue;
         p->lifeId = 0;
         p->lifeSpecies = 0;
-        if (isYeast) {
+        if (isMicrobe) {
             const int px = p->x(), py = p->y();
             if (p->solidGroup != 0) {
                 detachFromSolidGroup(h, *p);
                 scheduleUnfused(h, *p);
             }
-            if (stressDeath && (rng_() % 4U) == 0U) {
-                // 25% chance under stress: convert into hardy YeastSpore + upward escape pressure burst!
-                p->material = Material::YeastSpore;
-                p->mass = defaultParticleMass(Material::YeastSpore);
+            if (stressDeath && spec.seedMaterial != Material{} && (rng_() % 4U) == 0U) {
+                // 25% chance under stress: convert into hardy panspermia spore + upward escape pressure burst!
+                p->material = spec.seedMaterial;
+                p->mass = defaultParticleMass(spec.seedMaterial);
                 p->aux0 = p->aux1 = 0;
                 p->pendingReaction = RxNone;
                 p->countdown = -1;
-                planetoid_.grid.layer(p->owner).replace(p->local.x, p->local.y, h, Material::YeastSpore);
+                planetoid_.grid.layer(p->owner).replace(p->local.x, p->local.y, h, spec.seedMaterial);
                 float ux = 0.0f, uy = -1.0f;
                 const FieldSample g = gravityAt(float(px) + 0.5f, float(py) + 0.5f);
                 if (g.strength > 0.0f) {
@@ -177,14 +206,14 @@ void Simulation::killOrganism(Organism& org, bool stressDeath) {
                 pressure_.addPressure(px, py, 8.0f);
                 pressure_.addVelocity(px, py, vx * 6.0f, vy * 6.0f);
             } else {
-                // Normal Yeast death: turns straight into Rot (1-3 px capped at 3 based on anaerobic count).
+                // Normal microbe death: turns straight into Rot (Yeast: 1-3 px capped at 3 based on anaerobic count).
                 p->material = Material::Rot;
                 p->mass = defaultParticleMass(Material::Rot);
                 p->aux0 = p->aux1 = 0;
                 p->pendingReaction = RxNone;
                 p->countdown = -1;
                 planetoid_.grid.layer(p->owner).replace(p->local.x, p->local.y, h, Material::Rot);
-                int extraRot = std::clamp(org.anaerobicCount / 4, 0, 2);
+                int extraRot = isYeast ? std::clamp(org.anaerobicCount / 4, 0, 2) : 0;
                 constexpr Cell dirs[4] = {{1,0},{-1,0},{0,1},{0,-1}};
                 for (Cell d : dirs) {
                     if (extraRot <= 0) break;
@@ -199,6 +228,11 @@ void Simulation::killOrganism(Organism& org, bool stressDeath) {
                     if (spawn(Material::Rot, nx, ny)) --extraRot;
                 }
             }
+        } else if (isBurrower) {
+            p->material = Material::Rot;
+            p->mass = defaultParticleMass(Material::Rot);
+            p->aux0 = p->aux1 = 0;
+            planetoid_.grid.layer(p->owner).replace(p->local.x, p->local.y, h, Material::Rot);
         } else if (isMold) {
             p->aux1 = 0;
             if (p->solidGroup != 0) {
@@ -812,6 +846,147 @@ bool Simulation::growOrganismStep(Organism& org, bool consumeSubstrate) {
         return addOrganismPixel(pick.x, pick.y, Material::Fungus, rootOwner, false, 1, org.colorVariant);
     }
 
+    // --- DEEP-ROOT VINE GROWTH: downward woody taproot seeking heat + surface leafy vine ---
+    if (org.species == SpeciesId::DeepVine) {
+        if (int(org.body.size()) >= MaxSolidClusterSize - 4) {
+            org.mature = true;
+            return false;
+        }
+        const auto* root = particles_.get(org.body[0]);
+        if (!root) return false;
+        const int rx = root->x(), ry = root->y();
+        const int rootOwner = root->owner;
+
+        float ux = 0.0f, uy = -1.0f;
+        const FieldSample g = gravityAt(float(rx) + 0.5f, float(ry) + 0.5f);
+        if (g.strength > 0.0f) {
+            const float gm = std::max(1e-4f, std::hypot(g.x, g.y));
+            ux = -g.x / gm;
+            uy = -g.y / gm;
+        }
+        const float tx = -uy, ty = ux;
+
+        // Phase A: extend woody taproot downward toward heat sources (up to org.maxHeight px deep).
+        if (org.trunkHeight < org.maxHeight && ((org.body.size() & 1U) == 1U || org.trunkHeight < 10)) {
+            // Find deepest Wood pixel in body to continue taproot from.
+            const Particle* deepP = root;
+            float bestDepth = -1e9f;
+            for (ParticleHandle bh : org.body) {
+                const auto* bp = particles_.get(bh);
+                if (!bp || bp->material != Material::Wood) continue;
+                const float d = -(float(bp->x() - rx) * ux + float(bp->y() - ry) * uy);
+                if (d > bestDepth) { bestDepth = d; deepP = bp; }
+            }
+            const int dx0 = deepP->x(), dy0 = deepP->y();
+            // Sense heat within a wide radius (18 px) around taproot tip to steer toward Lava/Calorite/hot rock!
+            float heatBias = 0.0f;
+            float maxHeat = 40.0f;
+            for (int sy = -18; sy <= 18; sy += 3) {
+                for (int sx = -18; sx <= 18; sx += 3) {
+                    const int hx = dx0 + sx, hy = dy0 + sy;
+                    if (!planetoid_.grid.inBounds(hx, hy)) continue;
+                    const auto* hq = particles_.get(planetoid_.grid.at(hx, hy));
+                    if (!hq) continue;
+                    const float hScore = (hq->material == Material::Calorite || hq->material == Material::Lava)
+                        ? 600.0f : hq->temperature;
+                    if (hScore > maxHeat) {
+                        maxHeat = hScore;
+                        const float lat = float(sx) * tx + float(sy) * ty;
+                        heatBias = (lat > 0.5f) ? 1.0f : ((lat < -0.5f) ? -1.0f : 0.0f);
+                    }
+                }
+            }
+            // Strictly 4-connected steps so every taproot pixel always fuses cleanly into the same SolidCluster!
+            const Cell inMain = (std::abs(ux) >= std::abs(uy))
+                ? Cell{ux >= 0.0f ? -1 : 1, 0}
+                : Cell{0, uy >= 0.0f ? -1 : 1};
+            const Cell latPos = (inMain.x != 0) ? Cell{0, ty >= 0.0f ? 1 : -1} : Cell{tx >= 0.0f ? 1 : -1, 0};
+            const Cell latNeg = {-latPos.x, -latPos.y};
+            const Cell biasDir = (heatBias > 0.0f) ? latPos : (heatBias < 0.0f ? latNeg : ((rng_() & 1U) ? latPos : latNeg));
+            const Cell otherDir = {-biasDir.x, -biasDir.y};
+            // Alternate inward & heat-biased lateral steps when heat is off-axis so the root angles smoothly toward heat!
+            const bool steerSide = (heatBias != 0.0f) && ((org.trunkHeight % 3) == 1);
+            const std::array<Cell, 3> rootTries = steerSide
+                ? std::array<Cell, 3>{biasDir, inMain, otherDir}
+                : std::array<Cell, 3>{inMain, biasDir, otherDir};
+
+            bool grewRoot = false;
+            for (Cell d : rootTries) {
+                if (d.x == 0 && d.y == 0) continue;
+                const int nx = dx0 + d.x, ny = dy0 + d.y;
+                if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                const ParticleHandle nh = planetoid_.grid.at(nx, ny);
+                if (!nh) {
+                    // Cross small underground cavities/caves instead of giving up!
+                    if (addOrganismPixel(nx, ny, Material::Wood, rootOwner, false)) {
+                        ++org.trunkHeight;
+                        grewRoot = true;
+                        break;
+                    }
+                } else if (auto* qp = particles_.get(nh); qp && qp->lifeId == 0 && !isSolid(qp->material) &&
+                           qp->material != Material::Lava && qp->material != Material::Calorite) {
+                    if (isFreeGas(*qp)) {
+                        if (addOrganismPixel(nx, ny, Material::Wood, rootOwner, false)) {
+                            ++org.trunkHeight;
+                            grewRoot = true;
+                            break;
+                        }
+                    } else if (qp->solidGroup == 0 && (isPowderMaterial(qp->material) || isLiquidLike(*qp))) {
+                        if (qp->owner != rootOwner) planetoid_.grid.transfer(*qp, nh, rootOwner);
+                        qp->material = Material::Wood;
+                        qp->mass = defaultParticleMass(Material::Wood);
+                        qp->lifeId = org.id;
+                        qp->lifeSpecies = static_cast<std::uint8_t>(SpeciesId::DeepVine);
+                        qp->pendingReaction = RxNone;
+                        qp->countdown = -1;
+                        planetoid_.grid.layer(qp->owner).replace(qp->local.x, qp->local.y, nh, Material::Wood);
+                        planetoid_.grid.disturb(nx, ny, qp->owner);
+                        org.body.push_back(nh);
+                        org.bodyOffsets.push_back({nx - rx, ny - ry});
+                        org.waveOffsets.push_back(0);
+                        if (org.body.size() == 2) fuseExisting(rx, ry);
+                        fuseExisting(nx, ny);
+                        ++org.trunkHeight;
+                        ++visualRevision_;
+                        grewRoot = true;
+                        break;
+                    }
+                }
+            }
+            if (grewRoot) return true;
+            org.trunkHeight = org.maxHeight; // Reached Lava/Calorite/solid barrier: taproot complete!
+        }
+
+        // Phase B: grow surface leafy vine (3-7 px spread, <= 4 px above root).
+        const float vineW = float(std::clamp(int(org.canopyStyle), 3, 7));
+        constexpr Cell dirs[4] = {{1,0},{-1,0},{0,1},{0,-1}};
+        std::vector<Cell> cands;
+        for (ParticleHandle bh : org.body) {
+            const auto* bp = particles_.get(bh);
+            if (!bp) continue;
+            for (Cell d : dirs) {
+                const int wx = bp->x() + d.x, wy = bp->y() + d.y;
+                if (!planetoid_.grid.inBounds(wx, wy)) continue;
+                const ParticleHandle occ = planetoid_.grid.at(wx, wy);
+                if (occ) {
+                    const auto* oq = particles_.get(occ);
+                    if (!oq || !isFreeGas(*oq)) continue;
+                }
+                const float rdx = float(wx - rx), rdy = float(wy - ry);
+                const float h = rdx * ux + rdy * uy;
+                const float lat = std::abs(rdx * tx + rdy * ty);
+                if (h < -0.5f || h > 4.2f || lat > vineW) continue;
+                cands.push_back({wx, wy});
+            }
+        }
+        if (!cands.empty()) {
+            const Cell pick = cands[rng_() % cands.size()];
+            return addOrganismPixel(pick.x, pick.y, Material::Leaf, rootOwner);
+        }
+        if (org.trunkHeight >= org.maxHeight) org.mature = true;
+        return false;
+    }
+
     // --- MOSS GROWTH: shallow carpet (<= 2 px deep) replacing surface soil/rock with Leaf ---
     if (org.species == SpeciesId::Moss) {
         if (int(org.body.size()) >= org.maxHeight) {
@@ -1007,15 +1182,16 @@ bool Simulation::spawnOrganism(SpeciesId species, int x, int y, bool fullGrown) 
     if (const ParticleHandle occ = planetoid_.grid.at(x, y)) {
         auto* oq = particles_.get(occ);
         const bool okWater = (species == SpeciesId::Kelp) && oq && (oq->material == Material::Water || oq->material == Material::Brine);
-        const bool okInfectGround = (species == SpeciesId::Moss || species == SpeciesId::Mold) &&
+        const bool okInfectGround = (species == SpeciesId::Moss || species == SpeciesId::Mold ||
+            species == SpeciesId::Burrower || species == SpeciesId::CoreEater) &&
             oq && oq->lifeId == 0 && oq->solidGroup == 0 && isTreeGround(oq->material);
         if (okInfectGround) {
             rootH = occ;
             root = oq;
-            if (species == SpeciesId::Moss) {
-                root->material = Material::Leaf;
-                root->mass = defaultParticleMass(Material::Leaf);
-                planetoid_.grid.layer(root->owner).replace(root->local.x, root->local.y, rootH, Material::Leaf);
+            if (species != SpeciesId::Mold) {
+                root->material = spec.primaryMaterial;
+                root->mass = defaultParticleMass(spec.primaryMaterial);
+                planetoid_.grid.layer(root->owner).replace(root->local.x, root->local.y, rootH, spec.primaryMaterial);
             }
             planetoid_.grid.disturb(x, y, root->owner);
         } else {
@@ -1104,7 +1280,10 @@ bool Simulation::spawnOrganism(SpeciesId species, int x, int y, bool fullGrown) 
         org.colorVariant = static_cast<std::uint8_t>(rng_() % 6U); // 6 fun moldy colors!
         org.growTimer = 30 + int(rng_() % 30U);
         root->aux1 = org.colorVariant;
-    } else if (species == SpeciesId::Yeast) {
+    } else if (species == SpeciesId::Yeast || species == SpeciesId::Methanogen ||
+               species == SpeciesId::Thermophile || species == SpeciesId::Serpentinizer ||
+               species == SpeciesId::Carbonate || species == SpeciesId::CryoLichen ||
+               species == SpeciesId::CoreEater) {
         org.maxHeight = 1;
         org.mature = true;
         org.hungerTimer = spec.metabolism.maxHungerTicks;
@@ -1113,6 +1292,19 @@ bool Simulation::spawnOrganism(SpeciesId species, int x, int y, bool fullGrown) 
         org.moving = false;
         org.moveStateTimer = spec.moveRestMin + int(rng_() % static_cast<unsigned>(std::max(1, spec.moveRestMax - spec.moveRestMin + 1)));
         org.moveDir = (rng_() & 1U) ? 1 : -1;
+    } else if (species == SpeciesId::Burrower) {
+        org.maxHeight = 4 + int(rng_() % 3U); // Grows 2 -> 4-6 px long as it tunnels!
+        org.mature = true;
+        org.hungerTimer = spec.metabolism.maxHungerTicks;
+        org.sugarFuel = 0;
+        org.moving = true;
+        org.moveStepCooldown = 6;
+        org.moveDir = (rng_() & 1U) ? 1 : -1;
+    } else if (species == SpeciesId::DeepVine) {
+        org.maxHeight = 35 + int(rng_() % 31U); // 35-65 px deep geothermal taproot
+        org.trunkHeight = 0;
+        org.canopyStyle = static_cast<std::uint8_t>(3U + (rng_() % 5U)); // 3-7 px surface vine spread
+        org.growTimer = 24 + int(rng_() % 22U);
     } else {
         org.maxHeight = 3 + int(rng_() % 4U); // 3-6 px tall
         org.growTimer = 45 + int(rng_() % 55U);
@@ -1224,7 +1416,10 @@ bool Simulation::sproutFromSeed(ParticleHandle seedHandle, SpeciesId species) {
                     rootMat = q->material;
             }
         }
-    } else if (species == SpeciesId::Yeast) {
+    } else if (species == SpeciesId::Yeast || species == SpeciesId::Methanogen ||
+               species == SpeciesId::Thermophile || species == SpeciesId::Serpentinizer ||
+               species == SpeciesId::Carbonate || species == SpeciesId::CryoLichen ||
+               species == SpeciesId::CoreEater) {
         org.maxHeight = 1;
         org.mature = true;
         org.hungerTimer = spec.metabolism.maxHungerTicks;
@@ -1233,6 +1428,19 @@ bool Simulation::sproutFromSeed(ParticleHandle seedHandle, SpeciesId species) {
         org.moving = false;
         org.moveStateTimer = spec.moveRestMin + int(rng_() % static_cast<unsigned>(std::max(1, spec.moveRestMax - spec.moveRestMin + 1)));
         org.moveDir = (rng_() & 1U) ? 1 : -1;
+    } else if (species == SpeciesId::Burrower) {
+        org.maxHeight = 4 + int(rng_() % 3U); // Grows 2 -> 4-6 px long as it tunnels!
+        org.mature = true;
+        org.hungerTimer = spec.metabolism.maxHungerTicks;
+        org.sugarFuel = 0;
+        org.moving = true;
+        org.moveStepCooldown = 6;
+        org.moveDir = (rng_() & 1U) ? 1 : -1;
+    } else if (species == SpeciesId::DeepVine) {
+        org.maxHeight = 35 + int(rng_() % 31U); // 35-65 px deep geothermal taproot
+        org.trunkHeight = 0;
+        org.canopyStyle = static_cast<std::uint8_t>(3U + (rng_() % 5U)); // 3-7 px surface vine spread
+        org.growTimer = 24 + int(rng_() % 22U);
     } else {
         org.maxHeight = 3 + int(rng_() % 4U); // 3-6 px tall
         org.growTimer = 45 + int(rng_() % 55U);
@@ -1630,6 +1838,402 @@ void Simulation::stepYeastMetabolism(Organism& org) {
     }
 }
 
+void Simulation::stepTerraformMicrobe(Organism& org) {
+    if (org.body.empty()) return;
+    const auto spec = speciesSpec(org.species);
+    const int maxH = spec.metabolism.maxHungerTicks;
+    if (--org.hungerTimer <= 0) {
+        killOrganism(org, true);
+        return;
+    }
+    const auto* p = particles_.get(org.body[0]);
+    if (!p) return;
+    const int px = p->x(), py = p->y();
+
+    // Thermophile eats Sulfur within radius 4 to refill fuel.
+    if (org.species == SpeciesId::Thermophile && org.sugarFuel <= 2 && ((org.age + int(org.id)) % 24) == 0) {
+        for (int dy = -4; dy <= 4; ++dy) {
+            for (int dx = -4; dx <= 4; ++dx) {
+                if (dx * dx + dy * dy > 16 || (dx == 0 && dy == 0)) continue;
+                const int nx = px + dx, ny = py + dy;
+                if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                const auto* q = particles_.get(planetoid_.grid.at(nx, ny));
+                if (q && q->lifeId == 0 && q->solidGroup == 0 && q->material == Material::Sulfur) {
+                    if (eraseAt(nx, ny)) { org.sugarFuel += 12; break; }
+                }
+            }
+            if (org.sugarFuel > 2) break;
+        }
+    }
+
+    if (((org.age + int(org.id)) % 16) != 0) return;
+    if ((rng_() % 100U) >= 45U) return;
+
+    auto findMat = [&](Material mA, Material mB, int maxR) -> ParticleHandle {
+        const int step = maxR >= 10 ? 2 : 1;
+        for (int r = 1; r <= maxR; r += step) {
+            const int r2 = r * r;
+            const int prev2 = (r - step) > 0 ? (r - step) * (r - step) : 0;
+            for (int dy = -r; dy <= r; ++dy) {
+                for (int dx = -r; dx <= r; ++dx) {
+                    const int d2 = dx * dx + dy * dy;
+                    if (d2 > r2 || d2 <= prev2 || (dx == 0 && dy == 0)) continue;
+                    const int nx = px + dx, ny = py + dy;
+                    if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                    const ParticleHandle nh = planetoid_.grid.at(nx, ny);
+                    if (!nh) continue;
+                    const auto* q = particles_.get(nh);
+                    if (q && q->lifeId == 0 && q->membraneId == 0 && q->solidGroup == 0 &&
+                        (q->material == mA || (mB != Material{} && q->material == mB)))
+                        return nh;
+                }
+            }
+        }
+        return 0;
+    };
+
+    auto replaceMat = [&](ParticleHandle h, Material nextMat) {
+        if (auto* q = particles_.get(h)) {
+            q->material = nextMat;
+            q->mass = defaultParticleMass(nextMat);
+            planetoid_.grid.layer(q->owner).replace(q->local.x, q->local.y, h, nextMat);
+            planetoid_.grid.disturb(q->x(), q->y(), q->owner);
+            ++visualRevision_;
+        }
+    };
+
+    if (org.species == SpeciesId::Methanogen) {
+        // CO2 + H2 -> Methane + Water + Heat (thaws iceballs; wider H2 radius since light H2 stratifies higher!)
+        const ParticleHandle hCO2 = findMat(Material::CO2, {}, 14);
+        const ParticleHandle hH2  = hCO2 ? findMat(Material::Hydrogen, {}, 18) : 0;
+        if (hCO2 && hH2) {
+            replaceMat(hCO2, Material::Methane);
+            if ((rng_() & 1U) == 0U) replaceMat(hH2, Material::Water);
+            else if (const auto* hp = particles_.get(hH2)) eraseAt(hp->x(), hp->y());
+            addLocalBioHeat(px, py, 3, 18.0f, -80.0f, 120.0f);
+            org.hungerTimer = std::min(maxH, org.hungerTimer + spec.metabolism.feedBonusTicks);
+        }
+    } else if (org.species == SpeciesId::Thermophile) {
+        // Sulfur fuel + O2/H2 -> SulfuricAcid/Steam + Heat (volcanic warmer!)
+        if (org.sugarFuel > 0) {
+            const ParticleHandle hGas = findMat(Material::Oxygen, Material::Hydrogen, 14);
+            if (hGas) {
+                --org.sugarFuel;
+                const bool wasH2 = particles_.get(hGas) && particles_.get(hGas)->material == Material::Hydrogen;
+                const Material outMat = (!wasH2 && (rng_() % 100U) < 60U) ? Material::SulfuricAcid : Material::Steam;
+                replaceMat(hGas, outMat);
+                if (outMat == Material::SulfuricAcid) {
+                    if (auto* ap = particles_.get(hGas)) ap->aux1 = 4;
+                }
+                addLocalBioHeat(px, py, 3, 24.0f, 0.0f, 260.0f);
+                org.hungerTimer = std::min(maxH, org.hungerTimer + spec.metabolism.feedBonusTicks);
+            }
+        }
+    } else if (org.species == SpeciesId::Serpentinizer) {
+        // Olivine/Basalt + Water/Brine -> Clay/Sandstone + H2 + Heat!
+        const ParticleHandle hRock = findMat(Material::Olivine, Material::Basalt, 4);
+        const ParticleHandle hWat  = hRock ? findMat(Material::Water, Material::Brine, 8) : 0;
+        if (hRock && hWat) {
+            replaceMat(hRock, (rng_() % 100U < 55U) ? Material::Clay : Material::Sandstone);
+            if (rng_() % 100U < 60U) replaceMat(hWat, Material::Hydrogen);
+            else if (const auto* wp = particles_.get(hWat)) eraseAt(wp->x(), wp->y());
+            addLocalBioHeat(px, py, 3, 14.0f, 0.0f, 160.0f);
+            org.hungerTimer = std::min(maxH, org.hungerTimer + spec.metabolism.feedBonusTicks);
+        }
+    } else if (org.species == SpeciesId::Carbonate) {
+        // CO2 + Basalt/Olivine -> Sandstone + Cooling!
+        const ParticleHandle hCO2  = findMat(Material::CO2, {}, 14);
+        const ParticleHandle hRock = hCO2 ? findMat(Material::Basalt, Material::Olivine, 4) : 0;
+        if (hCO2 && hRock) {
+            if (const auto* cp = particles_.get(hCO2)) eraseAt(cp->x(), cp->y());
+            replaceMat(hRock, Material::Sandstone);
+            addLocalBioHeat(px, py, 3, -18.0f, -10.0f, 220.0f);
+            org.hungerTimer = std::min(maxH, org.hungerTimer + spec.metabolism.feedBonusTicks);
+        }
+    } else if (org.species == SpeciesId::CryoLichen) {
+        // N2/NH3 -> Ice/Sand + Cooling!
+        const ParticleHandle hGas = findMat(Material::Nitrogen, Material::Ammonia, 14);
+        if (hGas) {
+            if (const auto* gp = particles_.get(hGas)) eraseAt(gp->x(), gp->y());
+            // Excrete Ice (65%) or Sand (35%) into a nearby open cell
+            const Material exMat = (rng_() % 100U < 65U) ? Material::Ice : Material::Sand;
+            for (int r = 1; r <= 2; ++r) {
+                bool placed = false;
+                for (int dy = -r; dy <= r && !placed; ++dy) {
+                    for (int dx = -r; dx <= r && !placed; ++dx) {
+                        if (std::abs(dx) != r && std::abs(dy) != r) continue;
+                        const int nx = px + dx, ny = py + dy;
+                        if (!planetoid_.grid.inBounds(nx, ny) || planetoid_.grid.at(nx, ny)) continue;
+                        if (spawn(exMat, nx, ny)) {
+                            if (exMat == Material::Ice) setTemperature(nx, ny, -15.0f);
+                            placed = true;
+                        }
+                    }
+                }
+                if (placed) break;
+            }
+            addLocalBioHeat(px, py, 3, -22.0f, -120.0f, 150.0f);
+            org.hungerTimer = std::min(maxH, org.hungerTimer + spec.metabolism.feedBonusTicks);
+        }
+    }
+}
+
+void Simulation::stepBurrower(Organism& org) {
+    if (org.body.empty()) return;
+    const auto spec = speciesSpec(org.species);
+    if (--org.hungerTimer <= 0) {
+        killOrganism(org, true);
+        return;
+    }
+    if (--org.moveStepCooldown > 0) return;
+    org.moveStepCooldown = 9 + int(rng_() % 6U);
+
+    auto* head = particles_.get(org.body[0]);
+    if (!head || head->lifeId != org.id) return;
+    const int hx = head->x(), hy = head->y();
+
+    float ux = 0.0f, uy = -1.0f;
+    const FieldSample g = gravityAt(float(hx) + 0.5f, float(hy) + 0.5f);
+    if (g.strength > 0.0f) {
+        const float gm = std::max(1e-4f, std::hypot(g.x, g.y));
+        ux = -g.x / gm;
+        uy = -g.y / gm;
+    }
+    const float tx = -uy * float(org.moveDir), ty = ux * float(org.moveDir);
+    const int txS = std::clamp(int(std::lround(tx)), -1, 1);
+    const int tyS = std::clamp(int(std::lround(ty)), -1, 1);
+    const int inX = std::clamp(int(std::lround(-ux)), -1, 1);
+    const int inY = std::clamp(int(std::lround(-uy)), -1, 1);
+
+    // Check if head is exposed to open air/gas (surface): if so, dive inward!
+    bool atSurface = false;
+    constexpr Cell dirs4[4] = {{1,0},{-1,0},{0,1},{0,-1}};
+    for (Cell d : dirs4) {
+        const int nx = hx + d.x, ny = hy + d.y;
+        if (!planetoid_.grid.inBounds(nx, ny)) { atSurface = true; break; }
+        const ParticleHandle nh = planetoid_.grid.at(nx, ny);
+        if (!nh) { atSurface = true; break; }
+        if (const auto* q = particles_.get(nh); q && isFreeGas(*q)) { atSurface = true; break; }
+    }
+
+    // Build preferred tunnel directions (gentle subterranean weaving, diving in if at surface).
+    std::array<Cell, 4> candDirs{};
+    if (atSurface) {
+        candDirs = {Cell{inX, inY}, Cell{txS, tyS}, Cell{std::clamp(txS + inX, -1, 1), std::clamp(tyS + inY, -1, 1)}, Cell{-txS, -tyS}};
+    } else if ((rng_() % 100U) < 18U) {
+        const int vSign = (rng_() & 1U) ? 1 : -1;
+        candDirs = {Cell{vSign * inX, vSign * inY}, Cell{txS, tyS}, Cell{-vSign * inX, -vSign * inY}, Cell{-txS, -tyS}};
+    } else {
+        candDirs = {Cell{txS, tyS}, Cell{std::clamp(txS + inX, -1, 1), std::clamp(tyS + inY, -1, 1)}, Cell{inX, inY}, Cell{-inX, -inY}};
+    }
+
+    int targetX = -1, targetY = -1;
+    bool ateRock = false;
+    Material eatenMat{};
+    for (Cell d : candDirs) {
+        if (d.x == 0 && d.y == 0) continue;
+        const int nx = hx + d.x, ny = hy + d.y;
+        if (!planetoid_.grid.inBounds(nx, ny)) continue;
+        const ParticleHandle nh = planetoid_.grid.at(nx, ny);
+        if (!nh) {
+            // Only move into empty cell if it's still near ground (don't crawl off into space!)
+            bool nearG = false;
+            for (Cell g2 : dirs4) {
+                if (const auto* q = particles_.get(planetoid_.grid.at(nx + g2.x, ny + g2.y));
+                    q && q->lifeId == 0 && isTreeGround(q->material)) { nearG = true; break; }
+            }
+            if (!nearG) continue;
+            targetX = nx; targetY = ny; break;
+        }
+        const auto* q = particles_.get(nh);
+        if (!q || q->lifeId != 0 || q->solidGroup != 0 || q->membraneId != 0) continue;
+        if (isTreeGround(q->material)) {
+            targetX = nx; targetY = ny; ateRock = true; eatenMat = q->material; break;
+        }
+        if (isFreeGas(*q)) {
+            displaceFreeGasAt(nx, ny, Material::Fungus);
+            if (!planetoid_.grid.at(nx, ny)) { targetX = nx; targetY = ny; break; }
+        }
+    }
+
+    if (targetX < 0) {
+        org.moveDir = -org.moveDir;
+        return;
+    }
+
+    if (ateRock) {
+        if (!eraseAt(targetX, targetY)) return;
+        ++org.sugarFuel;
+        org.hungerTimer = std::min(spec.metabolism.maxHungerTicks, org.hungerTimer + spec.metabolism.feedBonusTicks);
+    }
+
+    // Record current chain positions, then pull head -> tail forward 1 step!
+    std::vector<Cell> prevPos;
+    prevPos.reserve(org.body.size());
+    for (ParticleHandle bh : org.body) {
+        if (const auto* bp = particles_.get(bh)) prevPos.push_back({bp->x(), bp->y()});
+        else return;
+    }
+    const Cell oldTail = prevPos.back();
+
+    for (std::size_t i = 0; i < org.body.size(); ++i) {
+        auto* bp = particles_.get(org.body[i]);
+        if (!bp) break;
+        const int dstX = (i == 0) ? targetX : prevPos[i - 1].x;
+        const int dstY = (i == 0) ? targetY : prevPos[i - 1].y;
+        planetoid_.grid.move(*bp, org.body[i], dstX, dstY);
+        planetoid_.grid.disturb(dstX, dstY, bp->owner);
+    }
+
+    // At vacated tail cell:
+    // - Grow longer (up to 4-6 px) if fed
+    // - Otherwise: 35% leave open tunnel (fusing adjacent walls/ceiling so the cave stays up!),
+    //   and among filled rock, only 50% converts to Soil while 50% stays the original rock type!
+    if (!planetoid_.grid.at(oldTail.x, oldTail.y)) {
+        if (int(org.body.size()) < org.maxHeight && org.sugarFuel >= 4) {
+            if (spawn(Material::Fungus, oldTail.x, oldTail.y)) {
+                const ParticleHandle nh = planetoid_.grid.at(oldTail.x, oldTail.y);
+                if (auto* np = particles_.get(nh)) {
+                    np->lifeId = org.id;
+                    np->lifeSpecies = static_cast<std::uint8_t>(SpeciesId::Burrower);
+                    np->pendingReaction = RxNone;
+                    np->countdown = -1;
+                    org.body.push_back(nh);
+                    org.bodyOffsets.push_back({0, 0});
+                    org.waveOffsets.push_back(0);
+                    org.sugarFuel -= 4;
+                }
+            }
+        } else if (ateRock) {
+            const unsigned roll = rng_() % 100U;
+            if (roll < 35U) {
+                // Leave an open cave tunnel and fuse surrounding roof/wall rock so the tunnel stays up!
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (dx == 0 && dy == 0) continue;
+                        const int wx = oldTail.x + dx, wy = oldTail.y + dy;
+                        if (!planetoid_.grid.inBounds(wx, wy)) continue;
+                        const auto* wq = particles_.get(planetoid_.grid.at(wx, wy));
+                        if (wq && wq->lifeId == 0 && wq->solidGroup == 0 && isTreeGround(wq->material))
+                            fuseExisting(wx, wy);
+                    }
+                }
+            } else {
+                // 50% convert to fertile Soil, 50% leave original rock type in place!
+                const Material dropMat = ((rng_() & 1U) == 0U) ? Material::Soil : eatenMat;
+                spawn(dropMat, oldTail.x, oldTail.y);
+            }
+        }
+    }
+    ++visualRevision_;
+}
+
+void Simulation::stepDeepVineHeatPipe(Organism& org) {
+    if (org.body.size() < 4 || ((org.age + int(org.id)) % 8) != 0) return;
+    Particle* hottest = nullptr;
+    Particle* coolestLeaf = nullptr;
+    for (ParticleHandle bh : org.body) {
+        auto* p = particles_.get(bh);
+        if (!p) continue;
+        if (!hottest || p->temperature > hottest->temperature) hottest = p;
+        if (p->material == Material::Leaf && (!coolestLeaf || p->temperature < coolestLeaf->temperature))
+            coolestLeaf = p;
+    }
+    if (!hottest || !coolestLeaf || hottest == coolestLeaf) return;
+    const float diff = hottest->temperature - coolestLeaf->temperature;
+    if (diff <= 3.0f) return;
+    const float transfer = diff * 0.28f;
+    hottest->temperature = std::max(MinTemperature, hottest->temperature - transfer * 0.5f);
+    coolestLeaf->temperature = std::min(MaxTemperature, coolestLeaf->temperature + transfer);
+    // Gently radiate piped warmth to immediate surface neighbors around the leaf.
+    addLocalBioHeat(coolestLeaf->x(), coolestLeaf->y(), 2, std::min(6.0f, transfer * 0.35f), -75.0f, 80.0f);
+    thermalActive_ = true;
+    ++thermalRevision_;
+}
+
+void Simulation::stepCoreEater(Organism& org) {
+    if (org.body.empty()) return;
+    const auto spec = speciesSpec(org.species);
+    if (--org.hungerTimer <= 0) {
+        killOrganism(org, true);
+        return;
+    }
+    if (--org.moveStepCooldown > 0) return;
+    org.moveStepCooldown = 8 + int(rng_() % 5U);
+
+    const ParticleHandle h = org.body[0];
+    auto* p = particles_.get(h);
+    if (!p || p->lifeId != org.id) return;
+    const int px = p->x(), py = p->y();
+
+    // 1. Check 8-connected neighbors for heavy core metals!
+    std::vector<ParticleHandle> metals;
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            if (dx == 0 && dy == 0) continue;
+            const int nx = px + dx, ny = py + dy;
+            if (!planetoid_.grid.inBounds(nx, ny)) continue;
+            const ParticleHandle nh = planetoid_.grid.at(nx, ny);
+            if (!nh) continue;
+            const auto* q = particles_.get(nh);
+            if (q && q->lifeId == 0 && q->solidGroup == 0 && isCoreMetal(q->material))
+                metals.push_back(nh);
+        }
+    }
+    if (!metals.empty()) {
+        // Digest 1 adjacent metal pixel into lighter Sandstone/Soil + heat!
+        if ((rng_() % 100U) < 40U) {
+            const ParticleHandle mh = metals[rng_() % metals.size()];
+            if (auto* mp = particles_.get(mh)) {
+                const Material outMat = (rng_() % 100U < 60U) ? Material::Sandstone : Material::Soil;
+                mp->material = outMat;
+                mp->mass = defaultParticleMass(outMat);
+                planetoid_.grid.layer(mp->owner).replace(mp->local.x, mp->local.y, mh, outMat);
+                planetoid_.grid.disturb(mp->x(), mp->y(), mp->owner);
+                addLocalBioHeat(px, py, 3, 28.0f, -20.0f, 450.0f);
+                org.hungerTimer = std::min(spec.metabolism.maxHungerTicks, org.hungerTimer + spec.metabolism.feedBonusTicks);
+                ++visualRevision_;
+            }
+        }
+        return;
+    }
+
+    // 2. Not touching metal yet: actively drill downward along gravity through rock/soil!
+    const FieldSample g = gravityAt(float(px) + 0.5f, float(py) + 0.5f);
+    if (g.strength <= 0.0f) return;
+    const float gm = std::max(1e-4f, std::hypot(g.x, g.y));
+    const float gx = g.x / gm, gy = g.y / gm;
+    const int dx0 = std::clamp(int(std::lround(gx)), -1, 1);
+    const int dy0 = std::clamp(int(std::lround(gy)), -1, 1);
+    const int txS = std::clamp(int(std::lround(-gy)), -1, 1);
+    const int tyS = std::clamp(int(std::lround(gx)), -1, 1);
+    const std::array<Cell, 3> drillTries{{
+        {dx0, dy0},
+        {std::clamp(dx0 + txS, -1, 1), std::clamp(dy0 + tyS, -1, 1)},
+        {std::clamp(dx0 - txS, -1, 1), std::clamp(dy0 - tyS, -1, 1)}
+    }};
+    for (Cell d : drillTries) {
+        if (d.x == 0 && d.y == 0) continue;
+        const int nx = px + d.x, ny = py + d.y;
+        if (!planetoid_.grid.inBounds(nx, ny)) continue;
+        const ParticleHandle nh = planetoid_.grid.at(nx, ny);
+        if (!nh) {
+            if (planetoid_.grid.move(*p, h, nx, ny)) {
+                planetoid_.grid.disturb(nx, ny, p->owner);
+                ++visualRevision_;
+                return;
+            }
+        } else if (auto* q = particles_.get(nh); q && q->lifeId == 0 && q->solidGroup == 0 &&
+                   q->membraneId == 0 && !isSolid(q->material)) {
+            if (swapParticles(h, nh)) {
+                planetoid_.grid.disturb(p->x(), p->y(), p->owner);
+                ++visualRevision_;
+                return;
+            }
+        }
+    }
+}
+
 void Simulation::waveKelpStep(Organism& org) {
     if (org.body.size() < 3) return;
     const auto* rootP = particles_.get(org.body[0]);
@@ -1708,9 +2312,10 @@ void Simulation::updateLife() {
         const Particle* rootP = disrupted ? nullptr : particles_.get(org.body[0]);
         if (!rootP && spec.dieOnBodyDisruption) disrupted = true;
         if (!spec.dieOnBodyDisruption) {
-            // Find the dominant solidGroup among intact members (if body.size() >= 2)
-            // so blasted/sheared/detached pixels revert to normal falling rock/leaf instead of staying live in mid-air.
-            if (org.body.size() >= 2 && rootP) expectedGroup = rootP->solidGroup;
+            // Flexible unfused worms (Burrower) don't use SolidCluster or rigid bodyOffsets;
+            // ground-embedded colonies (Moss, Mold, DeepVine) check solidGroup & bodyOffsets.
+            const bool isWorm = (org.species == SpeciesId::Burrower);
+            if (!isWorm && org.body.size() >= 2 && rootP) expectedGroup = rootP->solidGroup;
             std::size_t write = 0;
             for (std::size_t bi = 0; bi < org.body.size(); ++bi) {
                 const ParticleHandle h = org.body[bi];
@@ -1719,10 +2324,10 @@ void Simulation::updateLife() {
                     ? isTreeGround(p->material)
                     : (p->material == spec.primaryMaterial ||
                        (spec.secondaryMaterial != Material{} && p->material == spec.secondaryMaterial)));
-                const bool intactOffset = !rootP || bi >= org.bodyOffsets.size() ||
+                const bool intactOffset = isWorm || !rootP || bi >= org.bodyOffsets.size() ||
                     (p && p->x() - rootP->x() == org.bodyOffsets[bi].x &&
                      p->y() - rootP->y() == org.bodyOffsets[bi].y);
-                const bool intactGroup = (org.body.size() < 2) ||
+                const bool intactGroup = isWorm || (org.body.size() < 2) ||
                     (p && expectedGroup != 0 && p->solidGroup == expectedGroup);
                 if (p && p->lifeId == org.id && validMat && intactOffset && intactGroup) {
                     org.body[write] = h;
@@ -1820,7 +2425,7 @@ void Simulation::updateLife() {
                         // For ground-embedded colonies (Moss, Mold): ANY body pixel touching non-self
                         // ground keeps the patch/colony rooted (so Moss doesn't eat its own root!).
                         met = false;
-                        const bool embedded = (org.species == SpeciesId::Moss || org.species == SpeciesId::Mold);
+                        const bool embedded = (org.species == SpeciesId::Moss || org.species == SpeciesId::Mold || org.species == SpeciesId::DeepVine);
                         auto checkAnchor = [&](const Particle* ap) {
                             if (!ap) return;
                             const int rpx = ap->x(), rpy = ap->y();
@@ -1932,12 +2537,20 @@ void Simulation::updateLife() {
             }
         }
 
-        // 4. Kelp gentle swaying behavior in water currents & mobile microbe locomotion.
+        // 4. Kelp waving, Deep-Root Vine heat piping, Burrower tunneling, Core-Eater drilling, & microbe locomotion.
         if (org.species == SpeciesId::Kelp && org.body.size() >= 3) {
             if (--org.waveTimer <= 0) {
                 org.waveTimer = 16 + int(rng_() % 10U);
                 waveKelpStep(org);
             }
+        } else if (org.species == SpeciesId::DeepVine) {
+            stepDeepVineHeatPipe(org);
+        } else if (org.species == SpeciesId::Burrower) {
+            stepBurrower(org);
+            if (!org.alive) continue;
+        } else if (org.species == SpeciesId::CoreEater) {
+            stepCoreEater(org);
+            if (!org.alive) continue;
         } else if (spec.isMobile) {
             stepMicrobeMovement(org);
         }
@@ -1953,9 +2566,14 @@ void Simulation::updateLife() {
             }
         }
 
-        // 6. Species metabolism: Yeast dual aerobic/anaerobic respiration, or optional Leaf Photosynthesis (CO2 -> O2).
+        // 6. Species metabolism: Yeast, warming/cooling microbes, or optional Leaf Photosynthesis (CO2 -> O2).
         if (org.species == SpeciesId::Yeast) {
             stepYeastMetabolism(org);
+            if (!org.alive) continue;
+        } else if (org.species == SpeciesId::Methanogen || org.species == SpeciesId::Thermophile ||
+                   org.species == SpeciesId::Serpentinizer || org.species == SpeciesId::Carbonate ||
+                   org.species == SpeciesId::CryoLichen) {
+            stepTerraformMicrobe(org);
             if (!org.alive) continue;
         } else if (org.photosynth) {
             constexpr int PhotosynthMaxHunger = 1800;

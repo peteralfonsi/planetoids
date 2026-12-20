@@ -88,6 +88,18 @@ struct ChunkImage {
                     color = {static_cast<unsigned char>(std::clamp(238 + v / 2, 0, 255)),
                              static_cast<unsigned char>(std::clamp(212 + v / 2, 0, 255)),
                              static_cast<unsigned char>(std::clamp(132 + v / 2, 0, 255)), 255};
+                } else if (p->lifeId != 0 && static_cast<sim::SpeciesId>(p->lifeSpecies) >= sim::SpeciesId::Methanogen &&
+                           static_cast<sim::SpeciesId>(p->lifeSpecies) != sim::SpeciesId::DeepVine) {
+                    const auto lc = sim::speciesSpec(static_cast<sim::SpeciesId>(p->lifeSpecies)).lifeViewColor;
+                    const int v = int(p->visualSeed & 15U) - 8;
+                    color = {static_cast<unsigned char>(std::clamp(int(lc.r) + v / 2, 0, 255)),
+                             static_cast<unsigned char>(std::clamp(int(lc.g) + v / 2, 0, 255)),
+                             static_cast<unsigned char>(std::clamp(int(lc.b) + v / 2, 0, 255)), 255};
+                } else if (p->material == sim::Material::Leaf && static_cast<sim::SpeciesId>(p->lifeSpecies) == sim::SpeciesId::DeepVine) {
+                    const int v = int(p->visualSeed & 15U) - 8;
+                    color = {static_cast<unsigned char>(std::clamp(64 + v / 2, 0, 255)),
+                             static_cast<unsigned char>(std::clamp(198 + v, 0, 255)),
+                             static_cast<unsigned char>(std::clamp(142 + v / 2, 0, 255)), 255};
                 } else if (p->material == sim::Material::Fungus && p->aux0 == 1) {
                     const int v = int(p->visualSeed & 15U) - 8;
                     const bool spot = (p->aux1 == 0 && (p->visualSeed % 7U) == 0U);

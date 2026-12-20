@@ -10,14 +10,22 @@
 namespace sim {
 
 enum class SpeciesId : std::uint8_t {
-    None     = 0,
-    Grass    = 1,
-    Tree     = 2,
-    Kelp     = 3,
-    Mushroom = 4,
-    Moss     = 5,
-    Mold     = 6,
-    Yeast    = 7,
+    None          = 0,
+    Grass         = 1,
+    Tree          = 2,
+    Kelp          = 3,
+    Mushroom      = 4,
+    Moss          = 5,
+    Mold          = 6,
+    Yeast         = 7,
+    Methanogen    = 8,
+    Thermophile   = 9,
+    Serpentinizer = 10,
+    Carbonate     = 11,
+    CryoLichen    = 12,
+    Burrower      = 13,
+    DeepVine      = 14,
+    CoreEater     = 15,
     Count
 };
 
@@ -51,6 +59,39 @@ inline constexpr bool isTreeGround(Material m) {
         case Material::Olivine:
         case Material::Pumice:
         case Material::Quartz:
+            return true;
+        default:
+            return false;
+    }
+}
+
+inline constexpr bool isCoreMetal(Material m) {
+    switch (m) {
+        case Material::Iron:
+        case Material::Gold:
+        case Material::Lead:
+        case Material::Iridium:
+        case Material::Osmium:
+        case Material::Mercury:
+        case Material::MoltenIron:
+        case Material::MoltenGold:
+        case Material::MoltenLead:
+        case Material::FrozenMercury:
+            return true;
+        default:
+            return false;
+    }
+}
+
+inline constexpr bool isPanspermiaMicrobe(SpeciesId sp) {
+    switch (sp) {
+        case SpeciesId::Yeast:
+        case SpeciesId::Methanogen:
+        case SpeciesId::Thermophile:
+        case SpeciesId::Serpentinizer:
+        case SpeciesId::Carbonate:
+        case SpeciesId::CryoLichen:
+        case SpeciesId::CoreEater:
             return true;
         default:
             return false;
@@ -357,6 +398,260 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             s.moveRestMax = 110;
             s.moveBurstMin = 24;
             s.moveBurstMax = 64;
+            return s;
+        }
+        case SpeciesId::Methanogen: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::Methanogen;
+            s.name = "Methanogen";
+            s.description = "Methanogen: cold-hardy warming microbe; converts CO2 + H2 into methane, water, and heat.";
+            s.lifeViewColor = {245, 162, 66};
+            s.primaryMaterial = Material::Fungus;
+            s.seedMaterial = Material::MethanSpore;
+            s.requirementCount = 2;
+            s.requirements[0] = {
+                RequirementKind::TemperatureRange, "Temp (-80..55 C)",
+                -80.0f, 55.0f, {}, {}, 0, 90, TempCheckMode::BodyAverage
+            };
+            s.requirements[1] = {
+                RequirementKind::NotBuriedInNonSoil, "Not buried",
+                -999.0f, 999.0f, {}, {}, 1, 90
+            };
+            s.metabolism.enabled = true;
+            s.metabolism.dietLabel = "CO2+H2->CH4+Heat";
+            s.metabolism.foodA = Material::CO2;
+            s.metabolism.foodB = Material::Hydrogen;
+            s.metabolism.maxHungerTicks = 1800;
+            s.metabolism.feedBonusTicks = 500;
+            s.metabolism.excretes = true;
+            s.metabolism.excreteMat = Material::Methane;
+            s.dieOnBodyDisruption = true;
+            s.lifespanMin = 6000; s.lifespanMax = 11000;
+            s.reproduces = true; s.reproMinTicks = 600; s.reproMaxTicks = 1150;
+            s.puffPressure = 2.4f; s.puffSpeed = 1.7f;
+            s.isMobile = true;
+            s.moveRestMin = 40; s.moveRestMax = 110; s.moveBurstMin = 24; s.moveBurstMax = 60;
+            return s;
+        }
+        case SpeciesId::Thermophile: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::Thermophile;
+            s.name = "Thermophile";
+            s.description = "Thermophile: volcanic sulfur-breather; eats sulfur + O2/H2 to emit sulfuric acid, steam, and heat.";
+            s.lifeViewColor = {255, 108, 52};
+            s.primaryMaterial = Material::Fungus;
+            s.seedMaterial = Material::ThermoSpore;
+            s.requirementCount = 2;
+            s.requirements[0] = {
+                RequirementKind::TemperatureRange, "Temp (20..240 C)",
+                20.0f, 240.0f, {}, {}, 0, 120, TempCheckMode::BodyAverage
+            };
+            s.requirements[1] = {
+                RequirementKind::NotBuriedInNonSoil, "Not buried",
+                -999.0f, 999.0f, {}, {}, 1, 90
+            };
+            s.metabolism.enabled = true;
+            s.metabolism.dietLabel = "Sulfur->Acid+Steam";
+            s.metabolism.foodA = Material::Sulfur;
+            s.metabolism.foodB = Material::Oxygen;
+            s.metabolism.maxHungerTicks = 1800;
+            s.metabolism.feedBonusTicks = 500;
+            s.metabolism.excretes = true;
+            s.metabolism.excreteMat = Material::SulfuricAcid;
+            s.dieOnBodyDisruption = true;
+            s.lifespanMin = 6500; s.lifespanMax = 12000;
+            s.reproduces = true; s.reproMinTicks = 650; s.reproMaxTicks = 1200;
+            s.puffPressure = 2.6f; s.puffSpeed = 1.8f;
+            s.isMobile = true;
+            s.moveRestMin = 35; s.moveRestMax = 95; s.moveBurstMin = 24; s.moveBurstMax = 60;
+            return s;
+        }
+        case SpeciesId::Serpentinizer: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::Serpentinizer;
+            s.name = "Serpentinizer";
+            s.description = "Serpentinizer: rock-weathering microbe; reacts basalt/olivine + water into clay/sandstone, H2, and heat.";
+            s.lifeViewColor = {126, 224, 152};
+            s.primaryMaterial = Material::Fungus;
+            s.seedMaterial = Material::SerpSpore;
+            s.requirementCount = 2;
+            s.requirements[0] = {
+                RequirementKind::TemperatureRange, "Temp (0..150 C)",
+                0.0f, 150.0f, {}, {}, 0, 120, TempCheckMode::BodyAverage
+            };
+            s.requirements[1] = {
+                RequirementKind::NotBuriedInNonSoil, "Not buried",
+                -999.0f, 999.0f, {}, {}, 1, 90
+            };
+            s.metabolism.enabled = true;
+            s.metabolism.dietLabel = "Rock+H2O->Clay+H2";
+            s.metabolism.foodA = Material::Olivine;
+            s.metabolism.foodB = Material::Water;
+            s.metabolism.maxHungerTicks = 2000;
+            s.metabolism.feedBonusTicks = 520;
+            s.metabolism.excretes = true;
+            s.metabolism.excreteMat = Material::Hydrogen;
+            s.dieOnBodyDisruption = true;
+            s.lifespanMin = 7000; s.lifespanMax = 13000;
+            s.reproduces = true; s.reproMinTicks = 700; s.reproMaxTicks = 1300;
+            s.puffPressure = 2.2f; s.puffSpeed = 1.6f;
+            s.isMobile = true;
+            s.moveRestMin = 45; s.moveRestMax = 120; s.moveBurstMin = 20; s.moveBurstMax = 55;
+            return s;
+        }
+        case SpeciesId::Carbonate: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::Carbonate;
+            s.name = "Carbonate-Sinker";
+            s.description = "Carbonate-Sinker: cooling microbe; scrubs CO2 into basalt/olivine to form sandstone while cooling.";
+            s.lifeViewColor = {216, 228, 242};
+            s.primaryMaterial = Material::Fungus;
+            s.seedMaterial = Material::CarbSpore;
+            s.requirementCount = 2;
+            s.requirements[0] = {
+                RequirementKind::TemperatureRange, "Temp (5..190 C)",
+                5.0f, 190.0f, {}, {}, 0, 120, TempCheckMode::BodyAverage
+            };
+            s.requirements[1] = {
+                RequirementKind::NotBuriedInNonSoil, "Not buried",
+                -999.0f, 999.0f, {}, {}, 1, 90
+            };
+            s.metabolism.enabled = true;
+            s.metabolism.dietLabel = "CO2+Rock->Cool";
+            s.metabolism.foodA = Material::CO2;
+            s.metabolism.foodB = Material::Basalt;
+            s.metabolism.maxHungerTicks = 2000;
+            s.metabolism.feedBonusTicks = 520;
+            s.metabolism.excretes = true;
+            s.metabolism.excreteMat = Material::Sandstone;
+            s.dieOnBodyDisruption = true;
+            s.lifespanMin = 7000; s.lifespanMax = 13000;
+            s.reproduces = true; s.reproMinTicks = 700; s.reproMaxTicks = 1300;
+            s.puffPressure = 2.4f; s.puffSpeed = 1.7f;
+            s.isMobile = true;
+            s.moveRestMin = 45; s.moveRestMax = 120; s.moveBurstMin = 20; s.moveBurstMax = 55;
+            return s;
+        }
+        case SpeciesId::CryoLichen: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::CryoLichen;
+            s.name = "Cryo-Lichen";
+            s.description = "Cryo-Lichen: frost-weeping microbe; chills warm rocky worlds using N2/NH3 and excretes ice.";
+            s.lifeViewColor = {104, 218, 255};
+            s.primaryMaterial = Material::Fungus;
+            s.seedMaterial = Material::CryoSpore;
+            s.requirementCount = 2;
+            s.requirements[0] = {
+                RequirementKind::TemperatureRange, "Temp (-150..130 C)",
+                -150.0f, 130.0f, {}, {}, 0, 120, TempCheckMode::BodyAverage
+            };
+            s.requirements[1] = {
+                RequirementKind::NotBuriedInNonSoil, "Not buried",
+                -999.0f, 999.0f, {}, {}, 1, 90
+            };
+            s.metabolism.enabled = true;
+            s.metabolism.dietLabel = "N2/NH3->Ice+Cool";
+            s.metabolism.foodA = Material::Nitrogen;
+            s.metabolism.foodB = Material::Ammonia;
+            s.metabolism.maxHungerTicks = 1900;
+            s.metabolism.feedBonusTicks = 500;
+            s.metabolism.excretes = true;
+            s.metabolism.excreteMat = Material::Ice;
+            s.dieOnBodyDisruption = true;
+            s.lifespanMin = 6500; s.lifespanMax = 12000;
+            s.reproduces = true; s.reproMinTicks = 650; s.reproMaxTicks = 1200;
+            s.puffPressure = 2.4f; s.puffSpeed = 1.7f;
+            s.isMobile = true;
+            s.moveRestMin = 45; s.moveRestMax = 115; s.moveBurstMin = 22; s.moveBurstMax = 58;
+            return s;
+        }
+        case SpeciesId::Burrower: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::Burrower;
+            s.name = "Burrower";
+            s.description = "Burrower: tunneling lithoworm (2-6 px) that carves caves through rock and excretes fertile soil.";
+            s.lifeViewColor = {246, 132, 148};
+            s.primaryMaterial = Material::Fungus;
+            s.seedMaterial = Material::BurrowerEgg;
+            s.requirementCount = 2;
+            s.requirements[0] = {
+                RequirementKind::TemperatureRange, "Temp (-30..75 C)",
+                -30.0f, 75.0f, {}, {}, 0, 120, TempCheckMode::BodyAverage
+            };
+            s.requirements[1] = {
+                RequirementKind::NearbyGround, "In ground",
+                -999.0f, 999.0f, {}, {}, 3, 180
+            };
+            s.metabolism.enabled = true;
+            s.metabolism.dietLabel = "Rock/Sand->Soil";
+            s.metabolism.foodA = Material::Sandstone;
+            s.metabolism.maxHungerTicks = 2200;
+            s.metabolism.feedBonusTicks = 320;
+            s.metabolism.excretes = true;
+            s.metabolism.excreteMat = Material::Soil;
+            s.dieOnBodyDisruption = false;
+            s.lifespanMin = 8000; s.lifespanMax = 15000;
+            s.reproduces = true; s.reproMinTicks = 900; s.reproMaxTicks = 1600;
+            s.puffPressure = 1.6f; s.puffSpeed = 1.1f;
+            s.isMobile = true;
+            return s;
+        }
+        case SpeciesId::DeepVine: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::DeepVine;
+            s.name = "Deep-Root Vine";
+            s.description = "Deep-Root Vine: tunnels a deep taproot toward heat and pipes warmth up to its surface leaves.";
+            s.lifeViewColor = {72, 232, 162};
+            s.primaryMaterial = Material::Wood;
+            s.secondaryMaterial = Material::Leaf;
+            s.seedMaterial = Material::VineSeed;
+            s.requirementCount = 3;
+            s.requirements[0] = {
+                RequirementKind::TemperatureRange, "Temp (-75..95 C)",
+                -75.0f, 95.0f, {}, {}, 0, 120, TempCheckMode::BodyAverage
+            };
+            s.requirements[1] = {
+                RequirementKind::NearbyAnyGas, "Any atmosphere",
+                -999.0f, 999.0f, {}, {}, 14, 300
+            };
+            s.requirements[2] = {
+                RequirementKind::RootContact, "Rooted in ground",
+                -999.0f, 999.0f, {}, {}, 1, 30
+            };
+            s.metabolism.enabled = false;
+            s.metabolism.dietLabel = "Geothermal";
+            s.dieOnBodyDisruption = false;
+            s.lifespanMin = 9500; s.lifespanMax = 17000;
+            s.reproduces = true; s.reproMinTicks = 850; s.reproMaxTicks = 1550;
+            s.puffPressure = 2.6f; s.puffSpeed = 1.8f;
+            return s;
+        }
+        case SpeciesId::CoreEater: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::CoreEater;
+            s.name = "Core-Eater";
+            s.description = "Core-Eater: extreme microbe that burrows down to heavy metal cores and digests them into rock + heat.";
+            s.lifeViewColor = {255, 86, 178};
+            s.primaryMaterial = Material::Fungus;
+            s.seedMaterial = Material::CoreSpore;
+            s.requirementCount = 1;
+            s.requirements[0] = {
+                RequirementKind::TemperatureRange, "Temp (-40..420 C)",
+                -40.0f, 420.0f, {}, {}, 0, 150, TempCheckMode::BodyAverage
+            };
+            s.metabolism.enabled = true;
+            s.metabolism.dietLabel = "Metal->Rock+Heat";
+            s.metabolism.foodA = Material::Iron;
+            s.metabolism.foodB = Material::Gold;
+            s.metabolism.maxHungerTicks = 2600;
+            s.metabolism.feedBonusTicks = 600;
+            s.metabolism.excretes = true;
+            s.metabolism.excreteMat = Material::Sandstone;
+            s.dieOnBodyDisruption = true;
+            s.lifespanMin = 9000; s.lifespanMax = 16000;
+            s.reproduces = true; s.reproMinTicks = 900; s.reproMaxTicks = 1600;
+            s.puffPressure = 3.0f; s.puffSpeed = 1.8f;
+            s.isMobile = true;
             return s;
         }
         default:

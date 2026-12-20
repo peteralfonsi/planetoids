@@ -77,6 +77,22 @@ inline const char* elementDescription(sim::Material m) {
             return "Mold Spore: sprouts into hardy, colorful mold colonies inside surface rock or soil.";
         case sim::Material::YeastSpore:
             return "Yeast Spore: hardy dormant powder that survives vacuum and wakes into yeast in warm soil.";
+        case sim::Material::MethanSpore:
+            return "Methanogen Spore: wakes into a warming methanogen in cold CO2/H2 worlds.";
+        case sim::Material::ThermoSpore:
+            return "Thermophile Spore: wakes into a heat-loving sulfur-breather on warm volcanic worlds.";
+        case sim::Material::SerpSpore:
+            return "Serpentinizer Spore: wakes into a rock-weathering microbe near basalt/olivine and water.";
+        case sim::Material::CarbSpore:
+            return "Carbonate Spore: wakes into a cooling carbonate-sinker in warm CO2 atmospheres.";
+        case sim::Material::CryoSpore:
+            return "Cryo-Lichen Spore: wakes into a chilling frost-weeping microbe in N2/NH3 atmospheres.";
+        case sim::Material::BurrowerEgg:
+            return "Burrower Egg: hatches into a tunneling lithoworm that carves caves and produces soil.";
+        case sim::Material::VineSeed:
+            return "Vine Seed: sprouts into a deep-root vine that tunnels toward heat and warms the surface.";
+        case sim::Material::CoreSpore:
+            return "Core-Eater Spore: wakes into a downward-drilling extremophile that digests metal cores.";
         case sim::Material::Sponge:
             return "Sponge: absorbs nearby liquids; squeezes out above 100 C or in blasts. Shift-click to tune.";
         case sim::Material::Mirror:

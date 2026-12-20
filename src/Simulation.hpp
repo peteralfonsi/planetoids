@@ -337,6 +337,11 @@ private:
     void waveKelpStep(Organism& org);
     void stepMicrobeMovement(Organism& org);
     void stepYeastMetabolism(Organism& org);
+    void stepTerraformMicrobe(Organism& org);
+    void stepBurrower(Organism& org);
+    void stepDeepVineHeatPipe(Organism& org);
+    void stepCoreEater(Organism& org);
+    void addLocalBioHeat(int cx, int cy, int radius, float deltaC, float minCap, float maxCap);
     bool reproduceOrganismStep(Organism& org);
     bool consumeRootSubstrate(const Organism& org);
     bool growOrganismStep(Organism& org, bool consumeSubstrate = true);

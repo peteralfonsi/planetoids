@@ -969,9 +969,7 @@ const ReactionRule* reactionById(int id) {
 }
 
 bool materialHasActiveReactions(Material m) {
-    if (m == Material::Sponge || m == Material::GrassSeed || m == Material::TreeSeed ||
-        m == Material::KelpSeed || m == Material::Spore || m == Material::MossSeed ||
-        m == Material::MoldSpore || m == Material::YeastSpore || m == Material::Rot) return true;
+    if (m == Material::Sponge || isSeedMaterial(m) || m == Material::Rot) return true;
     const int slot = materialId(m) + MatIndexOffset;
     if (slot < 0 || slot >= MatIndexSpan) return false;
     return activeRuleIndex()[static_cast<std::size_t>(slot)].count > 0;
@@ -1379,10 +1377,88 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
         particle.pendingReaction = RxRotToSoil;
         particle.countdown = 900 + int(rng_() % 701U);
         return false;
+    } else if ((particle.material == Material::MethanSpore || particle.material == Material::ThermoSpore ||
+                particle.material == Material::SerpSpore   || particle.material == Material::CarbSpore ||
+                particle.material == Material::CryoSpore   || particle.material == Material::BurrowerEgg ||
+                particle.material == Material::VineSeed    || particle.material == Material::CoreSpore) && particle.lifeId == 0) {
+        // Check every 8 ticks (< SleepTicks=24) so active spores never sleep mid-germination!
+        if (((tickCount_ + static_cast<std::uint64_t>(handle)) & 7U) == 0U) {
+            const int px = particle.x(), py = particle.y();
+            const Material m = particle.material;
+            SpeciesId targetSp = SpeciesId::None;
+            float minT = -50.0f, maxT = 100.0f;
+            if (m == Material::MethanSpore) { targetSp = SpeciesId::Methanogen;    minT = -75.0f; maxT = 50.0f; }
+            else if (m == Material::ThermoSpore) { targetSp = SpeciesId::Thermophile;   minT = 25.0f;  maxT = 220.0f; }
+            else if (m == Material::SerpSpore)   { targetSp = SpeciesId::Serpentinizer; minT = 2.0f;   maxT = 145.0f; }
+            else if (m == Material::CarbSpore)   { targetSp = SpeciesId::Carbonate;     minT = 10.0f;  maxT = 180.0f; }
+            else if (m == Material::CryoSpore)   { targetSp = SpeciesId::CryoLichen;    minT = -140.0f; maxT = 120.0f; }
+            else if (m == Material::BurrowerEgg) { targetSp = SpeciesId::Burrower;      minT = -25.0f; maxT = 70.0f; }
+            else if (m == Material::VineSeed)    { targetSp = SpeciesId::DeepVine;      minT = -70.0f; maxT = 90.0f; }
+            else if (m == Material::CoreSpore)   { targetSp = SpeciesId::CoreEater;     minT = -40.0f; maxT = 420.0f; }
+
+            const bool tempOk = (particle.temperature >= minT && particle.temperature <= maxT);
+            bool groundOk = false, envOk = false;
+            auto hasNear = [&](int rad, auto pred) {
+                const int r2 = rad * rad;
+                for (int dy = -rad; dy <= rad; ++dy) {
+                    for (int dx = -rad; dx <= rad; ++dx) {
+                        if (dx * dx + dy * dy > r2 || (dx == 0 && dy == 0)) continue;
+                        const int nx = px + dx, ny = py + dy;
+                        if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                        const auto* q = particles_.get(planetoid_.grid.at(nx, ny));
+                        if (q && pred(*q)) return true;
+                    }
+                }
+                return false;
+            };
+
+            if (tempOk) {
+                if (m == Material::SerpSpore || m == Material::CarbSpore) {
+                    groundOk = hasNear(2, [](const Particle& q) { return q.material == Material::Basalt || q.material == Material::Olivine; });
+                } else if (m == Material::ThermoSpore) {
+                    groundOk = hasNear(2, [](const Particle& q) { return q.material == Material::Sulfur || isTreeGround(q.material); });
+                } else if (m == Material::CoreSpore) {
+                    groundOk = hasNear(2, [](const Particle& q) { return isTreeGround(q.material) || isCoreMetal(q.material); });
+                } else if (m == Material::VineSeed) {
+                    groundOk = hasNear(1, [](const Particle& q) { return isTreeGround(q.material); });
+                    if (groundOk && hasNear(2, [](const Particle& q) {
+                        return q.lifeId != 0 && static_cast<SpeciesId>(q.lifeSpecies) == SpeciesId::DeepVine;
+                    })) groundOk = false;
+                } else {
+                    groundOk = hasNear(2, [](const Particle& q) { return isTreeGround(q.material); });
+                }
+            }
+            if (groundOk) {
+                if (m == Material::MethanSpore) {
+                    envOk = hasNear(12, [](const Particle& q) { return q.material == Material::CO2 || q.material == Material::Hydrogen; });
+                } else if (m == Material::ThermoSpore) {
+                    envOk = hasNear(12, [](const Particle& q) { return q.material == Material::Oxygen || q.material == Material::Hydrogen; });
+                } else if (m == Material::SerpSpore) {
+                    envOk = hasNear(8, [](const Particle& q) { return q.material == Material::Water || q.material == Material::Brine; });
+                } else if (m == Material::CarbSpore) {
+                    envOk = hasNear(12, [](const Particle& q) { return q.material == Material::CO2; });
+                } else if (m == Material::CryoSpore) {
+                    envOk = hasNear(12, [](const Particle& q) { return q.material == Material::Nitrogen || q.material == Material::Ammonia; });
+                } else if (m == Material::VineSeed) {
+                    envOk = hasNear(14, [](const Particle& q) { return isFreeGas(q); });
+                } else {
+                    // BurrowerEgg & CoreSpore wake up anywhere on suitable ground/temp!
+                    envOk = true;
+                }
+            }
+            if (tempOk && groundOk && envOk) {
+                if (particle.aux0 <= 0) particle.aux0 = 4 + int(rng_() % 4U);
+                if (--particle.aux0 <= 0) return sproutFromSeed(handle, targetSp);
+                planetoid_.grid.layer(particle.owner).disturb(particle.local.x, particle.local.y);
+            } else if (particle.aux0 > 0) {
+                if (particle.aux0 < 8) ++particle.aux0;
+            }
+        }
+        return false;
     } else if (particle.material == Material::YeastSpore && particle.lifeId == 0) {
         // Hardy panspermia spore: survives vacuum & extreme cold; wakes up as Yeast when warm,
         // near Soil/Rot, and Ethanol concentration is safe!
-        if (((tickCount_ + static_cast<std::uint64_t>(handle)) & 15U) == 0U) {
+        if (((tickCount_ + static_cast<std::uint64_t>(handle)) & 7U) == 0U) {
             const int px = particle.x(), py = particle.y();
             const bool tempOk = (particle.temperature >= 2.0f && particle.temperature <= 46.0f);
             bool soilOk = false, ethOk = true;
