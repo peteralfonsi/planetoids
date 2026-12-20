@@ -651,7 +651,7 @@ void drawStarfield(Texture2D clouds,const Camera2D& camera,int width,int height)
 int main() {
     SetTraceLogLevel(LOG_WARNING);
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
-    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.25.1");
+    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.26.1");
     SetExitKey(KEY_NULL);
     SetWindowMinSize(670, 604);
     SetTargetFPS(60);
@@ -764,13 +764,26 @@ int main() {
         else if (wasEditing) editor.input(simulation, mouse, leftPress);
         else if (!debugMenuOpen && overWorld && shift && leftPress) {
             const auto at = GetScreenToWorld2D(mouse, camera);
-            auto h = grid.at(int(std::floor(at.x)), int(std::floor(at.y)));
+            const int wx = int(std::floor(at.x)), wy = int(std::floor(at.y));
+            auto h = grid.at(wx, wy);
             if (const auto* lp = simulation.particles().get(h); lp && lp->lifeId != 0) {
                 pinnedOrganismId = lp->lifeId;
                 pinnedOrganismPos = mouse;
+            } else if (const auto* cp = simulation.particles().get(h); cp && cp->material == sim::Material::Chronite) {
+                pinnedOrganismId = 0;
+                toolEditor.openChroniteWorld(wx, wy, simulation, mouse);
             } else {
                 pinnedOrganismId = 0;
-                if (!editor.open(simulation, h, mouse)) {
+                // Also allow Shift-clicking near a Chronite pixel when zoomed out.
+                const sim::Simulation::ChroniteField* nearChron = nullptr;
+                float bestChronD = 8.0f;
+                for (const auto& f : simulation.chroniteFields()) {
+                    const float d = camera.zoom * std::hypot(at.x - (f.x + 0.5f), at.y - (f.y + 0.5f));
+                    if (d < bestChronD) { bestChronD = d; nearChron = &f; }
+                }
+                if (nearChron) {
+                    toolEditor.openChroniteWorld(nearChron->x, nearChron->y, simulation, mouse);
+                } else if (!editor.open(simulation, h, mouse)) {
                     float nearest = 9;
                     sim::GravityGrid* selected=nullptr;
                     for (auto& g : simulation.planetoid().field.grids) {
@@ -1073,45 +1086,35 @@ int main() {
         // At high packet counts, sample drawing (never simulation) and avoid
         // expensive radial gradients once their screen-space benefit is small.
         const auto& photons=simulation.photons();
-        if(camera.zoom>=.125f) {
+        if(camera.zoom>=.125f && !photons.empty()) {
             const std::size_t pixelStride=std::max<std::size_t>(1,(photons.size()+11999)/12000);
             const bool glow=camera.zoom>=1.f && photons.size()<=12000;
             const double left=window.left,top=window.top;
             const double right=left+window.width*window.stride,bottom=top+window.height*window.stride;
-            // Select the shortest wavelengths first when the trail budget is
-            // exceeded; photon energy per packet is proportional to 1/lambda.
-            static std::vector<std::size_t> trails;
-            static std::vector<std::uint8_t> selectedTrail;
-            trails.clear();
             const bool showTrails = (views.current==View::Temperature);
+            // Draw sampled photon trails in Temperature view without scanning/sorting
+            // hundreds of thousands of offscreen photons every frame.
             if(showTrails) {
-                for(std::size_t i=0;i<photons.size();++i) {
+                static std::vector<std::size_t> trails;
+                trails.clear();
+                const std::size_t trailScanStride = std::max<std::size_t>(1, photons.size() / 4000);
+                for(std::size_t i=0;i<photons.size();i+=trailScanStride) {
                     const auto& p=photons[i];
                     if(p.x>=left-1920 && p.y>=top-1920 && p.x<=right+1920 && p.y<=bottom+1920) trails.push_back(i);
                 }
-                if(trails.size()>2500) {
-                    std::nth_element(trails.begin(),trails.begin()+2500,trails.end(),[&](auto a,auto b) {
+                constexpr std::size_t MaxDrawnTrails = 1200;
+                if(trails.size()>MaxDrawnTrails) {
+                    std::nth_element(trails.begin(),trails.begin()+MaxDrawnTrails,trails.end(),[&](auto a,auto b) {
                         return photons[a].wavelength<photons[b].wavelength;
                     });
-                    trails.resize(2500);
+                    trails.resize(MaxDrawnTrails);
                 }
-                selectedTrail.assign(photons.size(), 0);
-                for(auto i:trails) selectedTrail[i]=1;
-            }
-            int highEnergyGlows=0;
-            for(std::size_t index=0;index<photons.size();++index) {
-                const auto& photon=photons[index];
-                if(photon.wavelength>=780 && !debugPanel.infrared && !showTrails) continue;
-                const bool inView=photon.x>=left-4 && photon.y>=top-4 && photon.x<=right+4 && photon.y<=bottom+4;
-                const bool drawTrail=showTrails && selectedTrail[index] &&
-                                     photon.x>=left-1920 && photon.y>=top-1920 &&
-                                     photon.x<=right+1920 && photon.y<=bottom+1920;
-                const bool drawPixel=inView && index%pixelStride==0;
-                if(!drawTrail && !drawPixel) continue;
-                const auto color=photonColor(photon.wavelength);
-                if(drawTrail) {
-                    const double now=double(simulation.radiationTick());
-                    const double cutoff=std::max(0.,now-120.);
+                const double now=double(simulation.radiationTick());
+                const double cutoff=std::max(0.,now-120.);
+                const float lineThick=std::max(.35f,1.f/camera.zoom);
+                for(const std::size_t idx : trails) {
+                    const auto& photon=photons[idx];
+                    const auto trailColor=Fade(photonColor(photon.wavelength),.34f);
                     auto previous=photon.trailStart;
                     auto segment=[&](sim::PhotonTrailPoint end) {
                         const double a=double(previous.tick), b=double(end.tick);
@@ -1121,20 +1124,26 @@ int main() {
                             const Vector2 to{end.x,end.y};
                             if(std::max(from.x,to.x)>=left && std::min(from.x,to.x)<=right &&
                                std::max(from.y,to.y)>=top && std::min(from.y,to.y)<=bottom)
-                                DrawLineEx(from,to,std::max(.35f,1.f/camera.zoom),Fade(color,.34f));
+                                DrawLineEx(from,to,lineThick,trailColor);
                         }
                         previous=end;
                     };
                     for(const auto& point:photon.trail) segment(point);
                     segment({float(photon.x),float(photon.y),simulation.radiationTick()+1});
                 }
-                if(drawPixel) {
-                    if(photon.wavelength<380 && highEnergyGlows<2048) {
-                        DrawCircleGradient({float(photon.x),float(photon.y)},8.0f,Fade(color,.85f),Fade(color,0));
-                        ++highEnergyGlows;
-                    } else if(glow) DrawCircleGradient({float(photon.x),float(photon.y)},3.0f,Fade(color,.48f),Fade(color,0));
-                    DrawRectangle(int(photon.x),int(photon.y),1,1,Fade(color,.82f));
-                }
+            }
+            // Step directly by pixelStride (O(12k) max instead of O(photons.size())).
+            int highEnergyGlows=0;
+            for(std::size_t index=0;index<photons.size();index+=pixelStride) {
+                const auto& photon=photons[index];
+                if(photon.wavelength>=780 && !debugPanel.infrared && !showTrails) continue;
+                if(photon.x<left-4 || photon.y<top-4 || photon.x>right+4 || photon.y>bottom+4) continue;
+                const auto color=photonColor(photon.wavelength);
+                if(photon.wavelength<380 && highEnergyGlows<512) {
+                    DrawCircleGradient({float(photon.x),float(photon.y)},8.0f,Fade(color,.85f),Fade(color,0));
+                    ++highEnergyGlows;
+                } else if(glow) DrawCircleGradient({float(photon.x),float(photon.y)},3.0f,Fade(color,.48f),Fade(color,0));
+                DrawRectangle(int(photon.x),int(photon.y),1,1,Fade(color,.82f));
             }
         }
         if (views.current == View::Chunks) drawChunks(simulation, window, camera.zoom);
@@ -1183,6 +1192,38 @@ int main() {
                 const int x=int(pos.x)+8, y=int(pos.y)-9;
                 DrawRectangle(x-4,y-2,width(g.name.c_str(),24)+8,28,Color{7,13,29,180});
                 label(g.name.c_str(),x,y,ColorFromHSV(g.hue,.42f,1),24);
+            }
+            EndScissorMode();
+        }
+
+        // Chronite field circles and multiplier labels in Temperature view.
+        if (temperatureView && simulation.hasChronite()) {
+            BeginScissorMode(Sidebar, 0, screenWidth - Sidebar, screenHeight - Strip);
+            const Color pulse = chronitePulseColor(sparkle);
+            struct DrawnChron { int x, y; float scale; };
+            std::vector<DrawnChron> drawn;
+            for (const auto& f : simulation.chroniteFields()) {
+                bool dup = false;
+                for (const auto& d : drawn) {
+                    const int dx = f.x - d.x, dy = f.y - d.y;
+                    if (dx * dx + dy * dy <= 64 && std::abs(f.scale - d.scale) < 0.05f) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (dup) continue;
+                drawn.push_back({f.x, f.y, f.scale});
+                const Vector2 pos = GetWorldToScreen2D({f.x + 0.5f, f.y + 0.5f}, camera);
+                const float rPx = float(f.radius) * camera.zoom;
+                DrawCircleLinesV(pos, rPx, Fade(pulse, 0.85f));
+                if (rPx > 3.f) DrawCircleLinesV(pos, rPx - 1.f, Fade(pulse, 0.35f));
+                DrawCircleV(pos, std::max(2.5f, camera.zoom * 0.65f), pulse);
+                const char* tag = TextFormat("%.6gx", f.scale);
+                const int tw = width(tag, 16);
+                const int lx = int(pos.x) + 8, ly = int(pos.y) - 9;
+                DrawRectangle(lx - 4, ly - 2, tw + 8, 20, Color{10, 14, 28, 205});
+                DrawRectangleLinesEx({float(lx - 4), float(ly - 2), float(tw + 8), 20.f}, 1.f, Fade(pulse, 0.75f));
+                label(tag, lx, ly, pulse, 16);
             }
             EndScissorMode();
         }
@@ -1267,6 +1308,8 @@ int main() {
             if(hovered && hovered->lifeId != 0) {
                 const auto sp = sim::speciesSpec(static_cast<sim::SpeciesId>(hovered->lifeSpecies));
                 name = TextFormat("%s (%s)", sp.name, materialName(hovered->material));
+            } else if(hovered && hovered->material == sim::Material::Chronite) {
+                name = TextFormat("CHRONITE (%.6gx)", simulation.chroniteScaleOf(grid.at(wx, wy)));
             } else if(hovered && hovered->compressed && sim::isGasGiantGas(hovered->material)) name=TextFormat("%s (compressed)",name);
             else if(hovered && hovered->solidGroup != 0) name=TextFormat("%s (fused)",name);
             if(hovered && (hovered->material==sim::Material::Lava || hovered->material==sim::Material::GaseousRock) && hovered->phaseOrigin!=sim::Material{}) {
@@ -1310,7 +1353,7 @@ int main() {
                 const float t=float(x)/std::max(1,barWidth-1);
                 DrawRectangle(left+x,top,1,10,temperatureScale.color(temperatureScale.valueAt(t)));
             }
-            for(float temp : {sim::MinTemperature,-100.f,0.f,100.f,200.f,1000.f,sim::MaxTemperature}) {
+            for(float temp : {sim::MinTemperature,-100.f,0.f,50.f,100.f,200.f,1000.f,sim::MaxTemperature}) {
                 const int x=left+int(temperatureScale.position(temp)*(barWidth-1));
                 DrawLine(x,top+10,x,top+14,TextMain);
                 const char* caption=TextFormat("%.0f",temp);

@@ -17,6 +17,7 @@ struct ToolEditor {
     bool photonBeamDraft=false;
     bool photosynthDraft=false;
     int sizeDraft=3;
+    int worldCellX=0, worldCellY=0;
     Vector2 origin{};
     std::array<std::string,2> draft;
 
@@ -81,11 +82,25 @@ struct ToolEditor {
             draft[1]=TextFormat("%.6g",world.phosphorWeight());
         } else if(isPlantTool()) {
             photosynthDraft=world.photosynthesisEnabled(plantSpecies());
+        } else if(kind==13) {
+            draft[0]=TextFormat("%.6g",world.chroniteDefaultScale());
         } else {
             draft[0]=TextFormat("%.12g",world.settings().photonWavelength);
             draft[1]=TextFormat("%.6g",palette.photonWeight());
             photonBeamDraft=palette.photonBeam();
         }
+    }
+    void openChroniteWorld(int wx,int wy,const sim::Simulation& world,Vector2 mouse) {
+        kind=14; focus=0; selectAll=true; invalid=false; draggingSlider=false;
+        worldCellX=wx; worldCellY=wy;
+        const float h = 142.f;
+        origin={std::clamp(mouse.x,Sidebar+8.f,GetScreenWidth()-368.f),
+                std::clamp(mouse.y-h,8.f,GetScreenHeight()-Strip-(h-2.f))};
+        const auto hCell = world.planetoid().grid.at(wx, wy);
+        const auto* p = world.particles().get(hCell);
+        const float cur = (p && p->material == sim::Material::Chronite)
+            ? world.chroniteScaleOf(hCell) : world.chroniteDefaultScale();
+        draft[0]=TextFormat("%.6g",cur);
     }
     bool parse(int i,double& value) const {
         if(draft[i].empty()) return false;
@@ -119,13 +134,16 @@ struct ToolEditor {
            (kind==2 && (a<.001 || a>100000 || !parse(1,b) || b<.000001 || b>1e9)) ||
            (kind==3 && (a<.000001 || a>1e9)) ||
            (kind==4 && (a<1 || a>30 || std::floor(a)!=a)) ||
-           (kind==9 && (a<100 || a>5000 || !parse(1,b) || b<1 || b>1e6))) {
+           (kind==9 && (a<100 || a>5000 || !parse(1,b) || b<1 || b>1e6)) ||
+           ((kind==13 || kind==14) && (a<0.01 || a>10000.0))) {
             invalid=true; return false;
         }
         if(kind==1) palette.setTargetTemperature(float(a));
         else if(kind==3) world.setBremsstrahliteWeight(a);
         else if(kind==4) palette.setMeteorCount(int(a));
         else if(kind==9) { world.setPhosphorWavelength(a); world.setPhosphorWeight(b); }
+        else if(kind==13) world.setChroniteDefaultScale(float(a));
+        else if(kind==14) world.setChroniteScaleAt(worldCellX, worldCellY, float(a));
         else { world.setPhotonWavelength(a); palette.setPhotonWeight(b); palette.setPhotonBeam(photonBeamDraft); }
         kind=0; return true;
     }
@@ -190,7 +208,7 @@ struct ToolEditor {
         const int height = kind==2 ? 232 : (fields()==2 || isShapeTool() || isSoapTool()) ? 188 : 140;
         DrawRectangleRec(rect(0,0,360,float(height)),Panel);
         DrawRectangleLinesEx(rect(0,0,360,float(height)),1,Accent);
-        const char* title = kind==1?"SET TEMPERATURE":kind==3?"BREMSSTRAHLITE":kind==4?"METEOR SHOWER":kind==5?"BOULDER TOOL":kind==6?"CRYSTAL TOOL":kind==7?"SOAP DISPENSER":kind==8?"SPONGE CAPACITY":kind==9?"PHOSPHOR":kind==10?"GRASS OPTIONS":kind==11?"TREE OPTIONS":kind==12?"MOSS OPTIONS":"PHOTON";
+        const char* title = kind==1?"SET TEMPERATURE":kind==3?"BREMSSTRAHLITE":kind==4?"METEOR SHOWER":kind==5?"BOULDER TOOL":kind==6?"CRYSTAL TOOL":kind==7?"SOAP DISPENSER":kind==8?"SPONGE CAPACITY":kind==9?"PHOSPHOR":kind==10?"GRASS OPTIONS":kind==11?"TREE OPTIONS":kind==12?"MOSS OPTIONS":kind==13?"CHRONITE":kind==14?"CHRONITE FIELD":"PHOTON";
         label(title,int(origin.x)+18,int(origin.y)+10,Accent,21);
         DrawRectangleRec(rect(322,8,28,26),PanelEdge);
         label("X",int(origin.x)+331,int(origin.y)+10,TextMuted,20);
@@ -250,7 +268,7 @@ struct ToolEditor {
             DrawCircle(int(track.x + track.width * frac), int(track.y + track.height * 0.5f), 7.f, TextMain);
         } else {
             for(int i=0;i<fields();++i) {
-                const char* caption=kind==1?"Temperature C":kind==3?"Base packets (UV x8)":kind==4?"Number of meteors (1-30)":kind==9?(i==0?"Emit wavelength (nm, 530=green)":"Packets per emission"):i==0?"Wavelength (nm)":"Packets per photon";
+                const char* caption=kind==1?"Temperature C":kind==3?"Base packets (UV x8)":kind==4?"Number of meteors (1-30)":kind==9?(i==0?"Emit wavelength (nm, 530=green)":"Packets per emission"):(kind==13||kind==14)?"Time multiplier (0.01x - 10000x)":i==0?"Wavelength (nm)":"Packets per photon";
                 label(caption,int(origin.x)+18,int(origin.y)+31+i*48,TextMuted,15);
                 const auto box=rect(18,48+i*48,316,28);
                 DrawRectangleRec(box,PanelEdge);

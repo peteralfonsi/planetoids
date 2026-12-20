@@ -1244,10 +1244,18 @@ bool Simulation::applyReactionOutcome(ParticleHandle handle, Particle& particle,
 }
 
 bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle) {
+    const float ts = hasChronite() ? timeScaleAt(particle.x(), particle.y()) : 1.0f;
     // 1. Handle any armed/pending countdown reaction first
     if (particle.pendingReaction >= 0) {
         const ReactionRule* pendingRule = reactionById(particle.pendingReaction);
-        if (--particle.countdown <= 0) {
+        int dec = 1;
+        if (ts > 1.0f) {
+            dec = std::max(1, int(std::lround(ts)));
+        } else if (ts < 1.0f) {
+            dec = ((double(rng_()) * (1.0 / 4294967296.0)) < double(ts)) ? 1 : 0;
+        }
+        particle.countdown -= dec;
+        if (particle.countdown <= 0) {
             particle.pendingReaction = RxNone;
             particle.countdown = -1;
             if (pendingRule) {
@@ -1681,7 +1689,15 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
     for (std::uint8_t ri = 0; ri < bucket.count; ++ri) {
         const ReactionRule& rule = table[static_cast<std::size_t>(bucket.ids[ri])];
         if (particle.temperature < rule.minTemp || particle.temperature > rule.maxTemp) continue;
-        if (rule.chancePerMille < 1000 && (rng_() % 1000U) >= rule.chancePerMille) continue;
+        if (ts == 1.0f) {
+            if (rule.chancePerMille < 1000 && (rng_() % 1000U) >= rule.chancePerMille) continue;
+        } else {
+            const double effChance = std::clamp(double(rule.chancePerMille) * double(ts), 0.0, 1000.0);
+            if (effChance < 1000.0) {
+                const double roll = double(rng_()) * (1000.0 / 4294967296.0);
+                if (roll >= effChance) continue;
+            }
+        }
 
         ParticleHandle h1 = 0, h2 = 0;
         if (rule.reagent1.match != ReagentMatch::None) {

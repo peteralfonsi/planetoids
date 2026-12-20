@@ -59,6 +59,11 @@ bool Simulation::spawn(Material material, int x, int y, std::uint32_t seed, Mate
         auto* ph = particles_.get(handle);
         ph->aux0 = int(std::lround(phosphorWavelength_));
         ph->aux1 = int(std::lround(phosphorWeight_));
+    } else if (material == Material::Chronite) {
+        auto* ch = particles_.get(handle);
+        ch->aux0 = std::clamp(int(std::lround(chroniteDefaultScale_ * 100.0f)), 1, 1000000);
+        chroniteHandles_.push_back(handle);
+        refreshChroniteFields();
     }
     if (isGas(material)) initGasState(*particles_.get(handle));
     if (material == Material::Lava) hasLava_ = true;
@@ -156,7 +161,7 @@ bool Simulation::eraseAt(int x, int y) {
 }
 
 void Simulation::clear() {
-    photons_.clear(); radioactiveHandles_.clear();
+    photons_.clear(); radioactiveHandles_.clear(); chroniteHandles_.clear(); chroniteFields_.clear();
     phosphorEnergy_.clear();
     pressure_.clear();
     for (ParticleHandle handle : particles_.activeHandles()) {
@@ -1135,6 +1140,50 @@ void Simulation::updateMaterial(ParticleHandle handle, Particle& particle) {
     }
 }
 
+float Simulation::chroniteScaleOf(ParticleHandle h) const {
+    const auto* p = particles_.get(h);
+    if (!p || p->material != Material::Chronite) return 1.0f;
+    return p->aux0 > 0 ? float(p->aux0) * 0.01f : chroniteDefaultScale_;
+}
+
+bool Simulation::setChroniteScaleAt(int x, int y, float s) {
+    const float clamped = std::clamp(s, 0.01f, 10000.0f);
+    const int encoded = std::clamp(int(std::lround(clamped * 100.0f)), 1, 1000000);
+    bool updated = false;
+    // Update the target Chronite pixel and any directly clumped Chronite pixels within radius 4.
+    for (int dy = -4; dy <= 4; ++dy) {
+        for (int dx = -4; dx <= 4; ++dx) {
+            if (dx * dx + dy * dy > 16) continue;
+            const int nx = x + dx, ny = y + dy;
+            if (!planetoid_.grid.inBounds(nx, ny)) continue;
+            if (auto* p = particles_.get(planetoid_.grid.at(nx, ny)); p && p->material == Material::Chronite) {
+                p->aux0 = encoded;
+                updated = true;
+            }
+        }
+    }
+    if (updated) refreshChroniteFields();
+    return updated;
+}
+
+void Simulation::refreshChroniteFields() {
+    chroniteFields_.clear();
+    if (chroniteHandles_.empty()) return;
+    bool prune = false;
+    for (ParticleHandle h : chroniteHandles_) {
+        const auto* p = particles_.get(h);
+        if (!p || p->material != Material::Chronite) { prune = true; continue; }
+        const float sc = p->aux0 > 0 ? float(p->aux0) * 0.01f : chroniteDefaultScale_;
+        chroniteFields_.push_back({p->x(), p->y(), ChroniteFieldRadius, sc, h});
+    }
+    if (prune) {
+        std::erase_if(chroniteHandles_, [&](ParticleHandle h) {
+            const auto* p = particles_.get(h);
+            return !p || p->material != Material::Chronite;
+        });
+    }
+}
+
 void Simulation::step() {
     using Clock=std::chrono::steady_clock;
     timings_={};
@@ -1430,6 +1479,7 @@ void Simulation::step() {
         }
     }
 
+    if (!chroniteHandles_.empty()) refreshChroniteFields();
     planetoid_.materialFrame = -1;
     updateComets();
     if (!solidClusters_.empty()) timed(TimingCategory::Solids, [&]{ updateSolids(); });

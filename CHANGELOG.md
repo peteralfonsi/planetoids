@@ -1,5 +1,23 @@
 # Planetoids changelog
 
+## 0.26 Chronite
+
+### 0.26.1
+
+- **Temperature View Color Scale** (`src/WorldPixels.hpp`, `src/main.cpp`):
+  - Reworked `TemperatureScale` with piecewise spacing (`40%` of the bar dedicated to `0..100 °C`) and stretched yellow/orange color bands so habitable temperatures (`20 °C` teal-green vs `40 °C` bright green vs `60 °C` yellow-green) are clearly distinguishable at a glance.
+  - Anchored `0 °C` in the cyan-blue band and `100 °C` in the orange-yellow band, and added a `50 °C` tick mark on the Temperature View legend.
+- **Photon Cap & Chronite Radiation Packing** (`src/Simulation.hpp`, `src/Radiation.cpp`):
+  - Raised `MaxPhotonPixels` from `100,000` to `500,000` and packed high Chronite multipliers primarily into photon packet `weight` (preserving exact power and Planck spectrum without starving the photon cap).
+
+### 0.26.0
+
+- **Chronite (`CHRONITE` in Special)** (`src/Types.hpp`, `src/Simulation.hpp`, `src/Simulation.cpp`, `src/Radiation.cpp`, `src/Thermal.cpp`, `src/Reactions.cpp`, `src/Palette.hpp`, `src/ToolEditor.hpp`, `src/main.cpp`):
+  - New time-warping powder with Soil-like density (`1.65`) and extreme stratification resistance (`99.0`) so it stays put even inside dense planetoid cores without swapping places.
+  - Projects a wide `150`-px radius field (comparable to a 25k-mass planet's inner gravity radius) that scales **thermal radiation emission** (preserving exact Planck wavelength spectrum), **heat conduction** (using the exact unconditionally-stable exponential formula), and **reaction rates / countdowns**, while leaving movement, gravity, pressure, solids, and life physics untouched.
+  - Default multiplier calibrated to **`250x`** (configurable `0.01x`–`10,000x` via Shift-click in the Special palette or Shift-click directly on placed Chronite in the world), so a `20 °C` unheated world radiates down to freezing quickly unless warmed by a star or Calorite.
+  - Pulsates slowly from bright blue → deep blue → purple; in **Temperature View**, renders a matching pulsating field circle and displays the multiplier label next to the Chronite.
+
 ## 0.25 Mobile Organisms
 
 ### 0.25.1

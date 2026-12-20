@@ -179,6 +179,8 @@ inline const char* elementDescription(sim::Material m) {
             return "Anar: anti-gravity material repelled by planetoids; forms floating clouds and hollow shellworlds.";
         case sim::Material::Grail:
             return "Grail: pinned artificial gravity anchor; creates a permanent local gravity well (Shift-click to tune).";
+        case sim::Material::Chronite:
+            return "Chronite: warps radiation, conduction, and reaction rates in a wide field (Shift-click to tune).";
 
         default:
             return "Phase-shifted or exotic material variant.";

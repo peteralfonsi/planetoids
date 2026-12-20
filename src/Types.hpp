@@ -38,6 +38,7 @@ enum class Material : std::int16_t {
     Ethanol=72, YeastSpore=73,
     MethanSpore=74, ThermoSpore=75, SerpSpore=76, CarbSpore=77,
     CryoSpore=78, BurrowerEgg=79, VineSeed=80, CoreSpore=81,
+    Chronite=82,
     FrozenOil=-1, MoltenIron=-2, MoltenGold=-3, MoltenGlass=-4,
     MoltenPumice=-5, MoltenQuartz=-6, MoltenAnar=-7, MoltenCarbon=-8,
     MoltenSlurry=-9, MoltenClay=-10, MoltenGrail=-11,
@@ -65,7 +66,7 @@ enum class Material : std::int16_t {
 // not the material grid. Reserve the ID so later materials cannot reuse it.
 inline constexpr int PhotonElementId = 24;
 // Exclusive upper bound (max positive Material ID + 1) so MaterialCount + (-MinMaterialId) covers all IDs.
-inline constexpr int MaterialCount = 82;
+inline constexpr int MaterialCount = 83;
 inline constexpr int MinMaterialId = -64;
 inline constexpr int materialId(Material m) { return static_cast<int>(m); }
 inline constexpr bool repelledByGravity(Material m) {
@@ -242,6 +243,7 @@ inline constexpr MaterialProperties properties(Material material) {
         case Material::BurrowerEgg: return {1.10f, 0.96f, 5.5f, 89.0f};
         case Material::VineSeed: return {0.92f, 0.98f, 6.0f, 89.0f};
         case Material::CoreSpore: return {1.80f, 0.92f, 4.0f, 65.0f};
+        case Material::Chronite: return {1.65f, 0.72f, 99.0f, 38.0f};
         case Material::Plasma: return {0.015f, 0.55f, 0.0f, 0.0f, 0.0f};
         case Material::Ammonia: return {0.072f, 0.32f, 0.0f, 0.0f, 0.0f};
         case Material::Methane: return {0.068f, 0.32f, 0.0f, 0.0f, 0.0f};
@@ -447,6 +449,7 @@ inline constexpr ThermalProperties thermalProperties(Material m) {
         case Material::BurrowerEgg: return {.24f,1.7f,220,-160,Material::Carbon,Material::Ice,20.f};
         case Material::VineSeed: return {.25f,1.7f,280,-180,Material::Carbon,Material::Ice,20.f};
         case Material::CoreSpore: return {.35f,1.5f,750,-160,Material::Carbon,Material::Ice,20.f};
+        case Material::Chronite: return {1.2f,1.2f,6000,-274,{},{},20.f};
         case Material::Plasma: return {.80f,60.0f,10001,-274,{},{},8000.f};
         case Material::Oil: return {.15f,1.9f,300,-30,Material::GaseousOil,Material::FrozenOil};
         case Material::Iron: return {80.f,.45f,1538,-274,Material::MoltenIron};

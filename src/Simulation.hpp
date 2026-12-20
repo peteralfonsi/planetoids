@@ -40,7 +40,7 @@ struct Photon {
 class Simulation {
 public:
     // Each simulated photon is one drawable pixel carrying a bundle of photons.
-    static constexpr std::size_t MaxPhotonPixels = 100000;
+    static constexpr std::size_t MaxPhotonPixels = 500000;
     static constexpr int WorldWidth = 512;
     static constexpr int WorldHeight = 512;
 
@@ -118,6 +118,34 @@ public:
     bool configureSource(ParticleHandle h, float mass, Cell velocity);
     void seedDemo(bool allMaterials = false);
 
+    static constexpr int ChroniteFieldRadius = 150;
+    struct ChroniteField {
+        int x = 0, y = 0;
+        int radius = ChroniteFieldRadius;
+        float scale = 50.0f;
+        ParticleHandle handle = 0;
+    };
+    float chroniteDefaultScale() const { return chroniteDefaultScale_; }
+    void setChroniteDefaultScale(float s) { chroniteDefaultScale_ = std::clamp(s, 0.01f, 10000.0f); }
+    float chroniteScaleOf(ParticleHandle h) const;
+    bool setChroniteScaleAt(int x, int y, float s);
+    bool hasChronite() const { return !chroniteFields_.empty(); }
+    const std::vector<ChroniteField>& chroniteFields() const { return chroniteFields_; }
+    float timeScaleAt(int x, int y) const {
+        if (chroniteFields_.empty()) return 1.0f;
+        float best = 1.0f;
+        bool hit = false;
+        for (const auto& f : chroniteFields_) {
+            const int dx = x - f.x, dy = y - f.y;
+            if (dx * dx + dy * dy <= f.radius * f.radius) {
+                if (!hit) { best = f.scale; hit = true; }
+                else best = (f.scale >= 1.0f && best >= 1.0f) ? std::max(best, f.scale)
+                          : (f.scale < 1.0f && best < 1.0f)   ? std::min(best, f.scale)
+                          : std::max(best, f.scale);
+            }
+        }
+        return best;
+    }
     bool spawn(Material material, int x, int y, std::uint32_t seed = 0, Material origin = {});
     void registerRadioactive(ParticleHandle handle);
     bool spawnFused(Material material, int x, int y, std::uint32_t seed = 0, Material origin = {});
@@ -193,6 +221,10 @@ private:
     PressureGrid pressure_;
     std::vector<Photon> photons_;
     std::vector<ParticleHandle> radioactiveHandles_;
+    std::vector<ParticleHandle> chroniteHandles_;
+    std::vector<ChroniteField> chroniteFields_;
+    float chroniteDefaultScale_ = 250.0f;
+    void refreshChroniteFields();
     double bremsstrahliteWeight_=1.;
     int spongeCapacity_ = 15;
     double phosphorWavelength_ = 530.0; // Default green emission (nm)
@@ -222,7 +254,7 @@ private:
     std::array<double,ThermalTypes*ThermalTypes> thermalCoefficient_{};
     std::unordered_map<std::uint64_t,double> mixedThermalCoefficient_;
     double thermalPairCoefficient(const Particle& a,const Particle& b,int ia,int ib,int interval);
-    bool exchangeHeat(Particle& a,Particle& b,int interval);
+    bool exchangeHeat(Particle& a,Particle& b,int interval,double timeScale=1.0);
     double cachedConductivity_=-1;
     int cachedHeatInterval_=0;
     bool natural_ = false;

@@ -42,7 +42,7 @@ bool Simulation::erasePhotonAt(int x,int y) {
 void Simulation::emitRadiation() {
     if(!settings_.radiationEnabled || !settings_.radiationStrength || photons_.size()>=MaxPhotonPixels) return;
     const bool allowEmitBatch = particleCount() > 10000 && planetoid_.grid.width() >= 1024 && planetoid_.grid.height() >= 1024;
-    const int emitInterval = !allowEmitBatch ? 1 : (photons_.size() > 50000 ? 4 : (photons_.size() > 25000 ? 2 : 1));
+    const int emitInterval = !allowEmitBatch ? 1 : (photons_.size() > 200000 ? 4 : (photons_.size() > 100000 ? 2 : 1));
     if (emitInterval > 1 && (radiationTick_ % static_cast<std::uint64_t>(emitInterval)) != 0) return;
     const double emitScale = double(emitInterval);
     auto nextUnit = [&]() -> double {
@@ -109,21 +109,36 @@ void Simulation::emitRadiation() {
     // When the packet budget is tight, rotate the first chunk. A fixed
     // order would repeatedly give one side the remaining slots.
     const int gasEmitStride = (gasCountCache_ > 28000) ? 3 : ((gasCountCache_ > 12000) ? 2 : 1);
+    const bool anyChronite = hasChronite();
     const std::size_t startChunk = radiationRng_() % entries.size();
     for (std::size_t ci = 0; ci < entries.size() && photons_.size() < MaxPhotonPixels; ++ci) {
         const auto& entry = entries[(startChunk + ci) % entries.size()];
         ChunkGrid& layer = *entry.layer;
         const ChunkGrid::Region& r = entry.region;
+        bool chunkInChronite = false;
+        if (anyChronite) {
+            const int wx0 = r.x + layer.offset.x, wy0 = r.y + layer.offset.y;
+            const int wx1 = wx0 + ChunkGrid::ChunkSize - 1, wy1 = wy0 + ChunkGrid::ChunkSize - 1;
+            for (const auto& f : chroniteFields_) {
+                const int cx = std::clamp(f.x, wx0, wx1);
+                const int cy = std::clamp(f.y, wy0, wy1);
+                const int dx = f.x - cx, dy = f.y - cy;
+                if (dx * dx + dy * dy <= f.radius * f.radius) {
+                    chunkInChronite = true;
+                    break;
+                }
+            }
+        }
         const bool gasFree = (r.gasCount == 0);
         const bool allGas = (r.gasCount == r.count);
-        const bool coldStride = allowEmitBatch && !r.hotThermal;
+        const bool coldStride = allowEmitBatch && !r.hotThermal && !chunkInChronite;
         const std::size_t coldPeriod = (particleCount() > 120000) ? 32U : 16U;
         if (coldStride) {
             if (((ci + tickCount_) & (coldPeriod - 1U)) != 0) continue;
-        } else if (allGas && gasEmitStride > 1) {
+        } else if (allGas && gasEmitStride > 1 && !chunkInChronite) {
             if (((ci + tickCount_) % static_cast<std::size_t>(gasEmitStride)) != 0) continue;
         }
-        const double chunkScale = emitScale * (coldStride ? double(coldPeriod) : ((allGas && gasEmitStride > 1) ? double(gasEmitStride) : 1.0));
+        const double chunkScale = emitScale * (coldStride ? double(coldPeriod) : ((allGas && gasEmitStride > 1 && !chunkInChronite) ? double(gasEmitStride) : 1.0));
         bool sawHot = false;
         for (int row = 0; row < ChunkGrid::ChunkSize && photons_.size() < MaxPhotonPixels; ++row) {
             const std::uint64_t m = r.rows[row];
@@ -144,20 +159,40 @@ void Simulation::emitRadiation() {
                 if (!p) continue;
                 if (p->material == Material::Bremsstrahlite && p->countdown == 0) continue;
                 if (p->temperature > 150.0f || p->material == Material::Bremsstrahlite) sawHot = true;
+                const double ts = chunkInChronite ? double(timeScaleAt(p->x(), p->y())) : 1.0;
+                const double localScale = chunkScale * ts;
+                // Keep cool-to-warm objects at full photon frequency up to 500x so cooling/freezing
+                // is smooth; above 500x (multipliers in the thousands), gently consolidate into
+                // slightly higher-weight packets to avoid photon floods on large atmospheres.
+                const double chanceMult = (ts <= 500.0) ? ts : 500.0 * std::sqrt(ts / 500.0);
+                const double chanceLocalScale = chunkScale * chanceMult;
                 double chance = 0.0;
                 double kelvin = 0.0;
                 if (p->temperature == AmbientTemperature) {
-                    chance = std::min(1.0, chance20 * chunkScale);
+                    chance = std::min(1.0, chance20 * chanceLocalScale);
                     kelvin = kelvin20;
                 } else {
                     kelvin = std::max(0., double(p->temperature) - MinTemperature);
                     if (kelvin <= 0.) continue;
-                    chance = (kelvin >= kelvinFull) ? 1.0
-                        : std::min(1., chanceScale * chunkScale * kelvin * kelvin * std::sqrt(kelvin));
+                    chance = (kelvin >= kelvinFull && chanceLocalScale >= 1.0) ? 1.0
+                        : std::min(1., chanceScale * chanceLocalScale * kelvin * kelvin * std::sqrt(kelvin));
+                }
+                const double cap = capacity(*p);
+                const double t2 = kelvin * kelvin;
+                const double available = cap * kelvin;
+                double expected = sigma * t2 * t2 * localScale;
+                // For large time multipliers on hot pixels, integrate the exact
+                // Stefan-Boltzmann ODE C*dT/dt = -sigma*T^4 so energy never overshoots.
+                if (localScale > 1.0 && expected > 0.02 * available) {
+                    const double tNext = std::cbrt(1.0 / (1.0 / (t2 * kelvin) + 3.0 * sigma * localScale / cap));
+                    expected = cap * std::max(0.0, kelvin - tNext);
+                }
+                // Ensure chance is high enough that emitted packet energy (expected/chance)
+                // never gets truncated by the pixel's available thermal energy.
+                if (ts > 1.0 && available > 0.0) {
+                    chance = std::max(chance, std::min(1.0, expected / (0.25 * available)));
                 }
                 if (chance <= 0. || (chance < 1.0 && nextUnit() >= chance)) continue;
-                const double t2 = kelvin * kelvin;
-                const double expected = sigma * t2 * t2 * chunkScale;
                 Cell open[4]; int count = 0;
                 const int px = p->x(), py = p->y();
                 if (allGas && planetoid_.grid.free.occupiedCount() == 0 && field().grids.size() <= 1) {
@@ -185,8 +220,6 @@ void Simulation::emitRadiation() {
                 // wavelength. This preserves both the number spectrum and E = k/lambda.
                 const double meanEnergy = PhotonEnergyWavelength * meanX * kelvin / hcOverK;
                 double weight = (expected / chance) / meanEnergy;
-                const double cap = capacity(*p);
-                const double available = cap * kelvin;
                 weight = std::min(weight, available / individual);
                 const double energy = weight * individual;
                 // Account for the representable float temperature change, so rounding

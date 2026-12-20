@@ -146,8 +146,9 @@ double Simulation::thermalPairCoefficient(const Particle& a,const Particle& b,in
     return coefficient;
 }
 
-bool Simulation::exchangeHeat(Particle& a,Particle& b,int interval) {
+bool Simulation::exchangeHeat(Particle& a,Particle& b,int interval,double timeScale) {
     if(a.temperature==b.temperature) return false;
+    const double effInterval = double(interval) * timeScale;
     const bool fixedA=a.material==Material::Cryolite, fixedB=b.material==Material::Cryolite;
     if(fixedA || fixedB) {
         if(fixedA && fixedB) return false;
@@ -157,7 +158,7 @@ bool Simulation::exchangeHeat(Particle& a,Particle& b,int interval) {
         // A fixed-temperature reservoir has 1/C=0. Its neighbor follows
         // T(t)=Tfixed+(T(0)-Tfixed)*exp(-k*scale*t/C).
         // The removed energy is intentionally discarded by cryolite.
-        const double fraction=-std::expm1(-settings_.heatConductivityScale*interval*k/heatCapacity(other));
+        const double fraction=-std::expm1(-settings_.heatConductivityScale*effInterval*k/heatCapacity(other));
         const float before=other.temperature;
         other.temperature=float(std::clamp(double(before)+(MinTemperature-double(before))*fraction,
                                             double(MinTemperature),double(MaxTemperature)));
@@ -165,7 +166,16 @@ bool Simulation::exchangeHeat(Particle& a,Particle& b,int interval) {
     }
     const int ia=materialId(a.material)+ThermalOffset,ib=materialId(b.material)+ThermalOffset;
     const float ta=a.temperature,tb=b.temperature;
-    const double energy=(tb-ta)*thermalPairCoefficient(a,b,ia,ib,interval);
+    double coeff = 0.0;
+    if (timeScale == 1.0) {
+        coeff = thermalPairCoefficient(a,b,ia,ib,interval);
+    } else {
+        const auto pa=thermalProperties(a.material),pb=thermalProperties(b.material);
+        const double k=2.0*pa.conductivity*pb.conductivity/(pa.conductivity+pb.conductivity);
+        const double inv=1.0/heatCapacity(a)+1.0/heatCapacity(b);
+        coeff=-std::expm1(-settings_.heatConductivityScale*effInterval*k*inv)/inv;
+    }
+    const double energy=(tb-ta)*coeff;
     // Equal and opposite Q transfers preserve Ca*Ta+Cb*Tb.
     a.temperature=float(std::clamp(double(ta)+energy/heatCapacity(a),double(MinTemperature),double(MaxTemperature)));
     b.temperature=float(std::clamp(double(tb)-energy/heatCapacity(b),double(MinTemperature),double(MaxTemperature)));
@@ -176,14 +186,16 @@ void Simulation::conductHeat() {
     // Explicit one-tick pass remains useful for direct simulation callers.
     if(!settings_.heatConductivityScale) return;
     prepareThermalCoefficients(1);
+    const bool anyChronite = hasChronite();
     bool changed=false;
     for(auto h:particles_.activeHandles()) {
         auto* a=particles_.get(h);
         if(!a) continue;
+        const double ts = anyChronite ? double(timeScaleAt(a->x(), a->y())) : 1.0;
         for(Cell d : {Cell{1,0},Cell{0,1}}) {
             auto* b=particles_.get(planetoid_.grid.at(a->x()+d.x,a->y()+d.y));
             if(!b || b==a || b->temperature==a->temperature) continue;
-            if (exchangeHeat(*a,*b,1)) {
+            if (exchangeHeat(*a,*b,1,ts)) {
                 changed = true;
                 planetoid_.grid.markThermalDirty(a->x(), a->y(), a->owner);
                 planetoid_.grid.markThermalDirty(b->x(), b->y(), b->owner);
@@ -198,6 +210,7 @@ void Simulation::conductHeatScheduled() {
     const int interval = (particleCount() > 100000) ? std::max(settings_.heatInterval, 8) : settings_.heatInterval;
     const float deadband=settings_.heatDeadbandMilli*0.001f;
     prepareThermalCoefficients(interval);
+    const bool anyChronite = hasChronite();
     bool changed=false;
     auto visit=[&](ChunkGrid& layer,std::uint64_t identity,int owner) {
         layer.regions([&](const ChunkGrid::Region& r) {
@@ -208,7 +221,22 @@ void Simulation::conductHeatScheduled() {
             hash^=std::uint64_t(unsigned(r.y/ChunkGrid::ChunkSize))*0x85ebca77U;
             hash^=identity*0xc2b2ae3dU;
             hash^=hash>>16; hash*=0x7feb352dU; hash^=hash>>15;
-            if(hash%interval != tickCount_%interval) return;
+            bool chunkInChronite = false;
+            if (anyChronite) {
+                const int wx0 = r.x + layer.offset.x, wy0 = r.y + layer.offset.y;
+                const int wx1 = wx0 + ChunkGrid::ChunkSize - 1, wy1 = wy0 + ChunkGrid::ChunkSize - 1;
+                for (const auto& f : chroniteFields_) {
+                    const int cx = std::clamp(f.x, wx0, wx1);
+                    const int cy = std::clamp(f.y, wy0, wy1);
+                    const int dx = f.x - cx, dy = f.y - cy;
+                    if (dx * dx + dy * dy <= f.radius * f.radius) {
+                        chunkInChronite = true;
+                        break;
+                    }
+                }
+            }
+            if (!chunkInChronite && hash % interval != tickCount_ % interval) return;
+            const int stepInterval = chunkInChronite ? 1 : interval;
             const bool single = (planetoid_.grid.singleLayer(
                 r.x + layer.offset.x + ChunkGrid::ChunkSize / 2,
                 r.y + layer.offset.y + ChunkGrid::ChunkSize / 2,
@@ -220,9 +248,10 @@ void Simulation::conductHeatScheduled() {
                     const ParticleHandle h = r.cells[row * ChunkGrid::ChunkSize + col];
                     auto* a = particles_.get(h);
                     if (!a) continue;
+                    const double ts = chunkInChronite ? double(timeScaleAt(a->x(), a->y())) : 1.0;
                     // Calorite gently self-heats toward 1600 C (radiogenic core heating).
                     if (a->material == Material::Calorite && a->temperature < 1600.0f) {
-                        a->temperature = std::min(1600.0f, a->temperature + 4.0f * float(interval));
+                        a->temperature = std::min(1600.0f, a->temperature + 4.0f * float(stepInterval) * float(ts));
                         chunkChanged = true;
                         planetoid_.grid.markThermalDirty(a->x(), a->y(), a->owner);
                     }
@@ -235,7 +264,7 @@ void Simulation::conductHeatScheduled() {
                     if (!rightH && (!single || !rightInChunk))
                         rightH = planetoid_.grid.at(a->x() + 1, a->y());
                     if (auto* b = particles_.get(rightH); b && b != a && std::abs(b->temperature - a->temperature) > deadband) {
-                        if (exchangeHeat(*a, *b, interval)) {
+                        if (exchangeHeat(*a, *b, stepInterval, ts)) {
                             chunkChanged = true;
                             if (col == 0 || row == 0 || row == ChunkGrid::ChunkSize - 1)
                                 planetoid_.grid.markThermalDirty(a->x(), a->y(), a->owner);
@@ -251,7 +280,7 @@ void Simulation::conductHeatScheduled() {
                     if (!downH && (!single || !downInChunk))
                         downH = planetoid_.grid.at(a->x(), a->y() + 1);
                     if (auto* b = particles_.get(downH); b && b != a && std::abs(b->temperature - a->temperature) > deadband) {
-                        if (exchangeHeat(*a, *b, interval)) {
+                        if (exchangeHeat(*a, *b, stepInterval, ts)) {
                             chunkChanged = true;
                             if (row == 0 || col == 0 || col == ChunkGrid::ChunkSize - 1)
                                 planetoid_.grid.markThermalDirty(a->x(), a->y(), a->owner);

@@ -731,6 +731,189 @@ int main() {
         CHECK(coldIce  && coldIce->material  == Material::Ice);
     }
 
-    std::cout << "All 26 reaction system checks passed!\n";
+    // 27. Chronite core stability (high stratificationResistance) and field radius / live tuning.
+    {
+        CHECK(properties(Material::Chronite).stratificationResistance >= 50.0f);
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(270); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        // Build a small Iron planetoid with Chronite placed right at the core.
+        const int cx = 64, cy = 64;
+        for (int dy = -8; dy <= 8; ++dy) {
+            for (int dx = -8; dx <= 8; ++dx) {
+                if (dx * dx + dy * dy > 64) continue;
+                s.spawn((dx == 0 && dy == 0) ? Material::Chronite : Material::Iron, cx + dx, cy + dy);
+            }
+        }
+        s.step();
+        CHECK(s.hasChronite());
+        CHECK(std::abs(s.timeScaleAt(cx, cy) - 250.0f) < 0.01f);
+        CHECK(std::abs(s.timeScaleAt(cx + 100, cy) - 250.0f) < 0.01f);
+        CHECK(s.setChroniteScaleAt(cx, cy, 0.01f));
+        s.step();
+        CHECK(std::abs(s.timeScaleAt(cx, cy) - 0.01f) < 0.001f);
+        CHECK(s.setChroniteScaleAt(cx, cy, 10000.0f));
+        s.step();
+        CHECK(std::abs(s.timeScaleAt(cx, cy) - 10000.0f) < 0.01f);
+        CHECK(s.setChroniteScaleAt(cx, cy, 25.0f));
+        s.step();
+        CHECK(std::abs(s.timeScaleAt(cx, cy) - 25.0f) < 0.01f);
+        // Step 120 ticks under self-gravity: Chronite must remain near the center (not density-swapped out).
+        for (int t = 0; t < 120; ++t) s.step();
+        bool chronNearCenter = false;
+        for (auto h : s.particles().activeHandles()) {
+            if (const auto* p = s.particles().get(h); p && p->material == Material::Chronite) {
+                const int d2 = (p->x() - cx) * (p->x() - cx) + (p->y() - cy) * (p->y() - cy);
+                if (d2 <= 9) chronNearCenter = true;
+            }
+        }
+        CHECK(chronNearCenter);
+    }
+
+    // 28. Chronite accelerates thermal radiation cooling of a 20 C body.
+    {
+        auto runCooling = [](bool withChronite) {
+            Simulation s(160, 160);
+            s.clearSpace(); s.setSeed(280);
+            s.setRadiationEnabled(true);
+            s.setHeatConductivityScale(1.0);
+            if (withChronite) {
+                s.setChroniteDefaultScale(200.0f);
+                s.spawn(Material::Chronite, 80, 110);
+            }
+            // 5x5 block of 20 C Basalt radiating into vacuum
+            for (int dy = -2; dy <= 2; ++dy)
+                for (int dx = -2; dx <= 2; ++dx)
+                    s.spawn(Material::Basalt, 80 + dx, 80 + dy);
+            for (int t = 0; t < 500; ++t) s.step();
+            double sumT = 0.0; int cnt = 0;
+            for (auto h : s.particles().activeHandles()) {
+                if (const auto* p = s.particles().get(h); p && p->material == Material::Basalt) {
+                    sumT += p->temperature;
+                    ++cnt;
+                }
+            }
+            return cnt > 0 ? sumT / cnt : 20.0;
+        };
+        const double avgControl  = runCooling(false);
+        const double avgChronite = runCooling(true);
+        CHECK(avgChronite < avgControl - 1.0);
+    }
+
+    // 29. Chronite accelerates heat conduction smoothly and stably.
+    {
+        auto runConduction = [](bool withChronite) {
+            Simulation s(128, 128);
+            s.clearSpace(); s.setSeed(290);
+            s.setRadiationEnabled(false);
+            s.setHeatConductivityScale(1.0);
+            if (withChronite) {
+                s.setChroniteDefaultScale(20.0f);
+                s.spawn(Material::Chronite, 64, 90);
+            }
+            for (int dx = 0; dx < 16; ++dx) {
+                s.spawn(Material::Iron, 56 + dx, 64);
+                s.setTemperature(56 + dx, 64, dx < 4 ? 500.0f : 20.0f);
+            }
+            for (int t = 0; t < 60; ++t) s.step();
+            const auto* farEnd = s.particles().get(s.planetoid().grid.at(71, 64));
+            return farEnd ? double(farEnd->temperature) : 20.0;
+        };
+        const double farControl  = runConduction(false);
+        const double farChronite = runConduction(true);
+        CHECK(std::isfinite(farChronite));
+        CHECK(farChronite >= 20.0 && farChronite <= 500.0);
+        CHECK(farChronite > farControl + 25.0);
+    }
+
+    // 30. Chronite accelerates reaction countdowns and rates.
+    {
+        auto countLeafLeft = [](bool withChronite) {
+            Simulation s(128, 128);
+            s.clearSpace(); s.setSeed(300);
+            s.setRadiationEnabled(false);
+            s.setHeatConductivityScale(0);
+            if (withChronite) {
+                s.setChroniteDefaultScale(40.0f);
+                s.spawn(Material::Chronite, 64, 90);
+            }
+            // Detached Leaf decays via RxLeafRot countdown (600-1200 ticks at 1x)
+            for (int dx = 0; dx < 10; ++dx) s.spawn(Material::Leaf, 59 + dx, 64);
+            for (int t = 0; t < 40; ++t) s.step();
+            int leafLeft = 0;
+            for (auto h : s.particles().activeHandles()) {
+                if (const auto* p = s.particles().get(h); p && p->material == Material::Leaf)
+                    ++leafLeft;
+            }
+            return leafLeft;
+        };
+        const int leafControl  = countLeafLeft(false);
+        const int leafChronite = countLeafLeft(true);
+        CHECK(leafControl == 10);
+        CHECK(leafChronite <= 3);
+    }
+
+    // 31. Hot objects under extreme Chronite (4000x) do not lose cooling power to packet clamping or photon starvation.
+    {
+        auto coolHotBall = [](float scale) {
+            Simulation s(256, 256);
+            s.clearSpace(); s.setSeed(310);
+            s.setRadiationEnabled(true);
+            s.setHeatConductivityScale(1.0);
+            s.setChroniteDefaultScale(scale);
+            s.spawn(Material::Chronite, 128, 160);
+            for (int dy = -10; dy <= 10; ++dy) {
+                for (int dx = -10; dx <= 10; ++dx) {
+                    if (dx * dx + dy * dy > 100) continue;
+                    if (s.spawn(Material::Basalt, 128 + dx, 128 + dy))
+                        s.setTemperature(128 + dx, 128 + dy, 1200.0f);
+                }
+            }
+            for (int t = 0; t < 120; ++t) s.step();
+            double sum = 0.0; int cnt = 0;
+            for (auto h : s.particles().activeHandles()) {
+                if (const auto* p = s.particles().get(h); p && p->material == Material::Basalt) {
+                    sum += p->temperature;
+                    ++cnt;
+                }
+            }
+            return cnt > 0 ? sum / cnt : 1200.0;
+        };
+        const double t250  = coolHotBall(250.0f);
+        const double t4000 = coolHotBall(4000.0f);
+        CHECK(t250 < 1050.0);
+        CHECK(t4000 < t250 - 250.0);
+        CHECK(t4000 < 550.0);
+
+        // Cool-to-warm water (20 C) under 250x Chronite emits frequent, low-weight photons
+        // (smooth cooling without flash-freezing isolated pixels by huge single-photon jumps).
+        Simulation sw(160, 160);
+        sw.clearSpace(); sw.setSeed(311);
+        sw.setRadiationEnabled(true);
+        sw.setHeatConductivityScale(0.0); // isolate pure radiative cooling
+        sw.setChroniteDefaultScale(250.0f);
+        sw.spawn(Material::Chronite, 80, 120);
+        for (int dx = 0; dx < 20; ++dx) sw.spawn(Material::Water, 70 + dx, 80);
+        for (int t = 0; t < 200; ++t) sw.step();
+        double wSum = 0.0, wMin = 100.0;
+        int wCnt = 0, iceCnt = 0;
+        for (auto h : sw.particles().activeHandles()) {
+            if (const auto* p = sw.particles().get(h)) {
+                if (p->material == Material::Water) {
+                    wSum += p->temperature;
+                    wMin = std::min(wMin, double(p->temperature));
+                    ++wCnt;
+                } else if (p->material == Material::Ice) {
+                    ++iceCnt;
+                }
+            }
+        }
+        const double wMean = wCnt > 0 ? wSum / wCnt : 20.0;
+        // Theoretical 200-tick cooling at 250x: ~2.2 C (20 -> ~17.8 C), with zero flash-frozen ice specks
+        CHECK(iceCnt == 0);
+        CHECK(wMean < 19.2 && wMean > 15.5);
+        CHECK(wMin > 10.0);
+    }
+
+    std::cout << "All 31 reaction system checks passed!\n";
     return 0;
 }

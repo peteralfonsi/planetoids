@@ -12,29 +12,60 @@ struct TemperatureScale {
     bool operator==(const TemperatureScale&) const = default;
     float position(float value) const {
         const float lo=std::min(minimum,maximum-1), hi=std::max(maximum,lo+1);
-        const float a=std::clamp(-100.f,lo,hi), b=std::clamp(200.f,a,hi);
+        const float a=std::clamp(-100.f,lo,hi);
+        const float z=std::clamp(0.f,a,hi);
+        const float w=std::clamp(100.f,z,hi);
+        const float b=std::clamp(200.f,w,hi);
         value=std::clamp(value,lo,hi);
-        if(value<a && a>lo) return .2f*(value-lo)/(a-lo);
-        if(value<=b && b>a) return .2f+.6f*(value-a)/(b-a);
+        if(value<a && a>lo) return .14f*(value-lo)/(a-lo);
+        if(value<z && z>a)  return .14f+.14f*(value-a)/(z-a);
+        if(value<=w && w>z) return .28f+.40f*(value-z)/(w-z);
+        if(value<=b && b>w) return .68f+.12f*(value-w)/(b-w);
         if(hi<=b) return 1.f;
-        return .8f+.2f*std::log1p((value-b)/250.f)/std::log1p((hi-b)/250.f);
+        return .80f+.20f*std::log1p((value-b)/250.f)/std::log1p((hi-b)/250.f);
     }
     float valueAt(float position) const {
-        const float lo=std::min(minimum,maximum-1),hi=std::max(maximum,lo+1);
-        const float a=std::clamp(-100.f,lo,hi),b=std::clamp(200.f,a,hi);
+        const float lo=std::min(minimum,maximum-1), hi=std::max(maximum,lo+1);
+        const float a=std::clamp(-100.f,lo,hi);
+        const float z=std::clamp(0.f,a,hi);
+        const float w=std::clamp(100.f,z,hi);
+        const float b=std::clamp(200.f,w,hi);
         const float t=std::clamp(position,0.f,1.f);
-        if(t<.2f) return std::lerp(lo,a,t/.2f);
-        if(t<.8f) return std::lerp(a,b,(t-.2f)/.6f);
-        return b+250.f*std::expm1((t-.8f)/.2f*std::log1p((hi-b)/250.f));
+        if(t<.14f) return std::lerp(lo,a,t/.14f);
+        if(t<.28f) return std::lerp(a,z,(t-.14f)/.14f);
+        if(t<.68f) return std::lerp(z,w,(t-.28f)/.40f);
+        if(t<.80f) return std::lerp(w,b,(t-.68f)/.12f);
+        return b+250.f*std::expm1((t-.80f)/.20f*std::log1p((hi-b)/250.f));
     }
     Color color(float value) const {
-        constexpr Color stops[]={{148,0,211,255},{0,0,255,255},{0,255,255,255},
-                                 {0,255,0,255},{255,255,0,255},{255,0,0,255},{255,0,255,255}};
-        const float p=std::clamp(position(value)*6.f,0.f,6.f);
-        const int i=std::min(int(p),5);
-        const float f=p-i;
-        auto blend=[&](unsigned char a,unsigned char b) { return static_cast<unsigned char>(std::lround(a+(b-a)*f)); };
-        return {blend(stops[i].r,stops[i+1].r),blend(stops[i].g,stops[i+1].g),blend(stops[i].b,stops[i+1].b),255};
+        struct Stop { float t; unsigned char r, g, b; };
+        // Stretched cyan-green-yellow-orange midrange: 0 C (t=0.28) sits in cyan-blue,
+        // 20 C..60 C spans teal-green to chartreuse-yellow, and 100 C (t=0.68) sits in orange-yellow.
+        static constexpr Stop stops[] = {
+            {0.00f, 138,   0, 214}, // violet (-273 C)
+            {0.14f,  24,  52, 245}, // deep blue (-100 C)
+            {0.26f,   0, 175, 255}, // cyan-blue (~0 C)
+            {0.32f,   0, 242, 224}, // bright cyan (~10 C)
+            {0.40f,  24, 228,  86}, // fresh green (~30 C)
+            {0.50f, 168, 242,  20}, // chartreuse / yellow-green (~55 C)
+            {0.60f, 255, 228,   0}, // rich yellow (~80 C)
+            {0.72f, 255, 136,   0}, // rich orange (~100-140 C)
+            {0.84f, 255,  28,   0}, // bright red (~350 C)
+            {0.94f, 255,   0, 165}, // hot magenta (~2700 C)
+            {1.00f, 255, 175, 255}, // white-hot magenta (9727 C)
+        };
+        constexpr int N = int(sizeof(stops) / sizeof(stops[0]));
+        const float t = std::clamp(position(value), 0.f, 1.f);
+        int i = 0;
+        while (i + 2 < N && t > stops[i + 1].t) ++i;
+        const float span = std::max(1e-6f, stops[i + 1].t - stops[i].t);
+        const float f = std::clamp((t - stops[i].t) / span, 0.f, 1.f);
+        auto blend = [&](unsigned char a, unsigned char b) {
+            return static_cast<unsigned char>(std::lround(a + (b - a) * f));
+        };
+        return {blend(stops[i].r, stops[i + 1].r),
+                blend(stops[i].g, stops[i + 1].g),
+                blend(stops[i].b, stops[i + 1].b), 255};
     }
 };
 

@@ -33,6 +33,25 @@ inline void label(const char* text, int x, int y, Color color = TextMain, int si
     DrawTextEx(font, text, {float(x), float(y)}, size, 1, color);
 }
 
+inline Color chronitePulseColor(unsigned frame, int variation = 0) {
+    // Slow ~4.5-second smooth cycle: bright blue -> deep blue -> purple -> bright blue
+    const float phase = std::fmod(float(frame) / 108.0f, 1.0f);
+    const float seg = phase * 3.0f;
+    const int idx = std::min(2, int(seg));
+    const float u = seg - float(idx);
+    const float s = 0.5f - 0.5f * std::cos(u * 3.14159265f);
+    constexpr float stops[3][3] = {
+        { 72.f, 200.f, 255.f }, // bright blue
+        { 42.f,  72.f, 224.f }, // deep blue
+        {164.f,  68.f, 248.f }  // purple
+    };
+    const int next = (idx + 1) % 3;
+    const int r = std::clamp(int(std::lround(stops[idx][0] + (stops[next][0] - stops[idx][0]) * s)) + variation, 0, 255);
+    const int g = std::clamp(int(std::lround(stops[idx][1] + (stops[next][1] - stops[idx][1]) * s)) + variation, 0, 255);
+    const int b = std::clamp(int(std::lround(stops[idx][2] + (stops[next][2] - stops[idx][2]) * s)) + variation / 2, 0, 255);
+    return Color{static_cast<unsigned char>(r), static_cast<unsigned char>(g), static_cast<unsigned char>(b), 255};
+}
+
 inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsigned liquidFrame = 0, bool inert=false, float fireLife=1.f) {
     unsigned x = seed;
     x ^= x >> 16U;
@@ -371,6 +390,10 @@ inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsign
         case sim::Material::Anar: return rgb(232+v/2,236+v/2,237+v/2);
         case sim::Material::Soil: return rgb(100+v,63+v,37+v/2);
         case sim::Material::Grail: return {22, 211, 255, 255};
+        case sim::Material::Chronite: {
+            const int shimmer = v / 2 + int(x % 9U) - 4;
+            return chronitePulseColor(frame + (x % 7U), shimmer);
+        }
         case sim::Material::Adamantite: {
             // Stagger short glints by seed, independent of simulation ticks.
             const int phase = int((frame + x) % 101);
@@ -428,6 +451,7 @@ constexpr Element Elements[] = {
     {sim::Material::Oil, Liquids, "OIL"},
     {sim::Material::Adamantite, Special, "ADAMANTITE"},
     {sim::Material::Grail, Special, "GRAIL"},
+    {sim::Material::Chronite, Special, "CHRONITE"},
     {sim::Material::Gold, Powders, "GOLD"}, {sim::Material::Olivine, Powders, "OLIVINE"},
     {sim::Material::Basalt, Powders, "BASALT"}, {sim::Material::Granite, Powders, "GRANITE"},
     {sim::Material::Sandstone, Powders, "SANDSTONE"}, {sim::Material::Pumice, Powders, "PUMICE"},
@@ -742,6 +766,14 @@ public:
                 ++idx;
             }
         }
+        if(category==Special) {
+            int idx=0;
+            for(const auto& e:Elements) {
+                if(e.category!=Special) continue;
+                if(e.material==sim::Material::Chronite && CheckCollisionPointRec(mouse,tile(idx,h))) return 13;
+                ++idx;
+            }
+        }
         return 0;
     }
     bool pushing() const { return category == Tools && selected[Tools] == 5; }
@@ -836,7 +868,7 @@ public:
         DrawLine(Sidebar - 1, 0, Sidebar - 1, h, PanelEdge);
         DrawLine(Sidebar, h - Strip, w, h - Strip, PanelEdge);
         label("PLANETOIDS", 16, 14, TextMain, 26);
-        label("0.25.1", 148, 19, Accent, 18);
+        label("0.26.1", 148, 19, Accent, 18);
         label("PALETTE", 16, 51, TextMuted);
         for (int i = 0; i < int(selected.size()); ++i) {
             auto rect = tab(i);
@@ -904,7 +936,7 @@ public:
             const auto& e = Elements[i];
             if (e.category != category) continue;
             if (category == Radioactive && slot == 1) ++slot;
-            if ((e.material == sim::Material::Adamantite || e.material == sim::Material::Quartz || e.material == sim::Material::Glass || e.material == sim::Material::Obsidian || e.material == sim::Material::Iridium || e.material == sim::Material::Osmium || e.material == sim::Material::Nova || e.material == sim::Material::Quake || e.material == sim::Material::Thermite || e.material == sim::Material::Frost || e.material == sim::Material::Gallium || e.material == sim::Material::Calorite || e.material == sim::Material::Phosphor || e.material == sim::Material::Mirror || e.material == sim::Material::Soap) && frame != lastFrame) refresh(i, frame);
+            if ((e.material == sim::Material::Adamantite || e.material == sim::Material::Quartz || e.material == sim::Material::Glass || e.material == sim::Material::Obsidian || e.material == sim::Material::Iridium || e.material == sim::Material::Osmium || e.material == sim::Material::Nova || e.material == sim::Material::Quake || e.material == sim::Material::Thermite || e.material == sim::Material::Frost || e.material == sim::Material::Gallium || e.material == sim::Material::Calorite || e.material == sim::Material::Phosphor || e.material == sim::Material::Mirror || e.material == sim::Material::Soap || e.material == sim::Material::Chronite) && frame != lastFrame) refresh(i, frame);
             const Rectangle r = tile(slot++, h);
             const int x = int(r.x), y = int(r.y);
             DrawTextureEx(tiles[i], {r.x, r.y}, 0, 2, WHITE);
