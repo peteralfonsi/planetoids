@@ -25,13 +25,17 @@ struct SimulationTimings {
 };
 
 inline constexpr double PhotonEnergyWavelength = 10000.0; // game energy * nm per photon
-struct PhotonTrailPoint { float x, y; std::uint64_t tick; };
+struct PhotonTrailPoint { float x, y; std::uint32_t tick; };
 // One display particle represents a packet of identical physical photons.
+// Compact 48-byte trivially-copyable layout so 400k+ in-flight photons stay cache-friendly;
+// multi-segment bounce/scatter trails live in Simulation::photonTrails_ (only ~0.5% of photons).
 struct Photon {
-    double x, y, vx, vy, wavelength, weight;
+    double weight;
+    float x, y, vx, vy, wavelength;
     PhotonTrailPoint trailStart;
-    std::vector<PhotonTrailPoint> trail;
-    double energy() const { return weight * PhotonEnergyWavelength / wavelength; }
+    std::uint32_t id = 0;
+    std::uint8_t hasTrail = 0;
+    double energy() const { return weight * PhotonEnergyWavelength / double(wavelength); }
     double waterTemperatureRise() const {
         return energy()/(double(properties(Material::Water).density)*thermalProperties(Material::Water).specificHeat);
     }
@@ -49,6 +53,10 @@ public:
     void step();
     bool spawnPhoton(int x,int y,double vx,double vy,double wavelength,double weight=1);
     const std::vector<Photon>& photons() const { return photons_; }
+    const std::vector<PhotonTrailPoint>* photonTrail(std::uint32_t id) const {
+        const auto it = photonTrails_.find(id);
+        return it != photonTrails_.end() ? &it->second : nullptr;
+    }
     const PressureGrid& pressure() const { return pressure_; }
     void addPressure(int x, int y, float delta) { pressure_.addPressure(x, y, delta); }
     void addVelocity(int x, int y, float dvx, float dvy) { pressure_.addVelocity(x, y, dvx, dvy); }
@@ -220,6 +228,7 @@ private:
     Planetoid planetoid_;
     PressureGrid pressure_;
     std::vector<Photon> photons_;
+    std::unordered_map<std::uint32_t, std::vector<PhotonTrailPoint>> photonTrails_;
     std::vector<ParticleHandle> radioactiveHandles_;
     std::vector<ParticleHandle> chroniteHandles_;
     std::vector<ChroniteField> chroniteFields_;
@@ -233,6 +242,7 @@ private:
     void emitRadioactive();
     void consumeEmission(ParticleHandle h);
     std::uint64_t radiationTick_ = 0;
+    std::uint32_t nextPhotonId_ = 0;
     std::mt19937 radiationRng_{0x5835a1U};
     void emitRadiation();
     bool profilingEnabled_=false;

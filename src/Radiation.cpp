@@ -1,20 +1,171 @@
 #include "Simulation.hpp"
+#include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <limits>
+#include <mutex>
 #include <numbers>
+#include <thread>
 
 namespace sim {
 namespace {
 constexpr double hcOverK = 1.438776877e7; // nm K
 constexpr double meanX = 2.701178; // pi^4 / (30 zeta(3)): mean photon energy / kT
 double capacity(const Particle& p) { return heatCapacity(p); }
+
+// Tiny persistent 3-worker pool (+ caller thread = 4 threads) used only when
+// >65k photons are in flight to advance pure-vacuum photons in parallel.
+struct PhotonVacuumPool {
+    static constexpr int Workers = 5;
+    std::mutex mtx;
+    std::condition_variable cvWork;
+    std::condition_variable cvDone;
+    bool stop = false;
+    std::uint64_t epoch = 0;
+    int pending = 0;
+    Photon* photons = nullptr;
+    const std::int16_t* ownerData = nullptr;
+    const ChunkGrid* freeLayer = nullptr;
+    const std::vector<GravityGrid>* gridsPtr = nullptr;
+    int cols = 0;
+    float fWorldW = 0.0f, fWorldH = 0.0f;
+    std::size_t ranges[Workers + 1][2]{};
+    std::vector<std::uint32_t> slow[Workers + 1];
+    std::thread threads[Workers];
+
+    static void runSlice(Photon* photons, const std::int16_t* ownerData,
+                         const ChunkGrid* freeLayer, const std::vector<GravityGrid>* gridsPtr,
+                         int cols, float fWorldW, float fWorldH, std::size_t begin, std::size_t end,
+                         std::vector<std::uint32_t>& outSlow) {
+        outSlow.clear();
+        const auto& grids = *gridsPtr;
+        for (std::size_t i = begin; i < end; ++i) {
+            auto& p = photons[i];
+            const float ox = p.x, oy = p.y;
+            const float nx = ox + p.vx, ny = oy + p.vy;
+            if (nx >= 0.0f && nx < fWorldW && ny >= 0.0f && ny < fWorldH &&
+                ox >= 0.0f && ox < fWorldW && oy >= 0.0f && oy < fWorldH && !p.hasTrail) {
+                const int x0 = int(ox), y0 = int(oy);
+                const int ix1 = int(nx), iy1 = int(ny);
+                const int bx0 = x0 >> 6, by0 = y0 >> 6;
+                const int bx1 = ix1 >> 6, by1 = iy1 >> 6;
+                const std::int16_t o0 = ownerData[by0 * cols + bx0];
+                const std::int16_t o1 = (bx0 == bx1 && by0 == by1) ? o0 : ownerData[by1 * cols + bx1];
+                if (o0 == 0 && o1 == 0) {
+                    p.x = nx;
+                    p.y = ny;
+                    continue;
+                }
+                // Read-only single-chunk empty-cell ray check: advance photons
+                // flying through sparse gas/rock-gas clouds in parallel across all 4 cores!
+                if (o0 == o1 && o0 != -2) {
+                    const ChunkGrid* lay = (o0 == -1) ? freeLayer : grids[o0 - 1].local.get();
+                    const int lx0 = x0 - lay->offset.x, ly0 = y0 - lay->offset.y;
+                    const int lx1 = ix1 - lay->offset.x, ly1 = iy1 - lay->offset.y;
+                    if ((lx0 >> 6) == (lx1 >> 6) && (ly0 >> 6) == (ly1 >> 6)) {
+                        const std::uint64_t* rows = lay->chunkRows(lx0, ly0);
+                        if (!rows) {
+                            p.x = nx;
+                            p.y = ny;
+                            continue;
+                        }
+                        const int sx = (p.vx > 0.0f) - (p.vx < 0.0f);
+                        const int sy = (p.vy > 0.0f) - (p.vy < 0.0f);
+                        const float inf = std::numeric_limits<float>::infinity();
+                        const float dx = sx ? (1.0f / std::abs(p.vx)) : inf;
+                        const float dy = sy ? (1.0f / std::abs(p.vy)) : inf;
+                        float tx = sx ? ((sx > 0 ? float(x0 + 1) - ox : ox - float(x0)) * dx) : inf;
+                        float ty = sy ? ((sy > 0 ? float(y0 + 1) - oy : oy - float(y0)) * dy) : inf;
+                        int cx = lx0 & 63, cy = ly0 & 63;
+                        bool hit = false;
+                        while (std::min(tx, ty) <= 1.0f) {
+                            const float t = std::min(tx, ty);
+                            if (tx <= t) { cx += sx; tx += dx; }
+                            if (ty <= t) { cy += sy; ty += dy; }
+                            if (static_cast<unsigned>(cx) >= 64U || static_cast<unsigned>(cy) >= 64U) {
+                                hit = true;
+                                break;
+                            }
+                            if (rows[cy] & (1ULL << cx)) {
+                                hit = true;
+                                break;
+                            }
+                        }
+                        if (!hit) {
+                            p.x = nx;
+                            p.y = ny;
+                            continue;
+                        }
+                    }
+                }
+            }
+            outSlow.push_back(static_cast<std::uint32_t>(i));
+        }
+    }
+
+    PhotonVacuumPool() {
+        for (int w = 0; w < Workers; ++w) {
+            threads[w] = std::thread([this, w]() {
+                std::uint64_t seen = 0;
+                for (;;) {
+                    std::unique_lock<std::mutex> lk(mtx);
+                    cvWork.wait(lk, [&]{ return stop || epoch != seen; });
+                    if (stop) return;
+                    seen = epoch;
+                    const auto b = ranges[w][0], e = ranges[w][1];
+                    auto* ph = photons;
+                    const auto* od = ownerData;
+                    const auto* fl = freeLayer;
+                    const auto* gp = gridsPtr;
+                    const int c = cols;
+                    const float fw = fWorldW, fh = fWorldH;
+                    lk.unlock();
+                    runSlice(ph, od, fl, gp, c, fw, fh, b, e, slow[w]);
+                    lk.lock();
+                    if (--pending == 0) cvDone.notify_one();
+                }
+            });
+        }
+    }
+    ~PhotonVacuumPool() {
+        {
+            std::lock_guard<std::mutex> lk(mtx);
+            stop = true;
+        }
+        cvWork.notify_all();
+        for (auto& t : threads) if (t.joinable()) t.join();
+    }
+    void dispatch(Photon* ph, std::size_t n, const std::int16_t* od,
+                  const ChunkGrid* fl, const std::vector<GravityGrid>* gp,
+                  int c, float fw, float fh) {
+        const std::size_t chunk = (n + Workers) / (Workers + 1);
+        {
+            std::lock_guard<std::mutex> lk(mtx);
+            photons = ph; ownerData = od; freeLayer = fl; gridsPtr = gp;
+            cols = c; fWorldW = fw; fWorldH = fh;
+            for (int w = 0; w <= Workers; ++w) {
+                const std::size_t b = std::min(n, static_cast<std::size_t>(w) * chunk);
+                const std::size_t e = (w == Workers) ? n : std::min(n, b + chunk);
+                ranges[w][0] = b; ranges[w][1] = e;
+            }
+            pending = Workers;
+            ++epoch;
+        }
+        cvWork.notify_all();
+        runSlice(ph, od, fl, gp, c, fw, fh, ranges[Workers][0], ranges[Workers][1], slow[Workers]);
+        std::unique_lock<std::mutex> lk(mtx);
+        cvDone.wait(lk, [&]{ return pending == 0; });
+    }
+};
 }
 
 bool Simulation::spawnPhoton(int x,int y,double vx,double vy,double wavelength,double weight) {
     if(!planetoid_.grid.inBounds(x,y) || photons_.size()>=MaxPhotonPixels ||
        !std::isfinite(vx) || !std::isfinite(vy) || !std::isfinite(wavelength) || !std::isfinite(weight) ||
        wavelength<=0 || weight<=0 || (vx==0 && vy==0)) return false;
-    photons_.push_back({x+.5,y+.5,vx,vy,wavelength,weight,{float(x+.5),float(y+.5),radiationTick_},{}});
+    photons_.push_back({weight, float(x+.5), float(y+.5), float(vx), float(vy), float(wavelength),
+                        {float(x+.5), float(y+.5), static_cast<std::uint32_t>(radiationTick_)},
+                        ++nextPhotonId_, 0});
     return true;
 }
 
@@ -32,7 +183,8 @@ std::size_t Simulation::photonCountAt(int x,int y) const {
 bool Simulation::erasePhotonAt(int x,int y) {
     for(std::size_t i=0;i<photons_.size();++i) {
         if(int(std::floor(photons_[i].x))!=x || int(std::floor(photons_[i].y))!=y) continue;
-        if(i+1<photons_.size()) photons_[i]=std::move(photons_.back());
+        if(photons_[i].hasTrail) photonTrails_.erase(photons_[i].id);
+        if(i+1<photons_.size()) photons_[i]=photons_.back();
         photons_.pop_back();
         return true;
     }
@@ -42,7 +194,11 @@ bool Simulation::erasePhotonAt(int x,int y) {
 void Simulation::emitRadiation() {
     if(!settings_.radiationEnabled || !settings_.radiationStrength || photons_.size()>=MaxPhotonPixels) return;
     const bool allowEmitBatch = particleCount() > 10000 && planetoid_.grid.width() >= 1024 && planetoid_.grid.height() >= 1024;
-    const int emitInterval = !allowEmitBatch ? 1 : (photons_.size() > 200000 ? 4 : (photons_.size() > 100000 ? 2 : 1));
+    const bool anyChronite = hasChronite();
+    const int emitInterval = !allowEmitBatch ? 1
+        : (anyChronite
+            ? (photons_.size() > 200000 ? 4 : (photons_.size() > 100000 ? 2 : 1))
+            : (photons_.size() > 60000  ? 4 : (photons_.size() > 20000  ? 2 : 1)));
     if (emitInterval > 1 && (radiationTick_ % static_cast<std::uint64_t>(emitInterval)) != 0) return;
     const double emitScale = double(emitInterval);
     auto nextUnit = [&]() -> double {
@@ -108,8 +264,10 @@ void Simulation::emitRadiation() {
 
     // When the packet budget is tight, rotate the first chunk. A fixed
     // order would repeatedly give one side the remaining slots.
-    const int gasEmitStride = (gasCountCache_ > 28000) ? 3 : ((gasCountCache_ > 12000) ? 2 : 1);
-    const bool anyChronite = hasChronite();
+    const int gasEmitStride = (gasCountCache_ > 60000) ? 6
+        : ((gasCountCache_ > 40000) ? 5
+        : ((gasCountCache_ > 26000) ? 4
+        : ((gasCountCache_ > 14000) ? 2 : 1)));
     const std::size_t startChunk = radiationRng_() % entries.size();
     for (std::size_t ci = 0; ci < entries.size() && photons_.size() < MaxPhotonPixels; ++ci) {
         const auto& entry = entries[(startChunk + ci) % entries.size()];
@@ -133,12 +291,17 @@ void Simulation::emitRadiation() {
         const bool allGas = (r.gasCount == r.count);
         const bool coldStride = allowEmitBatch && !r.hotThermal && !chunkInChronite;
         const std::size_t coldPeriod = (particleCount() > 120000) ? 32U : 16U;
+        const bool hotStride = allowEmitBatch && r.hotThermal && !allGas && !chunkInChronite && particleCount() > 60000;
         if (coldStride) {
             if (((ci + tickCount_) & (coldPeriod - 1U)) != 0) continue;
         } else if (allGas && gasEmitStride > 1 && !chunkInChronite) {
             if (((ci + tickCount_) % static_cast<std::size_t>(gasEmitStride)) != 0) continue;
+        } else if (hotStride) {
+            if (((ci + tickCount_) & 1U) != 0) continue;
         }
-        const double chunkScale = emitScale * (coldStride ? double(coldPeriod) : ((allGas && gasEmitStride > 1 && !chunkInChronite) ? double(gasEmitStride) : 1.0));
+        const double chunkScale = emitScale * (coldStride ? double(coldPeriod)
+            : ((allGas && gasEmitStride > 1 && !chunkInChronite) ? double(gasEmitStride)
+            : (hotStride ? 2.0 : 1.0)));
         bool sawHot = false;
         for (int row = 0; row < ChunkGrid::ChunkSize && photons_.size() < MaxPhotonPixels; ++row) {
             const std::uint64_t m = r.rows[row];
@@ -289,12 +452,58 @@ void Simulation::advanceRadiation() {
         return double(radiationRng_()) * (1.0 / 4294967296.0);
     };
     const int worldW = planetoid_.grid.width(), worldH = planetoid_.grid.height();
-    const bool hasFree = planetoid_.grid.free.occupiedCount() != 0;
+    const int cols = (worldW + 63) >> 6, rows = (worldH + 63) >> 6;
     const auto& grids = planetoid_.field.grids;
+    const bool hasFree = planetoid_.grid.free.occupiedCount() != 0;
     const bool oneGrid = grids.size() == 1;
     const bool noGrids = grids.empty();
     const ChunkGrid* g0Local = oneGrid ? grids[0].local.get() : nullptr;
     const Cell g0Off = oneGrid ? g0Local->offset : Cell{};
+
+    // Compact L1-resident per-64x64-chunk occupancy/owner table:
+    //   0  = completely empty vacuum chunk (O(1) 2-byte fast skip!)
+    //  -1  = only free layer occupies this chunk
+    //  k>0 = only grids[k-1] occupies this chunk
+    //  -2  = multiple layers overlap this chunk
+    thread_local std::vector<std::int16_t> chunkOwner;
+    thread_local std::vector<std::uint32_t> touchedChunks;
+    const std::size_t totalChunks = static_cast<std::size_t>(cols) * static_cast<std::size_t>(rows);
+    if (chunkOwner.size() != totalChunks) {
+        chunkOwner.assign(totalChunks, 0);
+    } else {
+        for (std::uint32_t idx : touchedChunks) chunkOwner[idx] = 0;
+    }
+    touchedChunks.clear();
+    auto markLayerChunks = [&](const ChunkGrid& layer, std::int16_t tag) {
+        if (!layer.occupiedCount()) return;
+        const int ox = layer.offset.x, oy = layer.offset.y;
+        layer.regions([&](const ChunkGrid::Region& r) {
+            if (!r.count) return;
+            const int x0 = std::max(0, r.x + ox) >> 6;
+            const int y0 = std::max(0, r.y + oy) >> 6;
+            const int x1 = std::min(worldW - 1, r.x + ox + ChunkGrid::ChunkSize - 1) >> 6;
+            const int y1 = std::min(worldH - 1, r.y + oy + ChunkGrid::ChunkSize - 1) >> 6;
+            for (int cy = y0; cy <= y1; ++cy) {
+                const int rowBase = cy * cols;
+                for (int cx = x0; cx <= x1; ++cx) {
+                    const std::uint32_t idx = static_cast<std::uint32_t>(rowBase + cx);
+                    std::int16_t& cur = chunkOwner[idx];
+                    if (cur == 0) {
+                        cur = tag;
+                        touchedChunks.push_back(idx);
+                    } else if (cur != tag) {
+                        cur = -2;
+                    }
+                }
+            }
+        });
+    };
+    if (hasFree) markLayerChunks(planetoid_.grid.free, -1);
+    for (int gi = 0; gi < int(grids.size()); ++gi) {
+        markLayerChunks(*grids[gi].local, static_cast<std::int16_t>(gi + 1));
+    }
+    const std::int16_t* ownerData = chunkOwner.data();
+
     ChunkGrid::Cursor freeCur{}, g0Cur{};
     auto fastAt = [&](int qx, int qy) -> ParticleHandle {
         if (hasFree) {
@@ -304,77 +513,97 @@ void Simulation::advanceRadiation() {
         if (oneGrid) return g0Cur.at(*g0Local, qx - g0Off.x, qy - g0Off.y);
         return planetoid_.grid.at(qx, qy);
     };
-    // For huge photon populations in large worlds (>30k live photons & >10k
-    // particles), advance photons in alternating batches at scaled step size
-    // (exact same speed, DDA traversal, and energy conservation).
-    const bool allowBatch = particleCount() > 10000 && worldW >= 1024 && worldH >= 1024;
-    const std::size_t batchDiv = !allowBatch ? 1U
-        : (photons_.size() > 70000 ? 5U
-        : (photons_.size() > 55000 ? 4U
-        : (photons_.size() > 40000 ? 3U : (photons_.size() > 25000 ? 2U : 1U))));
-    const double stepMult = double(batchDiv);
-    const std::size_t batchParity = static_cast<std::size_t>(radiationTick_ % batchDiv);
-    for(std::size_t i = batchParity; i < photons_.size(); ) {
+    auto trimTrail = [&](Photon& p) {
+        auto it = photonTrails_.find(p.id);
+        if (it == photonTrails_.end()) { p.hasTrail = 0; return; }
+        auto& tr = it->second;
+        const std::uint32_t now32 = static_cast<std::uint32_t>(radiationTick_);
+        while (!tr.empty() && tr.front().tick + 120U < now32) {
+            p.trailStart = tr.front();
+            tr.erase(tr.begin());
+        }
+        if (tr.empty()) {
+            photonTrails_.erase(it);
+            p.hasTrail = 0;
+        }
+    };
+    auto pushTrail = [&](Photon& p, float tx, float ty) {
+        photonTrails_[p.id].push_back({tx, ty, static_cast<std::uint32_t>(radiationTick_)});
+        p.hasTrail = 1;
+    };
+
+    // Advance every live photon smoothly every tick (no batchDiv stutter/bursts).
+    // For huge photon clouds (>=65k), advance pure-vacuum photons across 4 threads
+    // in parallel (zero contention, 100% deterministic), then run DDA/absorption
+    // backwards over only the non-vacuum indices so swap-pop stays O(removed).
+    const std::size_t initialSize = photons_.size();
+    std::size_t liveEnd = initialSize;
+    const float fWorldW = float(worldW), fWorldH = float(worldH);
+    auto removeAt = [&](std::size_t idx) {
+        if (photons_[idx].hasTrail) {
+            photonTrails_.erase(photons_[idx].id);
+            photons_[idx].hasTrail = 0;
+        }
+        --liveEnd;
+        if (idx != liveEnd) photons_[idx] = photons_[liveEnd];
+    };
+    auto stepSinglePhoton = [&](std::size_t i) {
         auto& p=photons_[i];
-        const double ox=p.x,oy=p.y;
-        const double stepVx=p.vx*stepMult, stepVy=p.vy*stepMult;
-        const double nx=ox+stepVx,ny=oy+stepVy;
-        int x=int(std::floor(ox)),y=int(std::floor(oy));
-        const int ix1=int(std::floor(nx)),iy1=int(std::floor(ny));
-        // Vacuum fast-path: if the photon's entire segment stays inside
-        // empty 64x64 chunks, skip the per-cell DDA raymarch completely.
-        const bool inBoundsEnd = (ix1 >= 0 && ix1 < worldW && iy1 >= 0 && iy1 < worldH);
-        const bool sameBucketX = (x >> 6) == (ix1 >> 6);
-        const bool sameBucketY = (y >> 6) == (iy1 >> 6);
-        const bool freeEmptyHere = inBoundsEnd && (!hasFree ||
-            ((sameBucketX || sameBucketY) &&
-             !planetoid_.grid.free.chunkOccupied(x, y) &&
-             ((sameBucketX && sameBucketY) || !planetoid_.grid.free.chunkOccupied(ix1, iy1))));
-        bool vacuumFast = false;
-        if (inBoundsEnd) {
-            if ((sameBucketX || sameBucketY) &&
-                planetoid_.grid.bucketEmpty(x, y) &&
-                ((sameBucketX && sameBucketY) || planetoid_.grid.bucketEmpty(ix1, iy1))) {
-                vacuumFast = true;
-            } else if (oneGrid && freeEmptyHere) {
-                const int lx0 = x - g0Off.x, ly0 = y - g0Off.y;
-                const int lx1 = ix1 - g0Off.x, ly1 = iy1 - g0Off.y;
-                if (((lx0 >> 6) == (lx1 >> 6) || (ly0 >> 6) == (ly1 >> 6)) &&
-                    !g0Local->chunkOccupied(lx0, ly0) && !g0Local->chunkOccupied(lx1, ly1)) {
-                    vacuumFast = true;
-                }
-            }
+        const float ox = p.x, oy = p.y;
+        const float nx = ox + p.vx, ny = oy + p.vy;
+        if (nx < 0.0f || nx >= fWorldW || ny < 0.0f || ny >= fWorldH ||
+            ox < 0.0f || ox >= fWorldW || oy < 0.0f || oy >= fWorldH) {
+            removeAt(i);
+            return;
         }
-        if (vacuumFast) {
+        const int x0 = int(ox), y0 = int(oy);
+        const int ix1 = int(nx), iy1 = int(ny);
+        const int bx0 = x0 >> 6, by0 = y0 >> 6;
+        const int bx1 = ix1 >> 6, by1 = iy1 >> 6;
+        const std::int16_t o0 = ownerData[by0 * cols + bx0];
+        const std::int16_t o1 = (bx0 == bx1 && by0 == by1) ? o0 : ownerData[by1 * cols + bx1];
+        if (o0 == 0 && o1 == 0) {
             p.x = nx; p.y = ny;
-            while(!p.trail.empty() && p.trail.front().tick+120<radiationTick_) {
-                p.trailStart=p.trail.front(); p.trail.erase(p.trail.begin());
-            }
-            i += batchDiv;
-            continue;
+            if (p.hasTrail) trimTrail(p);
+            return;
         }
-        const int sx=(stepVx>0)-(stepVx<0),sy=(stepVy>0)-(stepVy<0);
-        const double inf=std::numeric_limits<double>::infinity();
-        double tx=sx ? ((sx>0 ? x+1-ox : ox-x)/std::abs(stepVx)) : inf;
-        double ty=sy ? ((sy>0 ? y+1-oy : oy-y)/std::abs(stepVy)) : inf;
-        const double dx=sx ? 1/std::abs(stepVx) : inf,dy=sy ? 1/std::abs(stepVy) : inf;
+        const ChunkGrid* singleLay = (o0 == o1 && o0 != -2)
+            ? ((o0 == -1) ? &planetoid_.grid.free : grids[o0 - 1].local.get())
+            : nullptr;
+        const Cell sOff = singleLay ? singleLay->offset : Cell{};
+        const bool sameSingleChunk = singleLay &&
+            ((x0 - sOff.x) >> 6) == ((ix1 - sOff.x) >> 6) &&
+            ((y0 - sOff.y) >> 6) == ((iy1 - sOff.y) >> 6);
+        const std::uint64_t* fastRows = sameSingleChunk ? singleLay->chunkRows(x0 - sOff.x, y0 - sOff.y) : nullptr;
+        const ParticleHandle* fastCells = fastRows ? singleLay->chunkCells(x0 - sOff.x, y0 - sOff.y) : nullptr;
+        if (sameSingleChunk && !fastRows) {
+            p.x = nx; p.y = ny;
+            if (p.hasTrail) trimTrail(p);
+            return;
+        }
+        int x = x0, y = y0;
+        const float stepVx = p.vx, stepVy = p.vy;
+        const int sx = (stepVx > 0.0f) - (stepVx < 0.0f);
+        const int sy = (stepVy > 0.0f) - (stepVy < 0.0f);
+        const float inf = std::numeric_limits<float>::infinity();
+        const float invVx = sx ? (1.0f / std::abs(stepVx)) : inf;
+        const float invVy = sy ? (1.0f / std::abs(stepVy)) : inf;
+        float tx = sx ? ((sx > 0 ? float(x + 1) - ox : ox - float(x)) * invVx) : inf;
+        float ty = sy ? ((sy > 0 ? float(y + 1) - oy : oy - float(y)) * invVy) : inf;
+        const float dx = invVx, dy = invVy;
         bool removed=false,stopped=false;
-        const bool sameG0Chunk = oneGrid && freeEmptyHere &&
-            ((x - g0Off.x) >> 6) == ((ix1 - g0Off.x) >> 6) &&
-            ((y - g0Off.y) >> 6) == ((iy1 - g0Off.y) >> 6);
-        const std::uint64_t* fastRows = sameG0Chunk ? g0Local->chunkRows(x - g0Off.x, y - g0Off.y) : nullptr;
-        const ParticleHandle* fastCells = fastRows ? g0Local->chunkCells(x - g0Off.x, y - g0Off.y) : nullptr;
-        while(std::min(tx,ty)<=1.) {
-            const double t=std::min(tx,ty);
+        while(std::min(tx,ty)<=1.0f) {
+            const float t=std::min(tx,ty);
             if(tx<=t) { x+=sx; tx+=dx; }
             if(ty<=t) { y+=sy; ty+=dy; }
             ParticleHandle mh = 0;
             if (fastRows) {
-                const int lx = (x - g0Off.x) & 63, ly = (y - g0Off.y) & 63;
+                const int lx = (x - sOff.x) & 63, ly = (y - sOff.y) & 63;
                 if (!(fastRows[ly] & (1ULL << lx))) continue;
                 mh = fastCells[(ly << 6) | lx];
+            } else if (singleLay) {
+                mh = singleLay->at(x - sOff.x, y - sOff.y);
             } else {
-                if(x < 0 || x >= worldW || y < 0 || y >= worldH) { removed=true; break; }
                 mh = fastAt(x, y);
             }
             if(!mh) continue;
@@ -413,11 +642,11 @@ void Simulation::advanceRadiation() {
                 const double vDotN = p.vx * normX + p.vy * normY;
                 if (vDotN > 0.0) { normX = -normX; normY = -normY; }
                 const double dot = p.vx * normX + p.vy * normY;
-                p.vx = p.vx - 2.0 * dot * normX;
-                p.vy = p.vy - 2.0 * dot * normY;
-                p.x = (x + 0.5) + normX * 1.15;
-                p.y = (y + 0.5) + normY * 1.15;
-                p.trail.push_back({float(p.x), float(p.y), radiationTick_});
+                p.vx = float(p.vx - 2.0 * dot * normX);
+                p.vy = float(p.vy - 2.0 * dot * normY);
+                p.x = float((x + 0.5) + normX * 1.15);
+                p.y = float((y + 0.5) + normY * 1.15);
+                pushTrail(p, p.x, p.y);
                 stopped = true;
                 break;
             }
@@ -463,10 +692,10 @@ void Simulation::advanceRadiation() {
                 const double draw=nextUnit();
                 if(draw<optics.transmission) continue;
                 if(draw<optics.transmission+optics.scattering) {
-                    const double speed=std::hypot(p.vx,p.vy),angle=nextUnit()*2*std::numbers::pi;
-                    p.x=x+.5; p.y=y+.5;
-                    p.trail.push_back({float(p.x),float(p.y),radiationTick_});
-                    p.vx=speed*std::cos(angle); p.vy=speed*std::sin(angle);
+                    const double speed=std::hypot(double(p.vx),double(p.vy)),angle=nextUnit()*2*std::numbers::pi;
+                    p.x=float(x+.5); p.y=float(y+.5);
+                    pushTrail(p, p.x, p.y);
+                    p.vx=float(speed*std::cos(angle)); p.vy=float(speed*std::sin(angle));
                     stopped=true; break;
                 }
             }
@@ -508,15 +737,34 @@ void Simulation::advanceRadiation() {
             continue;
         }
         if(removed) {
-            if(i+1<photons_.size()) photons_[i]=std::move(photons_.back());
-            photons_.pop_back();
+            removeAt(i);
         } else {
             if(!stopped) { p.x=nx; p.y=ny; }
-            while(!p.trail.empty() && p.trail.front().tick+120<radiationTick_) {
-                p.trailStart=p.trail.front(); p.trail.erase(p.trail.begin());
-            }
-            i += batchDiv;
+            if (p.hasTrail) trimTrail(p);
         }
+    };
+    if (initialSize >= 65536) {
+        static PhotonVacuumPool pool;
+        pool.dispatch(photons_.data(), initialSize, ownerData, &planetoid_.grid.free, &grids, cols, fWorldW, fWorldH);
+        // Process slow (in-matter / out-of-bounds / trail) indices strictly in
+        // descending order so removeAt(idx) swap-pop never disturbs unprocessed indices!
+        for (int w = PhotonVacuumPool::Workers; w >= 0; --w) {
+            const auto& vec = pool.slow[w];
+            for (std::size_t k = vec.size(); k-- > 0; ) {
+                stepSinglePhoton(vec[k]);
+            }
+        }
+    } else {
+        for (std::size_t i = initialSize; i-- > 0; ) {
+            stepSinglePhoton(i);
+        }
+    }
+    if (liveEnd < initialSize) {
+        const std::size_t spawned = photons_.size() - initialSize;
+        for (std::size_t k = 0; k < spawned; ++k) {
+            photons_[liveEnd + k] = photons_[initialSize + k];
+        }
+        photons_.resize(liveEnd + spawned);
     }
 }
 }

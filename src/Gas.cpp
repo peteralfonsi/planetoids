@@ -96,11 +96,19 @@ void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
     // pure-gas chunks are already pre-partitioned by (visualSeed & 1) in
     // Simulation::step(), so half of every region moves smoothly every tick
     // without chunk-lockstep stuttering.
-    const int gasStride = (gasCountCache_ > 28000) ? 4 : ((gasCountCache_ > 20000) ? 3 : ((gasCountCache_ > 12000) ? 2 : 1));
+    const int gasStride = (gasCountCache_ > 40000) ? 5 : ((gasCountCache_ > 26000) ? 4 : ((gasCountCache_ > 16000) ? 3 : ((gasCountCache_ > 10000) ? 2 : 1)));
     const bool skipStride = !inPureGasChunk_ && (gasStride > 1) &&
         (((particle.visualSeed + static_cast<std::uint32_t>(tickCount_)) % static_cast<std::uint32_t>(gasStride)) != 0U);
-    if (skipStride && particle.countdown < 0 &&
-        !pressure_.chunkHasBlast(particle.x() >> 6, particle.y() >> 6)) {
+    const int px = particle.x(), py = particle.y();
+    const auto press = pressure_.sample(px, py);
+    const bool lowBlast = std::abs(press.vx) + std::abs(press.vy) < 0.25f;
+    if (skipStride && particle.countdown < 0 && lowBlast) {
+        return;
+    }
+    // During massive blasts in huge gas clouds (>16k gas), stride non-timed gas
+    // 2x and compensate with 1.5x wind impulse so shockwaves stay fluid at 60 fps.
+    const bool blastStrided = !lowBlast && !inPureGasChunk_ && gasCountCache_ > 16000 && particle.countdown < 0;
+    if (blastStrided && (((particle.visualSeed ^ static_cast<std::uint32_t>(tickCount_)) & 1U) != 0U)) {
         return;
     }
     if (canCompressGas(particle)) {
@@ -124,14 +132,14 @@ void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
             if (!after || !isFreeGas(*after)) return;
         }
     }
-
-    const int px = particle.x(), py = particle.y();
-    auto& ownLayer = planetoid_.grid.layer(particle.owner);
-    const auto press = pressure_.sample(px, py);
-    const bool lowBlast = std::abs(press.vx) + std::abs(press.vy) < 0.25f;
-    if (skipStride && particle.countdown < 0 && lowBlast) {
+    // In massive explosions/atmospheres, stride purely visual Smoke movement 2x
+    // after its countdown has already ticked above.
+    if (particle.material == Material::Smoke && gasCountCache_ > 16000 && lowBlast &&
+        ((particle.visualSeed ^ static_cast<std::uint32_t>(tickCount_)) & 1U) != 0) {
         return;
     }
+
+    auto& ownLayer = planetoid_.grid.layer(particle.owner);
     const bool cardOcc = ownLayer.cardinallyOccupied(particle.local.x, particle.local.y);
     if (cardOcc && particle.countdown < 0 && lowBlast &&
         ((particle.visualSeed ^ static_cast<std::uint32_t>(tickCount_)) & 1U) != 0) {
@@ -247,12 +255,20 @@ void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
     const Vec2 tangent{-gravity.y, gravity.x};
     if (!cardOcc && gMag > 0.0f && gravity.distance >= 1.0f) {
         int posCrowd = 0, negCrowd = 0;
-        for (int dist : {2, 5}) {
-            const float tx = tangent.x * float(dist), ty = tangent.y * float(dist);
+        if (gasCountCache_ > 12000) {
+            const float tx = tangent.x * 3.0f, ty = tangent.y * 3.0f;
             const int sx = static_cast<int>(tx + (tx >= 0.0f ? 0.5f : -0.5f));
             const int sy = static_cast<int>(ty + (ty >= 0.0f ? 0.5f : -0.5f));
             if (planetoid_.grid.inBounds(px + sx, py + sy) && gridAt(px + sx, py + sy)) ++posCrowd;
             if (planetoid_.grid.inBounds(px - sx, py - sy) && gridAt(px - sx, py - sy)) ++negCrowd;
+        } else {
+            for (int dist : {2, 5}) {
+                const float tx = tangent.x * float(dist), ty = tangent.y * float(dist);
+                const int sx = static_cast<int>(tx + (tx >= 0.0f ? 0.5f : -0.5f));
+                const int sy = static_cast<int>(ty + (ty >= 0.0f ? 0.5f : -0.5f));
+                if (planetoid_.grid.inBounds(px + sx, py + sy) && gridAt(px + sx, py + sy)) ++posCrowd;
+                if (planetoid_.grid.inBounds(px - sx, py - sy) && gridAt(px - sx, py - sy)) ++negCrowd;
+            }
         }
         if (posCrowd != negCrowd) tanPush = (negCrowd > posCrowd ? 1.0f : -1.0f) * 1.15f;
         else if (((noise >> 6) & 3U) == 0) tanPush = (((noise >> 8) & 1U) ? 0.55f : -0.55f);
@@ -272,8 +288,9 @@ void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
         vx = vx * 0.25f + iso.x * wiggle;
         vy = vy * 0.25f + iso.y * wiggle;
     }
-    vx += press.vx * 0.75f;
-    vy += press.vy * 0.75f;
+    const float windScale = blastStrided ? 1.25f : 0.75f;
+    vx += press.vx * windScale;
+    vy += press.vy * windScale;
     particle.motionX = std::clamp(vx, -maxMotion, maxMotion);
     particle.motionY = std::clamp(vy, -maxMotion, maxMotion);
 

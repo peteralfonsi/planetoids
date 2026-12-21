@@ -1279,22 +1279,32 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
                 if (pt.pressurePulse != 0.0f && (particle.countdown & 7) == 0) {
                     pressure_.addPressure(px, py, pt.pressurePulse);
                 }
-                const int r = static_cast<int>(std::ceil(pt.heatRadius));
-                const float r2Max = pt.heatRadius * pt.heatRadius;
-                for (int dy = -r; dy <= r; ++dy) {
-                    for (int dx = -r; dx <= r; ++dx) {
-                        const float d2 = float(dx * dx + dy * dy);
-                        if (d2 <= 0.0f || d2 > r2Max) continue;
-                        const int nx = px + dx, ny = py + dy;
-                        if (!planetoid_.grid.inBounds(nx, ny)) continue;
-                        Particle* q = particles_.get(planetoid_.grid.at(nx, ny));
-                        if (!q || q->material == Material::Cryolite) continue;
-                        if (q->temperature < pt.heatTargetTemp) {
-                            q->temperature = std::min(pt.heatTargetTemp, q->temperature + pt.heatStep / d2);
-                            planetoid_.grid.markThermalDirty(nx, ny, q->owner);
-                            planetoid_.grid.layer(q->owner).setHotThermal(q->local.x, q->local.y, true);
-                            thermalActive_ = true;
-                            ++thermalRevision_;
+                if ((particle.countdown & 1) == 0) {
+                    const int r = static_cast<int>(std::ceil(pt.heatRadius));
+                    const float r2Max = pt.heatRadius * pt.heatRadius;
+                    const float effStep = pt.heatStep * 2.0f;
+                    const ChunkGrid* heatLayer = planetoid_.grid.singleLayer(px, py, r, particle.owner);
+                    const int hOx = heatLayer ? heatLayer->offset.x : 0;
+                    const int hOy = heatLayer ? heatLayer->offset.y : 0;
+                    for (int dy = -r; dy <= r; ++dy) {
+                        for (int dx = -r; dx <= r; ++dx) {
+                            const float d2 = float(dx * dx + dy * dy);
+                            if (d2 <= 0.0f || d2 > r2Max) continue;
+                            const int nx = px + dx, ny = py + dy;
+                            if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                            const ParticleHandle qh = heatLayer
+                                ? heatLayer->at(nx - hOx, ny - hOy)
+                                : planetoid_.grid.at(nx, ny);
+                            if (!qh) continue;
+                            Particle* q = particles_.get(qh);
+                            if (!q || q->material == Material::Cryolite) continue;
+                            if (q->temperature < pt.heatTargetTemp) {
+                                q->temperature = std::min(pt.heatTargetTemp, q->temperature + effStep / d2);
+                                planetoid_.grid.markThermalDirty(nx, ny, q->owner);
+                                planetoid_.grid.layer(q->owner).setHotThermal(q->local.x, q->local.y, true);
+                                thermalActive_ = true;
+                                ++thermalRevision_;
+                            }
                         }
                     }
                 }
@@ -1669,19 +1679,98 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
 
     const auto& table = makeReactionTable();
     const int px = particle.x(), py = particle.y();
+    const ChunkGrid* fastLayer = planetoid_.grid.singleLayer(px, py, 3, particle.owner);
+    const int fastOx = fastLayer ? fastLayer->offset.x : 0;
+    const int fastOy = fastLayer ? fastLayer->offset.y : 0;
+
+    auto materialQuickMatch = [](const ReagentSpec& spec, Material m) -> bool {
+        switch (spec.match) {
+            case ReagentMatch::Exact: return m == spec.material;
+            case ReagentMatch::FireOrPlasma: return m == Material::Fire || m == Material::Plasma;
+            case ReagentMatch::AnyAmmonia:
+                return m == Material::Ammonia || m == Material::LiquidAmmonia || m == Material::SolidAmmonia;
+            case ReagentMatch::AnyOxygen:
+                return m == Material::Oxygen || m == Material::LiquidOxygen || m == Material::SolidOxygen;
+            case ReagentMatch::AnyFusedSolid:
+            case ReagentMatch::AnyUnfusedFuseable:
+                return isFuseable(m);
+            case ReagentMatch::None: return false;
+        }
+        return false;
+    };
+
+    // Lazy 1-pass stack cache for the 8 radius-1 neighbors so multi-rule
+    // primaries (like Fire with 15 rules) only touch the grid once.
+    bool r1Ready = false;
+    int r1Count = 0;
+    ParticleHandle r1Handles[8]{};
+    Material r1Mats[8]{};
+    auto populateR1 = [&]() {
+        r1Ready = true;
+        const auto& offsets = ringOffsets(1);
+        for (const Cell d : offsets) {
+            const int nx = px + d.x, ny = py + d.y;
+            if (!planetoid_.grid.inBounds(nx, ny)) continue;
+            if (fastLayer) {
+                const Material nm = fastLayer->materialAt(nx - fastOx, ny - fastOy);
+                if (nm == Material{}) continue;
+                const ParticleHandle nh = fastLayer->at(nx - fastOx, ny - fastOy);
+                if (!nh || nh == handle) continue;
+                r1Handles[r1Count] = nh;
+                r1Mats[r1Count] = nm;
+                ++r1Count;
+            } else {
+                const ParticleHandle nh = planetoid_.grid.at(nx, ny);
+                if (!nh || nh == handle) continue;
+                const Particle* q = particles_.get(nh);
+                if (!q) continue;
+                r1Handles[r1Count] = nh;
+                r1Mats[r1Count] = q->material;
+                ++r1Count;
+            }
+        }
+    };
 
     auto findReagent = [&](const ReagentSpec& spec, ParticleHandle exclude) -> ParticleHandle {
+        if (spec.radius == 1) {
+            if (!r1Ready) populateR1();
+            if (r1Count == 0) return 0;
+            const int start = static_cast<int>(rng_() % static_cast<unsigned>(r1Count));
+            for (int i = 0; i < r1Count; ++i) {
+                const int idx = (start + i) % r1Count;
+                const ParticleHandle nh = r1Handles[idx];
+                if (nh == exclude) continue;
+                if (!materialQuickMatch(spec, r1Mats[idx])) continue;
+                if (spec.match != ReagentMatch::AnyFusedSolid && spec.match != ReagentMatch::AnyUnfusedFuseable)
+                    return nh;
+                const Particle* q = particles_.get(nh);
+                if (q && matchesReagent(spec, *q)) return nh;
+            }
+            return 0;
+        }
         const auto& offsets = ringOffsets(spec.radius);
         if (offsets.empty()) return 0;
+        const bool useFast = (fastLayer != nullptr && spec.radius <= 3);
         const std::size_t start = rng_() % offsets.size();
         for (std::size_t i = 0; i < offsets.size(); ++i) {
             const Cell d = offsets[(start + i) % offsets.size()];
             const int nx = px + d.x, ny = py + d.y;
             if (!planetoid_.grid.inBounds(nx, ny)) continue;
-            const ParticleHandle nh = planetoid_.grid.at(nx, ny);
-            if (!nh || nh == exclude || nh == handle) continue;
-            const Particle* q = particles_.get(nh);
-            if (q && matchesReagent(spec, *q)) return nh;
+            if (useFast) {
+                const Material nm = fastLayer->materialAt(nx - fastOx, ny - fastOy);
+                if (nm == Material{} || !materialQuickMatch(spec, nm)) continue;
+                const ParticleHandle nh = fastLayer->at(nx - fastOx, ny - fastOy);
+                if (!nh || nh == exclude || nh == handle) continue;
+                if (spec.match != ReagentMatch::AnyFusedSolid && spec.match != ReagentMatch::AnyUnfusedFuseable)
+                    return nh;
+                const Particle* q = particles_.get(nh);
+                if (q && matchesReagent(spec, *q)) return nh;
+            } else {
+                const ParticleHandle nh = planetoid_.grid.at(nx, ny);
+                if (!nh || nh == exclude || nh == handle) continue;
+                const Particle* q = particles_.get(nh);
+                if (q && matchesReagent(spec, *q)) return nh;
+            }
         }
         return 0;
     };

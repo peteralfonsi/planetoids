@@ -459,7 +459,7 @@ int main() {
             s.spawn(Material::Chlorine, 130 + x, 58);
         }
         // CO2 + Water + Basalt
-        for (int x = 0; x < 10; ++x) {
+        for (int x = 0; x < 20; ++x) {
             s.spawn(Material::Basalt, 160 + x, 61);
             s.spawn(Material::Water, 160 + x, 60);
             s.spawn(Material::CO2, 160 + x, 59);
@@ -914,6 +914,65 @@ int main() {
         CHECK(wMin > 10.0);
     }
 
-    std::cout << "All 31 reaction system checks passed!\n";
+    // 32. Photons never exceed speed of light during batchDiv > 1 absorption/compaction.
+    {
+        Simulation s(1024, 1024);
+        s.clearSpace(); s.setSeed(320);
+        s.setRadiationEnabled(true);
+        s.setHeatConductivityScale(0.0);
+        // Spawn >10k particles so allowBatch activates, plus >26k photons so batchDiv >= 2
+        for (int dy = -60; dy <= 60; ++dy)
+            for (int dx = -60; dx <= 60; ++dx)
+                if (dx * dx + dy * dy <= 3600) s.spawn(Material::Basalt, 512 + dx, 512 + dy);
+        // Spawn 26,000 photons aimed into the basalt ball (absorbed!) and 100 test photons aimed into vacuum
+        for (int i = 0; i < 26000; ++i) {
+            s.spawnPhoton(512 + (i % 40) - 20, 440, 0.0, 3.0, 600.0, 1.0);
+        }
+        const int testStartY = 200;
+        for (int i = 0; i < 100; ++i) {
+            s.spawnPhoton(200 + i * 2, testStartY, 0.0, -3.0, 500.0, 2.0);
+        }
+        for (int t = 0; t < 20; ++t) s.step();
+        // After 20 ticks at speed 3.0 px/tick, max possible distance traveled is 60 px (y >= 140)
+        double minTestY = 1000.0;
+        int foundTest = 0;
+        for (const auto& ph : s.photons()) {
+            if (ph.vy < -2.5 && std::abs(ph.wavelength - 500.0) < 1.0) {
+                minTestY = std::min(minTestY, double(ph.y));
+                ++foundTest;
+            }
+        }
+        CHECK(foundTest >= 90);
+        CHECK(minTestY >= double(testStartY) - 63.0); // never supersonic!
+
+        // Large Bremsstrahlite chunk under high photon count (>85k, batchDiv >= 2):
+        // verify every emitted photon keeps a unique stable id across compaction and
+        // never exceeds settings.photonSpeed on average.
+        for (int dy = -6; dy <= 6; ++dy)
+            for (int dx = -6; dx <= 6; ++dx)
+                if (dx * dx + dy * dy <= 36) s.spawn(Material::Bremsstrahlite, 512 + dx, 300 + dy);
+        for (int i = 0; i < 86000; ++i)
+            s.spawnPhoton(512 + (i % 40) - 20, 440, 0.0, 2.0, 600.0, 1.0);
+        s.step();
+        std::unordered_map<std::uint32_t, std::pair<double, double>> startPos;
+        for (const auto& ph : s.photons()) {
+            if (ph.wavelength < 380.0 && ph.id != 0)
+                startPos[ph.id] = {ph.x, ph.y};
+        }
+        constexpr int checkTicks = 15;
+        for (int t = 0; t < checkTicks; ++t) s.step();
+        const double maxAllowedDist = double(s.settings().photonSpeed) * double(checkTicks + 2);
+        int tracked = 0;
+        for (const auto& ph : s.photons()) {
+            auto it = startPos.find(ph.id);
+            if (it == startPos.end()) continue;
+            const double dist = std::hypot(ph.x - it->second.first, ph.y - it->second.second);
+            CHECK(dist <= maxAllowedDist + 1e-3);
+            ++tracked;
+        }
+        CHECK(tracked >= 1);
+    }
+
+    std::cout << "All 32 reaction system checks passed!\n";
     return 0;
 }

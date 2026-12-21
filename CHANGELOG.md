@@ -2,6 +2,20 @@
 
 ## 0.26 Chronite
 
+### 0.26.2
+
+- **Big-Boom Performance & Rendering Pass** (`src/Reactions.cpp`, `src/Gas.cpp`, `src/PressureGrid.hpp`, `src/PressureGrid.cpp`, `src/Simulation.cpp`, `src/Flow.cpp`, `src/ChunkGrid.hpp`, `src/main.cpp`):
+  - **1-pass reaction neighbor cache & `singleLayer` fast-path**: `stepParticleReactions()` now scans the 8 radius-1 neighbors once per particle and uses `ChunkGrid::materialAt()` before `particles_.get()`, slashing `Fire` (15 rules) and burning `Thermite` (`heatRadius`) overhead during huge explosions.
+  - **Matter-aware pressure blasts**: `BlastCell` tracks `hasMatter` so `applyPressureToMatter()` skips vacuum/gas-only blast cells and avoids waking deeply buried rock under gentle wind (`speed < 1.8`).
+  - **Massive-explosion gas & powder throttling**: Added early `lowBlast` skip before reactions, 2× blast-stride with compensated wind impulse in huge gas clouds (`>16k` gas), 2× `Smoke` movement striding, 2-point lateral crowding, and early buried-`tileClean` rock skip before reaction scans.
+  - **Faster rendering**: Exposed `ChunkGrid::Region::materials` so `drawGasAuras()` skips non-gas pixels without `pool.get()` cache misses, caps aura grid cells at `1600`, uses 2-row sampling when zoomed out, and splits photon pixel/trail loops with O(constant) striding.
+- **Supersonic Photon Fix & Energy-Prioritized Photon Renderer** (`src/Simulation.hpp`, `src/Radiation.cpp`, `src/main.cpp`):
+  - Shrunk `Photon` from `104` → `48` bytes (sparse `photonTrails_` side map), added L1 `chunkOwner` table, O(removed) backwards swap-pop, and 6-thread parallel vacuum/sparse-cloud pass (`4.16×` faster radiation on 402k in-flight photons, zero `batchDiv` stutter).
+  - Overhauled photon rendering: always draws 100% of on-screen non-IR photons (Normal view) and all on-screen photons (Temperature view) at close/medium zoom, prioritizes UV+ when zoomed out, prioritizes highest-energy trails first, and uses textured `blackbodyAura` quads instead of 36-triangle `DrawCircleGradient`.
+- **Multi-Body Settled-Powder & Asteroid Tuning** (`src/WorldGrid.hpp`, `src/Simulation.cpp`, `src/Flow.cpp`, `src/Planetoids.cpp`):
+  - Added local `tilesUnchanged()` so distant orbiting moons no longer globally invalidate buried-powder partitioning or isolated liquid caches (`17.18 → 9.55 ms` on seed `1942664159`, `5.46 → 3.70 ms` on seed `3`).
+  - Made `Bremsstrahlite` asteroids, planet cores, and planet flecks 5× rarer.
+
 ### 0.26.1
 
 - **Temperature View Color Scale** (`src/WorldPixels.hpp`, `src/main.cpp`):

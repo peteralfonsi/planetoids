@@ -280,7 +280,7 @@ void PressureGrid::step(const ParticlePool& pool) {
             if (cell.vx * cell.vx + cell.vy * cell.vy >= BlastVelSq || std::abs(cell.p) >= BlastPress) {
                 const int lx = static_cast<int>(ci & 7U);
                 const int ly = static_cast<int>(ci >> 3U);
-                blastCells_.push_back({(cx << 3) + lx, (cy << 3) + ly, cell.p, cell.vx, cell.vy});
+                blastCells_.push_back({(cx << 3) + lx, (cy << 3) + ly, cell.p, cell.vx, cell.vy, cell.matter > 0});
                 chunkBlast = true;
             }
         }

@@ -161,7 +161,7 @@ bool Simulation::eraseAt(int x, int y) {
 }
 
 void Simulation::clear() {
-    photons_.clear(); radioactiveHandles_.clear(); chroniteHandles_.clear(); chroniteFields_.clear();
+    photons_.clear(); photonTrails_.clear(); radioactiveHandles_.clear(); chroniteHandles_.clear(); chroniteFields_.clear();
     phosphorEnergy_.clear();
     pressure_.clear();
     for (ParticleHandle handle : particles_.activeHandles()) {
@@ -782,12 +782,14 @@ void Simulation::applyPressureToMatter() {
     const float scale = settings_.pressureCoupling * 0.01f;
     bool wokeAny = false;
     auto accelerateParticle = [&](Particle& p, float ax, float ay) {
-        if (ax * ax + ay * ay < 1e-4f) return;
+        if (ax * ax + ay * ay < 0.0016f) return;
         const int px = p.x(), py = p.y();
         auto& lay = planetoid_.grid.layer(p.owner);
-        if (lay.sleeping(p.local.x, p.local.y)) wokeAny = true;
-        lay.disturb(p.local.x, p.local.y);
-        planetoid_.grid.disturb(px, py, p.owner);
+        if (lay.sleeping(p.local.x, p.local.y)) {
+            wokeAny = true;
+            lay.disturb(p.local.x, p.local.y);
+            planetoid_.grid.disturb(px, py, p.owner);
+        }
         p.vx = std::clamp(p.vx + ax, -3.2f, 3.2f);
         p.vy = std::clamp(p.vy + ay, -3.2f, 3.2f);
     };
@@ -796,11 +798,12 @@ void Simulation::applyPressureToMatter() {
         const int x0 = b.gx * PressureGrid::CellSize;
         const int y0 = b.gy * PressureGrid::CellSize;
         const float speed = std::hypot(b.vx, b.vy);
-        if (speed >= 0.55f) {
+        if (b.hasMatter && speed >= 0.55f) {
             const float excess = speed - 0.55f;
             const float ramp = std::min(1.0f, excess / 1.5f);
             const float baseAccel = excess * (0.14f + 0.24f * ramp) * scale;
             const float ux = b.vx / speed, uy = b.vy / speed;
+            const bool gentleWind = (speed < 1.8f);
             for (int wy = y0; wy < y0 + PressureGrid::CellSize; ++wy) {
                 for (int wx = x0; wx < x0 + PressureGrid::CellSize; ++wx) {
                     if (!planetoid_.grid.inBounds(wx, wy)) continue;
@@ -808,6 +811,9 @@ void Simulation::applyPressureToMatter() {
                     if (!h) continue;
                     auto* p = particles_.get(h);
                     if (!p || isSolid(p->material) || isFreeGas(*p) || p->solidGroup != 0) continue;
+                    // Don't wake/nudge deeply buried rock under gentle wind; only real shockwaves move buried rock.
+                    if (gentleWind && !isLiquidLike(*p) && p->blockedTicks >= 2 &&
+                        planetoid_.grid.layer(p->owner).cardinallyOccupied(p->local.x, p->local.y)) continue;
                     const float invMass = 1.0f / std::sqrt(std::max(0.25f, p->mass));
                     const float accel = baseAccel * invMass;
                     accelerateParticle(*p, ux * accel, uy * accel);
@@ -824,6 +830,8 @@ void Simulation::applyPressureToMatter() {
             const float pAccel = std::min(2.4f, pExcess * (0.018f + 0.030f * pRamp)) * scale;
             constexpr Cell dirs[5] = {{0,0},{1,0},{-1,0},{0,1},{0,-1}};
             for (Cell d : dirs) {
+                if ((d.x != 0 || d.y != 0) && !pressure_.coarseCellHasMatter(b.gx + d.x, b.gy + d.y)) continue;
+                if (d.x == 0 && d.y == 0 && !b.hasMatter) continue;
                 const int nx0 = (b.gx + d.x) * PressureGrid::CellSize;
                 const int ny0 = (b.gy + d.y) * PressureGrid::CellSize;
                 for (int wy = ny0; wy < ny0 + PressureGrid::CellSize; ++wy) {
@@ -884,6 +892,28 @@ void Simulation::updateMaterial(ParticleHandle handle, Particle& particle) {
     if (particle.material == Material::Nova && updateNova(handle, particle)) return;
     if (particle.material == Material::Quake && updateQuake(handle, particle)) return;
     if (particle.material == Material::Frost && updateFrost(handle, particle)) return;
+    // Ultra-fast skip for deeply buried, cool, non-volatile rock/powder grains
+    // enclosed by non-gas neighbors whose 8-neighbor tile is unchanged (avoids
+    // scanning reaction rules on tens of thousands of sleeping-core rock pixels
+    // during big surface blasts).
+    if (scheduled_.size() > 20000 && !isLiquidLike(particle) && particle.pendingReaction < 0 &&
+        particle.blockedTicks >= 4 && particle.vx == 0.0f && particle.vy == 0.0f &&
+        particle.failedSort != 0 && particle.temperature < 150.0f &&
+        particle.material != Material::Platinum && particle.material != Material::Thermite &&
+        particle.material != Material::Sponge && particle.material != Material::Salt &&
+        particle.material != Material::Leaf && particle.material != Material::Fungus &&
+        particle.material != Material::Rot && particle.material != Material::Fuse &&
+        particle.material != Material::Bomb && !isSeedMaterial(particle.material) &&
+        planetoid_.grid.layer(particle.owner).cardinallyEnclosed(particle.local.x, particle.local.y)) {
+        const int px = particle.x(), py = particle.y();
+        if (!planetoid_.field.tool.sign && !pressure_.chunkHasBlast(px >> 6, py >> 6)) {
+            const bool tileInterior = ((px & 7) >= 1 && (px & 7) <= 6 && (py & 7) >= 1 && (py & 7) <= 6);
+            const bool tileClean = tileInterior
+                ? planetoid_.grid.tileUnchanged(px, py, particle.failedSort)
+                : planetoid_.grid.tilesUnchanged(px, py, 1, particle.failedSort);
+            if (tileClean) return;
+        }
+    }
     if (particle.pendingReaction >= 0 || materialHasActiveReactions(particle.material)) {
         if (stepParticleReactions(handle, particle)) {
             const Particle* after = particles_.get(handle);
@@ -900,14 +930,14 @@ void Simulation::updateMaterial(ParticleHandle handle, Particle& particle) {
     if (!isLiquidLike(particle) && particle.blockedTicks >= 2 &&
         particle.vx == 0.0f && particle.vy == 0.0f && particle.failedSort != 0) {
         const int px = particle.x(), py = particle.y();
-        if (!pressure_.chunkHasBlast(px >> 6, py >> 6)) {
+        if (!planetoid_.field.tool.sign && !pressure_.chunkHasBlast(px >> 6, py >> 6)) {
             // Fast single-tile lookup only when strictly interior to the 8x8 tile;
             // on tile-boundary pixels, check the 1-cell halo so erasing an adjacent
             // tile immediately wakes boundary grains!
             const bool tileInterior = ((px & 7) >= 1 && (px & 7) <= 6 && (py & 7) >= 1 && (py & 7) <= 6);
             const bool tileClean = tileInterior
                 ? planetoid_.grid.tileUnchanged(px, py, particle.failedSort)
-                : planetoid_.grid.unchanged(px, py, 1, particle.failedSort);
+                : planetoid_.grid.tilesUnchanged(px, py, 1, particle.failedSort);
             if (particle.blockedTicks >= 4 && tileClean)
                 return;
             const std::uint32_t mask = tileClean ? 3U : 1U;
@@ -1294,12 +1324,12 @@ void Simulation::step() {
                         return;
                     }
                     if (gasOnly) return;
-                    if (partitionSettled && !isLiquidLike(*p) &&
+                    if (partitionSettled && !planetoid_.field.tool.sign && !isLiquidLike(*p) &&
                         p->pendingReaction < 0 &&
                         p->material != Material::Platinum && p->material != Material::Thermite &&
                         p->blockedTicks >= 4 && p->failedSort != 0 &&
                         p->vx == 0.0f && p->vy == 0.0f &&
-                        planetoid_.grid.unchanged(p->x(), p->y(), 1, p->failedSort)) {
+                        planetoid_.grid.tilesUnchanged(p->x(), p->y(), 1, p->failedSort)) {
                         settledBuf.push_back(h);
                         return;
                     }
@@ -1376,7 +1406,7 @@ void Simulation::step() {
         return static_cast<std::uint32_t>((z ^ (z >> 31)) >> 32);
     };
     gasCountCache_ = planetoid_.grid.gasCount();
-    const int gasStride = (gasCountCache_ > 28000) ? 4 : ((gasCountCache_ > 20000) ? 3 : ((gasCountCache_ > 12000) ? 2 : 1));
+    const int gasStride = (gasCountCache_ > 40000) ? 5 : ((gasCountCache_ > 26000) ? 4 : ((gasCountCache_ > 16000) ? 3 : ((gasCountCache_ > 10000) ? 2 : 1)));
     activeGasStride_ = gasStride;
 
     for (std::size_t i = scheduledChunks_.size(); i > 1; --i) {

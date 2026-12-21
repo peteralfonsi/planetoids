@@ -179,7 +179,7 @@ void drawGasAuras(const sim::Simulation& world,PixelWindow window,float zoom,boo
     // Keep the flat viewport grid compact (~<= 2000 cells) upfront to avoid coarsening passes.
     const float viewW=(right-left)+2.f*margin;
     const float viewH=(bottom-top)+2.f*margin;
-    while((viewW/float(spacing))*(viewH/float(spacing))>3200.f) spacing*=2;
+    while((viewW/float(spacing))*(viewH/float(spacing))>1600.f) spacing*=2;
     const int minGx=int(std::floor((left-margin)/spacing));
     const int minGy=int(std::floor((top-margin)/spacing));
     const int maxGx=int(std::floor((right+margin)/spacing));
@@ -209,31 +209,42 @@ void drawGasAuras(const sim::Simulation& world,PixelWindow window,float zoom,boo
             const float wy0=float(r.y+layer.offset.y)+dispOff.y;
             if(wx0+float(sim::ChunkGrid::ChunkSize)<left-margin || wx0>right+margin ||
                wy0+float(sim::ChunkGrid::ChunkSize)<top-margin || wy0>bottom+margin) return;
-            r.each([&](int,int,sim::ParticleHandle h) {
-                const auto* p=pool.get(h);
-                if(!p || !sim::isGas(p->material) || p->compressed) return;
-                const float x=p->x()+.5f+dispOff.x, y=p->y()+.5f+dispOff.y;
-                if(x<left-margin || x>right+margin || y<top-margin || y>bottom+margin) return;
-                const int gx=int(std::floor(float(p->x())/spacing))-minGx;
-                const int gy=int(std::floor(float(p->y())/spacing))-minGy;
-                if(gx<0 || gx>=gw || gy<0 || gy>=gh) return;
-                const int idx=gy*gw+gx;
-                const bool isFire=p->material==sim::Material::Fire;
-                Color c=baseColors[static_cast<std::size_t>(sim::materialId(p->material)+Offset)];
-                if(isFire && p->aux0>0) {
-                    const float t=std::clamp(float(p->countdown)/float(p->aux0),0.f,1.f);
-                    c=t>0.5f ? Color{255,static_cast<unsigned char>(135.f+105.f*(t-0.5f)*2.f),static_cast<unsigned char>(24.f+72.f*(t-0.5f)*2.f),200}
-                             : Color{static_cast<unsigned char>(202.f+53.f*t*2.f),static_cast<unsigned char>(34.f+101.f*t*2.f),20,175};
+            const int baseX = r.x + layer.offset.x;
+            const int baseY = r.y + layer.offset.y;
+            for(int row=0; row<sim::ChunkGrid::ChunkSize; ++row) {
+                for(auto bits=r.rows[row]; bits; bits &= bits - 1) {
+                    const int col = std::countr_zero(bits);
+                    const int cellIdx = row * sim::ChunkGrid::ChunkSize + col;
+                    const sim::Material mat = r.materials[cellIdx];
+                    if(!sim::isGas(mat)) continue;
+                    const int px = baseX + col, py = baseY + row;
+                    const float x=float(px)+.5f+dispOff.x, y=float(py)+.5f+dispOff.y;
+                    if(x<left-margin || x>right+margin || y<top-margin || y>bottom+margin) continue;
+                    const int gx=int(std::floor(float(px)/spacing))-minGx;
+                    const int gy=int(std::floor(float(py)/spacing))-minGy;
+                    if(gx<0 || gx>=gw || gy<0 || gy>=gh) continue;
+                    const bool isFire = (mat == sim::Material::Fire);
+                    Color c=baseColors[static_cast<std::size_t>(sim::materialId(mat)+Offset)];
+                    if(isFire || sim::isGasGiantGas(mat)) {
+                        const auto* p=pool.get(r.cells[cellIdx]);
+                        if(!p || p->compressed) continue;
+                        if(isFire && p->aux0>0) {
+                            const float t=std::clamp(float(p->countdown)/float(p->aux0),0.f,1.f);
+                            c=t>0.5f ? Color{255,static_cast<unsigned char>(135.f+105.f*(t-0.5f)*2.f),static_cast<unsigned char>(24.f+72.f*(t-0.5f)*2.f),200}
+                                     : Color{static_cast<unsigned char>(202.f+53.f*t*2.f),static_cast<unsigned char>(34.f+101.f*t*2.f),20,175};
+                        }
+                    }
+                    const int idx=gy*gw+gx;
+                    auto& reg=grid[idx];
+                    if(reg.count==0) {
+                        used.push_back(idx);
+                        reg={x,y,float(c.r),float(c.g),float(c.b),1,isFire};
+                    } else {
+                        reg.x+=x; reg.y+=y; reg.r+=c.r; reg.g+=c.g; reg.b+=c.b; ++reg.count;
+                        reg.fire |= isFire;
+                    }
                 }
-                auto& reg=grid[idx];
-                if(reg.count==0) {
-                    used.push_back(idx);
-                    reg={x,y,float(c.r),float(c.g),float(c.b),1,isFire};
-                } else {
-                    reg.x+=x; reg.y+=y; reg.r+=c.r; reg.g+=c.g; reg.b+=c.b; ++reg.count;
-                    reg.fire |= isFire;
-                }
-            });
+            }
         });
     };
     scanLayer(world.planetoid().grid.free,{});
@@ -651,7 +662,7 @@ void drawStarfield(Texture2D clouds,const Camera2D& camera,int width,int height)
 int main() {
     SetTraceLogLevel(LOG_WARNING);
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
-    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.26.1");
+    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.26.2");
     SetExitKey(KEY_NULL);
     SetWindowMinSize(670, 604);
     SetTargetFPS(60);
@@ -1082,68 +1093,148 @@ int main() {
         if(views.current==View::Normal) drawGasAuras(simulation,window,camera.zoom,interpolate,sparkle,blackbodyAura);
         if (window.stride == 1) renderer.draw(tint);
         else DrawTextureEx(worldTexture, {float(window.left), float(window.top)}, 0, float(window.stride), tint);
-        // Far-away single pixels are subpixel-sized; skip this whole pass.
-        // At high packet counts, sample drawing (never simulation) and avoid
-        // expensive radial gradients once their screen-space benefit is small.
+        // Energy-prioritized photon renderer:
+        // - Always draws every on-screen non-IR photon in Normal view and every on-screen
+        //   photon in Temperature view (at close/medium zoom, zero dropping/flickering).
+        // - When zoomed out with huge on-screen counts, biases towards highest-energy (UV+) first.
+        // - Trails in Temperature view always prioritize highest-energy (shortest wavelength) photons.
+        // - Uses textured aura quads (2 tris) instead of DrawCircleGradient (36 tris) for glows.
         const auto& photons=simulation.photons();
-        if(camera.zoom>=.125f && !photons.empty()) {
-            const std::size_t pixelStride=std::max<std::size_t>(1,(photons.size()+11999)/12000);
-            const bool glow=camera.zoom>=1.f && photons.size()<=12000;
-            const double left=window.left,top=window.top;
-            const double right=left+window.width*window.stride,bottom=top+window.height*window.stride;
+        if(!photons.empty()) {
             const bool showTrails = (views.current==View::Temperature);
-            // Draw sampled photon trails in Temperature view without scanning/sorting
-            // hundreds of thousands of offscreen photons every frame.
-            if(showTrails) {
-                static std::vector<std::size_t> trails;
-                trails.clear();
-                const std::size_t trailScanStride = std::max<std::size_t>(1, photons.size() / 4000);
-                for(std::size_t i=0;i<photons.size();i+=trailScanStride) {
-                    const auto& p=photons[i];
-                    if(p.x>=left-1920 && p.y>=top-1920 && p.x<=right+1920 && p.y<=bottom+1920) trails.push_back(i);
+            const bool showingIR = debugPanel.infrared || showTrails;
+            const bool zoomedFarOut = (camera.zoom < 0.5f);
+            const bool ultraFarOut = (camera.zoom < 0.125f);
+            const float left=float(window.left), top=float(window.top);
+            const float right=left+float(window.width*window.stride);
+            const float bottom=top+float(window.height*window.stride);
+            const float trailMargin = std::max(260.f, float(simulation.settings().photonSpeed) * 125.f);
+
+            static std::vector<std::uint32_t> uvOnScreen, visOnScreen, irOnScreen;
+            static std::array<std::vector<std::uint32_t>, 4> trailBuckets;
+            uvOnScreen.clear();
+            visOnScreen.clear();
+            irOnScreen.clear();
+            if (showTrails && !ultraFarOut) {
+                for (auto& b : trailBuckets) b.clear();
+            }
+
+            // Single linear viewport-culling pass over photons_.
+            const std::size_t nPh = photons.size();
+            for (std::size_t i = 0; i < nPh; ++i) {
+                const auto& p = photons[i];
+                const float wl = p.wavelength;
+                if (ultraFarOut && wl >= 380.f) continue;
+                const bool isIR = (wl >= 780.f);
+                if (isIR && !showingIR) continue;
+                const bool inView = (p.x >= left - 4.f && p.y >= top - 4.f && p.x <= right + 4.f && p.y <= bottom + 4.f);
+                if (inView) {
+                    if (wl < 380.f) uvOnScreen.push_back(static_cast<std::uint32_t>(i));
+                    else if (!isIR) visOnScreen.push_back(static_cast<std::uint32_t>(i));
+                    else irOnScreen.push_back(static_cast<std::uint32_t>(i));
                 }
-                constexpr std::size_t MaxDrawnTrails = 1200;
-                if(trails.size()>MaxDrawnTrails) {
-                    std::nth_element(trails.begin(),trails.begin()+MaxDrawnTrails,trails.end(),[&](auto a,auto b) {
-                        return photons[a].wavelength<photons[b].wavelength;
-                    });
-                    trails.resize(MaxDrawnTrails);
-                }
-                const double now=double(simulation.radiationTick());
-                const double cutoff=std::max(0.,now-120.);
-                const float lineThick=std::max(.35f,1.f/camera.zoom);
-                for(const std::size_t idx : trails) {
-                    const auto& photon=photons[idx];
-                    const auto trailColor=Fade(photonColor(photon.wavelength),.34f);
-                    auto previous=photon.trailStart;
-                    auto segment=[&](sim::PhotonTrailPoint end) {
-                        const double a=double(previous.tick), b=double(end.tick);
-                        if(b>=cutoff && b>a) {
-                            const float t=float(std::clamp((cutoff-a)/(b-a),0.,1.));
-                            const Vector2 from{previous.x+(end.x-previous.x)*t,previous.y+(end.y-previous.y)*t};
-                            const Vector2 to{end.x,end.y};
-                            if(std::max(from.x,to.x)>=left && std::min(from.x,to.x)<=right &&
-                               std::max(from.y,to.y)>=top && std::min(from.y,to.y)<=bottom)
-                                DrawLineEx(from,to,lineThick,trailColor);
-                        }
-                        previous=end;
-                    };
-                    for(const auto& point:photon.trail) segment(point);
-                    segment({float(photon.x),float(photon.y),simulation.radiationTick()+1});
+                if (showTrails && !ultraFarOut &&
+                    p.x >= left - trailMargin && p.y >= top - trailMargin &&
+                    p.x <= right + trailMargin && p.y <= bottom + trailMargin) {
+                    const int b = (wl < 10.f) ? 0 : (wl < 380.f ? 1 : (wl < 780.f ? 2 : 3));
+                    trailBuckets[b].push_back(static_cast<std::uint32_t>(i));
                 }
             }
-            // Step directly by pixelStride (O(12k) max instead of O(photons.size())).
-            int highEnergyGlows=0;
-            for(std::size_t index=0;index<photons.size();index+=pixelStride) {
-                const auto& photon=photons[index];
-                if(photon.wavelength>=780 && !debugPanel.infrared && !showTrails) continue;
-                if(photon.x<left-4 || photon.y<top-4 || photon.x>right+4 || photon.y>bottom+4) continue;
-                const auto color=photonColor(photon.wavelength);
-                if(photon.wavelength<380 && highEnergyGlows<512) {
-                    DrawCircleGradient({float(photon.x),float(photon.y)},8.0f,Fade(color,.85f),Fade(color,0));
-                    ++highEnergyGlows;
-                } else if(glow) DrawCircleGradient({float(photon.x),float(photon.y)},3.0f,Fade(color,.48f),Fade(color,0));
-                DrawRectangle(int(photon.x),int(photon.y),1,1,Fade(color,.82f));
+
+            // 1. Trails in Temperature view: always draw highest-energy buckets first.
+            if (showTrails && !ultraFarOut) {
+                constexpr std::size_t MaxDrawnTrails = 1000;
+                std::size_t remaining = MaxDrawnTrails;
+                const double now = double(simulation.radiationTick());
+                const double cutoff = std::max(0., now - 120.);
+                const float lineThick = std::max(.35f, 1.f / camera.zoom);
+                for (int b = 0; b < 4 && remaining > 0; ++b) {
+                    auto& bucket = trailBuckets[b];
+                    if (bucket.empty()) continue;
+                    if (bucket.size() > remaining) {
+                        std::nth_element(bucket.begin(), bucket.begin() + remaining, bucket.end(),
+                            [&](std::uint32_t a, std::uint32_t c) {
+                                if (photons[a].wavelength != photons[c].wavelength)
+                                    return photons[a].wavelength < photons[c].wavelength;
+                                return photons[a].id < photons[c].id;
+                            });
+                        bucket.resize(remaining);
+                    }
+                    for (std::uint32_t idx : bucket) {
+                        const auto& photon = photons[idx];
+                        const auto trailColor = Fade(photonColor(photon.wavelength), .34f);
+                        auto previous = photon.trailStart;
+                        auto segment = [&](sim::PhotonTrailPoint end) {
+                            const double a = double(previous.tick), bTick = double(end.tick);
+                            if (bTick >= cutoff && bTick > a) {
+                                const float t = float(std::clamp((cutoff - a) / (bTick - a), 0., 1.));
+                                const Vector2 from{previous.x + (end.x - previous.x) * t,
+                                                   previous.y + (end.y - previous.y) * t};
+                                const Vector2 to{end.x, end.y};
+                                if (std::max(from.x, to.x) >= left && std::min(from.x, to.x) <= right &&
+                                    std::max(from.y, to.y) >= top && std::min(from.y, to.y) <= bottom)
+                                    DrawLineEx(from, to, lineThick, trailColor);
+                            }
+                            previous = end;
+                        };
+                        if (photon.hasTrail) {
+                            if (const auto* tr = simulation.photonTrail(photon.id))
+                                for (const auto& point : *tr) segment(point);
+                        }
+                        segment({photon.x, photon.y, static_cast<std::uint32_t>(simulation.radiationTick() + 1)});
+                    }
+                    remaining -= bucket.size();
+                }
+            }
+
+            // 2. Photon pixels + fast textured aura glows.
+            auto photonHash16 = [](std::uint32_t id) -> std::uint32_t {
+                return (id * 2654435761U) >> 16;
+            };
+            const Rectangle auraSrc{0.f, 0.f, float(blackbodyAura.width), float(blackbodyAura.height)};
+            const std::size_t totalOnScreen = uvOnScreen.size() + visOnScreen.size() + irOnScreen.size();
+            const bool softGlow = (camera.zoom >= 1.f && totalOnScreen <= 12000U);
+            const float pixSize = ultraFarOut ? std::max(1.f, 1.f / camera.zoom) : 1.f;
+
+            // When zoomed far out (<0.5x), cap total pixel quads at 32k, prioritizing UV+ -> visible -> IR.
+            // At normal/close zoom (>=0.5x), draw 100% of every on-screen photon pixel without thinning!
+            std::size_t budget = zoomedFarOut ? 32000U : std::numeric_limits<std::size_t>::max();
+            auto drawTier = [&](const std::vector<std::uint32_t>& tier, bool isUV) {
+                if (tier.empty() || budget == 0) return;
+                const std::uint32_t thresh = (tier.size() <= budget)
+                    ? 65536U
+                    : static_cast<std::uint32_t>(std::max<std::size_t>(1U, (budget * 65536U) / tier.size()));
+                int uvGlows = 0;
+                const std::uint32_t uvGlowThresh = (isUV && tier.size() > 1024U)
+                    ? static_cast<std::uint32_t>(std::max<std::size_t>(1U, (1024U * 65536U) / tier.size()))
+                    : 65536U;
+                std::size_t drawn = 0;
+                for (std::uint32_t idx : tier) {
+                    const auto& photon = photons[idx];
+                    if (thresh < 65536U && photonHash16(photon.id) >= thresh) continue;
+                    const auto color = photonColor(photon.wavelength);
+                    if (isUV && !ultraFarOut && uvGlows < 1024 &&
+                        (uvGlowThresh >= 65536U || photonHash16(photon.id ^ 0x9e3779b9U) < uvGlowThresh)) {
+                        DrawTexturePro(blackbodyAura, auraSrc,
+                                       {photon.x - 8.f, photon.y - 8.f, 16.f, 16.f}, {0, 0}, 0, Fade(color, .82f));
+                        ++uvGlows;
+                    } else if (softGlow) {
+                        DrawTexturePro(blackbodyAura, auraSrc,
+                                       {photon.x - 3.f, photon.y - 3.f, 6.f, 6.f}, {0, 0}, 0, Fade(color, .45f));
+                    }
+                    if (ultraFarOut) {
+                        DrawRectangleV({photon.x, photon.y}, {pixSize, pixSize}, Fade(color, .88f));
+                    } else {
+                        DrawRectangle(int(photon.x), int(photon.y), 1, 1, Fade(color, .88f));
+                    }
+                    ++drawn;
+                }
+                if (zoomedFarOut) budget = (drawn >= budget) ? 0U : (budget - drawn);
+            };
+            drawTier(uvOnScreen, true);
+            if (!ultraFarOut) {
+                drawTier(visOnScreen, false);
+                if (showingIR) drawTier(irOnScreen, false);
             }
         }
         if (views.current == View::Chunks) drawChunks(simulation, window, camera.zoom);

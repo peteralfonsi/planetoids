@@ -470,6 +470,9 @@ PlanetRecipe makePlanetRecipe(std::mt19937& rng, bool isMoon, float maxMass = 10
             };
             rec.core.style = CoreSpec::Style::Single;
             rec.core.outer = heavyCrap[rng() % std::size(heavyCrap)];
+            if (rec.core.outer == Material::Bremsstrahlite && (rng() % 5U) != 0U) {
+                rec.core.outer = heavyCrap[rng() % (std::size(heavyCrap) - 1)];
+            }
             rec.core.outerRadiusFrac = 0.14f + (rng() % 7U) * 0.01f;
         }
     }
@@ -493,6 +496,9 @@ PlanetRecipe makePlanetRecipe(std::mt19937& rng, bool isMoon, float maxMass = 10
             chance = rare ? (2 + int(rng() % 4U)) : (7 + int(rng() % 14U));
         } else {
             fm = fleckCrap[rng() % std::size(fleckCrap)];
+            if (fm == Material::Bremsstrahlite && (rng() % 5U) != 0U) {
+                fm = fleckCrap[rng() % (std::size(fleckCrap) - 1)];
+            }
             const bool rare = (fm == Material::Bremsstrahlite);
             chance = rare ? (2 + int(rng() % 3U)) : (7 + int(rng() % 14U));
         }
@@ -1646,8 +1652,8 @@ void Simulation::seedPlanetoids(std::uint32_t seed) {
                 Material mat = ((gen() % 100U) < 50U)
                     ? rockAsteroids[gen() % std::size(rockAsteroids)]
                     : wildAsteroids[gen() % std::size(wildAsteroids)];
-                // Make Bremsstrahlite asteroids ~5x rarer so they remain a special surprise.
-                if (mat == Material::Bremsstrahlite && (gen() % 5U) != 0U) {
+                // Make Bremsstrahlite asteroids very rare (~25x rarer than normal wild asteroids).
+                if (mat == Material::Bremsstrahlite && (gen() % 25U) != 0U) {
                     mat = rockAsteroids[gen() % std::size(rockAsteroids)];
                 }
                 const float temp = thermalProperties(mat).dispenseTemperature;

@@ -36,6 +36,17 @@ public:
     void reindex();
     void invalidateSearches() { fieldRevision_ = ++revision_; }
     bool unchanged(int x,int y,int reach,std::uint64_t since,bool vacancyOnly=false) const;
+    bool tilesUnchanged(int x,int y,int reach,std::uint64_t since,bool vacancyOnly=false) const {
+        const int right = std::min(width()-1,x+reach)>>3;
+        const int bottom = std::min(height()-1,y+reach)>>3;
+        const int stride = columns_*TilesPerChunk;
+        for (int j=std::max(0,y-reach)>>3;j<=bottom;++j)
+            for (int i=std::max(0,x-reach)>>3;i<=right;++i) {
+                const auto& c = changes_[j*stride+i];
+                if ((vacancyOnly ? c.vacancy : c.material)>since) return false;
+            }
+        return true;
+    }
     bool tileUnchanged(int x,int y,std::uint64_t since) const {
         return changes_[(y >> 3) * (columns_ * TilesPerChunk) + (x >> 3)].material <= since;
     }

@@ -32,6 +32,7 @@ public:
         std::uint64_t id, version;
         const std::array<std::uint64_t, ChunkSize>& rows;
         const std::array<ParticleHandle, ChunkCellCount>& cells;
+        const std::array<Material, ChunkCellCount>& materials;
         template<class F> void each(F visit) const {
             for (int j = 0; j < ChunkSize; ++j)
                 for (auto bits = rows[j]; bits; bits &= bits - 1) {
@@ -45,7 +46,7 @@ public:
             const auto& c = *chunks_[index];
             visit(Region{int(index % chunksWide_) * ChunkSize, int(index / chunksWide_) * ChunkSize,
                          c.occupied, int(c.active.size()), c.gasCount, c.quiet >= SleepTicks, c.thermalQuiet,
-                         c.hotThermal, c.id, c.version, c.rows, c.cells});
+                         c.hotThermal, c.id, c.version, c.rows, c.cells, c.materials});
         }
     }
     void disturb(int x, int y);

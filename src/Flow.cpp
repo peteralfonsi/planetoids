@@ -27,8 +27,8 @@ bool Simulation::tryTangentialSearch(ParticleHandle handle, Particle& particle, 
     constexpr int powderReach = 12;
     int maxDistance = powder ? (sorting ? settings_.powderSearchDistance : powderReach)
         : (particle.compressed ? std::min(sorting ? 6 : 10, settings_.liquidSearchDistance) : settings_.liquidSearchDistance);
-    if (!powder && scheduled_.size() > 60000) maxDistance = std::min(maxDistance, 8);
-    else if (!powder && scheduled_.size() > 30000) maxDistance = std::min(maxDistance, 10);
+    if (!powder && scheduled_.size() > 50000) maxDistance = std::min(maxDistance, 6);
+    else if (!powder && scheduled_.size() > 25000) maxDistance = std::min(maxDistance, 8);
     if (maxDistance <= 0) return false;
 
     // A buried liquid can transmit displacement to an exposed neighbor.
@@ -100,7 +100,16 @@ bool Simulation::tryTangentialSearch(ParticleHandle handle, Particle& particle, 
 
     auto& failed = sorting ? particle.failedSort : particle.failedSurface;
     const bool cacheable = !powder && !displacing;
-    if (cacheable && grid.unchanged(x,y,maxDistance+3,failed,!sorting && particle.vacancyOnly)) return false;
+    if (cacheable) {
+        const auto& gf = planetoid_.field;
+        const bool isolatedGrid = !gf.tool.sign && particle.owner >= 0 &&
+            particle.owner < int(gf.grids.size()) &&
+            gf.grids[particle.owner].nearby.size() <= 1 && !gf.grids[particle.owner].blendLeft;
+        const bool clean = isolatedGrid
+            ? grid.tilesUnchanged(x, y, maxDistance + 3, failed, !sorting && particle.vacancyOnly)
+            : grid.unchanged(x, y, maxDistance + 3, failed, !sorting && particle.vacancyOnly);
+        if (clean) return false;
+    }
 
     // A swap can extend a chain that stopped at a different material.
     // Otherwise a failed surface search needs a vacancy or field change.

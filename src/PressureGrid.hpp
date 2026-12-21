@@ -32,6 +32,7 @@ struct BlastCell {
     float p = 0.0f;
     float vx = 0.0f;
     float vy = 0.0f;
+    bool hasMatter = false;
 };
 
 // Sparse 8x8-cell coarse pressure and velocity field aligned with 64x64 world chunks.
@@ -67,6 +68,10 @@ public:
         if (blastCells_.empty()) return false;
         const Chunk* c = getChunk(cx, cy);
         return c && c->hasBlast;
+    }
+    bool coarseCellHasMatter(int gx, int gy) const {
+        const PressureCell* c = cellAtCoarse(gx, gy);
+        return c && c->matter > 0;
     }
 
     template <class F>
