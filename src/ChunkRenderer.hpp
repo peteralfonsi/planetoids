@@ -1,6 +1,7 @@
 #pragma once
 
 #include "WorldPixels.hpp"
+#include "ThreadPool.hpp"
 #include <unordered_map>
 
 namespace ui {
@@ -180,6 +181,12 @@ class ChunkRenderer {
     std::unordered_map<std::uint64_t,Tile> tiles;
 public:
     void prepare(const sim::Simulation& world, PixelWindow view, bool blobs, unsigned sparkle, unsigned accents, bool interpolate, bool temperature=false, TemperatureScale scale={}, bool incandescent=false, bool lifeView=false) {
+        struct Task {
+            ChunkImage* image;
+            sim::ChunkGrid::Region region;
+        };
+        static std::vector<Task> tasks;
+        tasks.clear();
         auto visit = [&](const sim::ChunkGrid& layer, sim::Vec2 offset) {
             layer.regions([&](const sim::ChunkGrid::Region& r) {
                 const int x = layer.offset.x+r.x-1, y = layer.offset.y+r.y-1;
@@ -188,11 +195,24 @@ public:
                 auto& tile = tiles[r.id];
                 tile.visible = true;
                 tile.pos = {x+offset.x,y+offset.y};
-                tile.image.prepare(r,world.particles(),blobs,sparkle,accents,temperature,world.thermalRevision(),scale,incandescent,lifeView);
+                tasks.push_back({&tile.image, r});
             });
         };
         visit(world.planetoid().grid.free,{});
         for (const auto& g : world.field().grids) visit(*g.local,interpolate ? g.displayOffset() : sim::Vec2{});
+        const auto& pool = world.particles();
+        const auto heatVer = world.thermalRevision();
+        if (tasks.size() >= 6) {
+            sim::threadPool().parallelFor(tasks.size(), [&](std::size_t, std::size_t b, std::size_t e) {
+                for (std::size_t i = b; i < e; ++i) {
+                    tasks[i].image->prepare(tasks[i].region, pool, blobs, sparkle, accents, temperature, heatVer, scale, incandescent, lifeView);
+                }
+            });
+        } else {
+            for (const auto& t : tasks) {
+                t.image->prepare(t.region, pool, blobs, sparkle, accents, temperature, heatVer, scale, incandescent, lifeView);
+            }
+        }
     }
 
     void upload() {

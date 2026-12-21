@@ -1,11 +1,9 @@
 #include "Simulation.hpp"
-#include <atomic>
+#include "ThreadPool.hpp"
+#include <array>
 #include <cmath>
-#include <condition_variable>
 #include <limits>
-#include <mutex>
 #include <numbers>
-#include <thread>
 
 namespace sim {
 namespace {
@@ -13,150 +11,77 @@ constexpr double hcOverK = 1.438776877e7; // nm K
 constexpr double meanX = 2.701178; // pi^4 / (30 zeta(3)): mean photon energy / kT
 double capacity(const Particle& p) { return heatCapacity(p); }
 
-// Tiny persistent 3-worker pool (+ caller thread = 4 threads) used only when
-// >65k photons are in flight to advance pure-vacuum photons in parallel.
-struct PhotonVacuumPool {
-    static constexpr int Workers = 5;
-    std::mutex mtx;
-    std::condition_variable cvWork;
-    std::condition_variable cvDone;
-    bool stop = false;
-    std::uint64_t epoch = 0;
-    int pending = 0;
-    Photon* photons = nullptr;
-    const std::int16_t* ownerData = nullptr;
-    const ChunkGrid* freeLayer = nullptr;
-    const std::vector<GravityGrid>* gridsPtr = nullptr;
-    int cols = 0;
-    float fWorldW = 0.0f, fWorldH = 0.0f;
-    std::size_t ranges[Workers + 1][2]{};
-    std::vector<std::uint32_t> slow[Workers + 1];
-    std::thread threads[Workers];
-
-    static void runSlice(Photon* photons, const std::int16_t* ownerData,
-                         const ChunkGrid* freeLayer, const std::vector<GravityGrid>* gridsPtr,
-                         int cols, float fWorldW, float fWorldH, std::size_t begin, std::size_t end,
-                         std::vector<std::uint32_t>& outSlow) {
-        outSlow.clear();
-        const auto& grids = *gridsPtr;
-        for (std::size_t i = begin; i < end; ++i) {
-            auto& p = photons[i];
-            const float ox = p.x, oy = p.y;
-            const float nx = ox + p.vx, ny = oy + p.vy;
-            if (nx >= 0.0f && nx < fWorldW && ny >= 0.0f && ny < fWorldH &&
-                ox >= 0.0f && ox < fWorldW && oy >= 0.0f && oy < fWorldH && !p.hasTrail) {
-                const int x0 = int(ox), y0 = int(oy);
-                const int ix1 = int(nx), iy1 = int(ny);
-                const int bx0 = x0 >> 6, by0 = y0 >> 6;
-                const int bx1 = ix1 >> 6, by1 = iy1 >> 6;
-                const std::int16_t o0 = ownerData[by0 * cols + bx0];
-                const std::int16_t o1 = (bx0 == bx1 && by0 == by1) ? o0 : ownerData[by1 * cols + bx1];
-                if (o0 == 0 && o1 == 0) {
-                    p.x = nx;
-                    p.y = ny;
-                    continue;
-                }
-                // Read-only single-chunk empty-cell ray check: advance photons
-                // flying through sparse gas/rock-gas clouds in parallel across all 4 cores!
-                if (o0 == o1 && o0 != -2) {
-                    const ChunkGrid* lay = (o0 == -1) ? freeLayer : grids[o0 - 1].local.get();
-                    const int lx0 = x0 - lay->offset.x, ly0 = y0 - lay->offset.y;
-                    const int lx1 = ix1 - lay->offset.x, ly1 = iy1 - lay->offset.y;
-                    if ((lx0 >> 6) == (lx1 >> 6) && (ly0 >> 6) == (ly1 >> 6)) {
-                        const std::uint64_t* rows = lay->chunkRows(lx0, ly0);
-                        if (!rows) {
-                            p.x = nx;
-                            p.y = ny;
-                            continue;
+// Read-only parallel slice used when >65k photons are in flight to advance
+// pure-vacuum and sparse-cloud photons on the shared ThreadPool.
+void runVacuumSlice(Photon* photons, const std::int16_t* ownerData,
+                    const ChunkGrid* freeLayer, const std::vector<GravityGrid>* gridsPtr,
+                    int cols, float fWorldW, float fWorldH, std::size_t begin, std::size_t end,
+                    std::vector<std::uint32_t>& outSlow) {
+    outSlow.clear();
+    const auto& grids = *gridsPtr;
+    for (std::size_t i = begin; i < end; ++i) {
+        auto& p = photons[i];
+        const float ox = p.x, oy = p.y;
+        const float nx = ox + p.vx, ny = oy + p.vy;
+        if (nx >= 0.0f && nx < fWorldW && ny >= 0.0f && ny < fWorldH &&
+            ox >= 0.0f && ox < fWorldW && oy >= 0.0f && oy < fWorldH && !p.hasTrail) {
+            const int x0 = int(ox), y0 = int(oy);
+            const int ix1 = int(nx), iy1 = int(ny);
+            const int bx0 = x0 >> 6, by0 = y0 >> 6;
+            const int bx1 = ix1 >> 6, by1 = iy1 >> 6;
+            const std::int16_t o0 = ownerData[by0 * cols + bx0];
+            const std::int16_t o1 = (bx0 == bx1 && by0 == by1) ? o0 : ownerData[by1 * cols + bx1];
+            if (o0 == 0 && o1 == 0) {
+                p.x = nx;
+                p.y = ny;
+                continue;
+            }
+            // Read-only single-chunk empty-cell ray check: advance photons
+            // flying through sparse gas/rock-gas clouds in parallel across all cores.
+            if (o0 == o1 && o0 != -2) {
+                const ChunkGrid* lay = (o0 == -1) ? freeLayer : grids[o0 - 1].local.get();
+                const int lx0 = x0 - lay->offset.x, ly0 = y0 - lay->offset.y;
+                const int lx1 = ix1 - lay->offset.x, ly1 = iy1 - lay->offset.y;
+                if ((lx0 >> 6) == (lx1 >> 6) && (ly0 >> 6) == (ly1 >> 6)) {
+                    const std::uint64_t* rows = lay->chunkRows(lx0, ly0);
+                    if (!rows) {
+                        p.x = nx;
+                        p.y = ny;
+                        continue;
+                    }
+                    const int sx = (p.vx > 0.0f) - (p.vx < 0.0f);
+                    const int sy = (p.vy > 0.0f) - (p.vy < 0.0f);
+                    const float inf = std::numeric_limits<float>::infinity();
+                    const float dx = sx ? (1.0f / std::abs(p.vx)) : inf;
+                    const float dy = sy ? (1.0f / std::abs(p.vy)) : inf;
+                    float tx = sx ? ((sx > 0 ? float(x0 + 1) - ox : ox - float(x0)) * dx) : inf;
+                    float ty = sy ? ((sy > 0 ? float(y0 + 1) - oy : oy - float(y0)) * dy) : inf;
+                    int cx = lx0 & 63, cy = ly0 & 63;
+                    bool hit = false;
+                    while (std::min(tx, ty) <= 1.0f) {
+                        const float t = std::min(tx, ty);
+                        if (tx <= t) { cx += sx; tx += dx; }
+                        if (ty <= t) { cy += sy; ty += dy; }
+                        if (static_cast<unsigned>(cx) >= 64U || static_cast<unsigned>(cy) >= 64U) {
+                            hit = true;
+                            break;
                         }
-                        const int sx = (p.vx > 0.0f) - (p.vx < 0.0f);
-                        const int sy = (p.vy > 0.0f) - (p.vy < 0.0f);
-                        const float inf = std::numeric_limits<float>::infinity();
-                        const float dx = sx ? (1.0f / std::abs(p.vx)) : inf;
-                        const float dy = sy ? (1.0f / std::abs(p.vy)) : inf;
-                        float tx = sx ? ((sx > 0 ? float(x0 + 1) - ox : ox - float(x0)) * dx) : inf;
-                        float ty = sy ? ((sy > 0 ? float(y0 + 1) - oy : oy - float(y0)) * dy) : inf;
-                        int cx = lx0 & 63, cy = ly0 & 63;
-                        bool hit = false;
-                        while (std::min(tx, ty) <= 1.0f) {
-                            const float t = std::min(tx, ty);
-                            if (tx <= t) { cx += sx; tx += dx; }
-                            if (ty <= t) { cy += sy; ty += dy; }
-                            if (static_cast<unsigned>(cx) >= 64U || static_cast<unsigned>(cy) >= 64U) {
-                                hit = true;
-                                break;
-                            }
-                            if (rows[cy] & (1ULL << cx)) {
-                                hit = true;
-                                break;
-                            }
+                        if (rows[cy] & (1ULL << cx)) {
+                            hit = true;
+                            break;
                         }
-                        if (!hit) {
-                            p.x = nx;
-                            p.y = ny;
-                            continue;
-                        }
+                    }
+                    if (!hit) {
+                        p.x = nx;
+                        p.y = ny;
+                        continue;
                     }
                 }
             }
-            outSlow.push_back(static_cast<std::uint32_t>(i));
         }
+        outSlow.push_back(static_cast<std::uint32_t>(i));
     }
-
-    PhotonVacuumPool() {
-        for (int w = 0; w < Workers; ++w) {
-            threads[w] = std::thread([this, w]() {
-                std::uint64_t seen = 0;
-                for (;;) {
-                    std::unique_lock<std::mutex> lk(mtx);
-                    cvWork.wait(lk, [&]{ return stop || epoch != seen; });
-                    if (stop) return;
-                    seen = epoch;
-                    const auto b = ranges[w][0], e = ranges[w][1];
-                    auto* ph = photons;
-                    const auto* od = ownerData;
-                    const auto* fl = freeLayer;
-                    const auto* gp = gridsPtr;
-                    const int c = cols;
-                    const float fw = fWorldW, fh = fWorldH;
-                    lk.unlock();
-                    runSlice(ph, od, fl, gp, c, fw, fh, b, e, slow[w]);
-                    lk.lock();
-                    if (--pending == 0) cvDone.notify_one();
-                }
-            });
-        }
-    }
-    ~PhotonVacuumPool() {
-        {
-            std::lock_guard<std::mutex> lk(mtx);
-            stop = true;
-        }
-        cvWork.notify_all();
-        for (auto& t : threads) if (t.joinable()) t.join();
-    }
-    void dispatch(Photon* ph, std::size_t n, const std::int16_t* od,
-                  const ChunkGrid* fl, const std::vector<GravityGrid>* gp,
-                  int c, float fw, float fh) {
-        const std::size_t chunk = (n + Workers) / (Workers + 1);
-        {
-            std::lock_guard<std::mutex> lk(mtx);
-            photons = ph; ownerData = od; freeLayer = fl; gridsPtr = gp;
-            cols = c; fWorldW = fw; fWorldH = fh;
-            for (int w = 0; w <= Workers; ++w) {
-                const std::size_t b = std::min(n, static_cast<std::size_t>(w) * chunk);
-                const std::size_t e = (w == Workers) ? n : std::min(n, b + chunk);
-                ranges[w][0] = b; ranges[w][1] = e;
-            }
-            pending = Workers;
-            ++epoch;
-        }
-        cvWork.notify_all();
-        runSlice(ph, od, fl, gp, c, fw, fh, ranges[Workers][0], ranges[Workers][1], slow[Workers]);
-        std::unique_lock<std::mutex> lk(mtx);
-        cvDone.wait(lk, [&]{ return pending == 0; });
-    }
-};
+}
 }
 
 bool Simulation::spawnPhoton(int x,int y,double vx,double vy,double wavelength,double weight) {
@@ -268,8 +193,22 @@ void Simulation::emitRadiation() {
         : ((gasCountCache_ > 40000) ? 5
         : ((gasCountCache_ > 26000) ? 4
         : ((gasCountCache_ > 14000) ? 2 : 1)));
+    const std::size_t coldPeriod = (particleCount() > 120000) ? 32U : 16U;
     const std::size_t startChunk = radiationRng_() % entries.size();
-    for (std::size_t ci = 0; ci < entries.size() && photons_.size() < MaxPhotonPixels; ++ci) {
+
+    struct EmitTask {
+        ChunkGrid* layer;
+        ChunkGrid::Region region;
+        double chunkScale;
+        bool chunkInChronite;
+        bool gasFree;
+        bool allGas;
+        bool clearHot;
+    };
+    thread_local std::vector<EmitTask> dueTasks;
+    dueTasks.clear();
+    dueTasks.reserve(entries.size());
+    for (std::size_t ci = 0; ci < entries.size(); ++ci) {
         const auto& entry = entries[(startChunk + ci) % entries.size()];
         ChunkGrid& layer = *entry.layer;
         const ChunkGrid::Region& r = entry.region;
@@ -290,7 +229,6 @@ void Simulation::emitRadiation() {
         const bool gasFree = (r.gasCount == 0);
         const bool allGas = (r.gasCount == r.count);
         const bool coldStride = allowEmitBatch && !r.hotThermal && !chunkInChronite;
-        const std::size_t coldPeriod = (particleCount() > 120000) ? 32U : 16U;
         const bool hotStride = allowEmitBatch && r.hotThermal && !allGas && !chunkInChronite && particleCount() > 60000;
         if (coldStride) {
             if (((ci + tickCount_) & (coldPeriod - 1U)) != 0) continue;
@@ -302,105 +240,274 @@ void Simulation::emitRadiation() {
         const double chunkScale = emitScale * (coldStride ? double(coldPeriod)
             : ((allGas && gasEmitStride > 1 && !chunkInChronite) ? double(gasEmitStride)
             : (hotStride ? 2.0 : 1.0)));
-        bool sawHot = false;
-        for (int row = 0; row < ChunkGrid::ChunkSize && photons_.size() < MaxPhotonPixels; ++row) {
-            const std::uint64_t m = r.rows[row];
-            if (!m) continue;
-            std::uint64_t candidates = m;
-            const bool interiorRow = (row > 0 && row < ChunkGrid::ChunkSize - 1);
-            if (gasFree && interiorRow) {
-                const std::uint64_t enclosed = m & r.rows[row - 1] & r.rows[row + 1]
-                    & (m << 1) & (m >> 1) & 0x7FFFFFFFFFFFFFFEULL;
-                candidates = m & ~enclosed;
+        dueTasks.push_back({&layer, r, chunkScale, chunkInChronite, gasFree, allGas, false});
+    }
+    if (dueTasks.empty()) return;
+
+    const bool fastAllGasOpen = (planetoid_.grid.free.occupiedCount() == 0 && field().grids.size() <= 1);
+    const std::size_t remainingBudget = MaxPhotonPixels - photons_.size();
+
+    if (dueTasks.size() < 6) {
+        for (const auto& task : dueTasks) {
+            if (photons_.size() >= MaxPhotonPixels) break;
+            ChunkGrid& layer = *task.layer;
+            const ChunkGrid::Region& r = task.region;
+            const bool gasFree = task.gasFree;
+            const bool allGas = task.allGas;
+            const bool chunkInChronite = task.chunkInChronite;
+            const double chunkScale = task.chunkScale;
+            bool sawHot = false;
+            for (int row = 0; row < ChunkGrid::ChunkSize && photons_.size() < MaxPhotonPixels; ++row) {
+                const std::uint64_t m = r.rows[row];
+                if (!m) continue;
+                std::uint64_t candidates = m;
+                const bool interiorRow = (row > 0 && row < ChunkGrid::ChunkSize - 1);
+                if (gasFree && interiorRow) {
+                    const std::uint64_t enclosed = m & r.rows[row - 1] & r.rows[row + 1]
+                        & (m << 1) & (m >> 1) & 0x7FFFFFFFFFFFFFFEULL;
+                    candidates = m & ~enclosed;
+                }
+                for (auto bits = candidates; bits && photons_.size() < MaxPhotonPixels; bits &= bits - 1) {
+                    const int col = std::countr_zero(bits);
+                    const bool border = !interiorRow || col == 0 || col == ChunkGrid::ChunkSize - 1;
+                    if (!allGas && (!gasFree || border) && layer.cardinallyEnclosed(r.x + col, r.y + row)) continue;
+                    const ParticleHandle handle = r.cells[row * ChunkGrid::ChunkSize + col];
+                    auto* p = particles_.get(handle);
+                    if (!p) continue;
+                    if (p->material == Material::Bremsstrahlite && p->countdown == 0) continue;
+                    if (p->temperature > 150.0f || p->material == Material::Bremsstrahlite) sawHot = true;
+                    const double ts = chunkInChronite ? double(timeScaleAt(p->x(), p->y())) : 1.0;
+                    const double localScale = chunkScale * ts;
+                    // Keep cool-to-warm objects at full photon frequency up to 500x so cooling/freezing
+                    // is smooth; above 500x (multipliers in the thousands), gently consolidate into
+                    // slightly higher-weight packets to avoid photon floods on large atmospheres.
+                    const double chanceMult = (ts <= 500.0) ? ts : 500.0 * std::sqrt(ts / 500.0);
+                    const double chanceLocalScale = chunkScale * chanceMult;
+                    double chance = 0.0;
+                    double kelvin = 0.0;
+                    if (p->temperature == AmbientTemperature) {
+                        chance = std::min(1.0, chance20 * chanceLocalScale);
+                        kelvin = kelvin20;
+                    } else {
+                        kelvin = std::max(0., double(p->temperature) - MinTemperature);
+                        if (kelvin <= 0.) continue;
+                        chance = (kelvin >= kelvinFull && chanceLocalScale >= 1.0) ? 1.0
+                            : std::min(1., chanceScale * chanceLocalScale * kelvin * kelvin * std::sqrt(kelvin));
+                    }
+                    const double cap = capacity(*p);
+                    const double t2 = kelvin * kelvin;
+                    const double available = cap * kelvin;
+                    double expected = sigma * t2 * t2 * localScale;
+                    // For large time multipliers on hot pixels, integrate the exact
+                    // Stefan-Boltzmann ODE C*dT/dt = -sigma*T^4 so energy never overshoots.
+                    if (localScale > 1.0 && expected > 0.02 * available) {
+                        const double tNext = std::cbrt(1.0 / (1.0 / (t2 * kelvin) + 3.0 * sigma * localScale / cap));
+                        expected = cap * std::max(0.0, kelvin - tNext);
+                    }
+                    // Ensure chance is high enough that emitted packet energy (expected/chance)
+                    // never gets truncated by the pixel's available thermal energy.
+                    if (ts > 1.0 && available > 0.0) {
+                        chance = std::max(chance, std::min(1.0, expected / (0.25 * available)));
+                    }
+                    if (chance <= 0. || (chance < 1.0 && nextUnit() >= chance)) continue;
+                    Cell open[4]; int count = 0;
+                    const int px = p->x(), py = p->y();
+                    if (allGas && fastAllGasOpen) {
+                        for (Cell d : {Cell{1,0},Cell{-1,0},Cell{0,1},Cell{0,-1}}) {
+                            if (planetoid_.grid.inBounds(px + d.x, py + d.y)) open[count++] = d;
+                        }
+                    } else {
+                        for (Cell d : {Cell{1,0},Cell{-1,0},Cell{0,1},Cell{0,-1}}) {
+                            const int x = px + d.x, y = py + d.y;
+                            if (!planetoid_.grid.inBounds(x, y)) continue;
+                            const auto nh = planetoid_.grid.at(x, y);
+                            if (!nh || isFreeGas(*particles_.get(nh))) open[count++] = d;
+                        }
+                    }
+                    if (!count) continue;
+                    const Cell d = open[radiationRng_() % count];
+                    const int baseQuarter = (d.x > 0) ? 0 : (d.y > 0 ? 256 : (d.x < 0 ? 512 : 768));
+                    const std::uint32_t rBits = radiationRng_();
+                    const int angleIdx = (baseQuarter + int(rBits & 511U) - 256) & 1023;
+                    const auto [dirCos, dirSin] = kUnitRad[angleIdx];
+                    const double x = kPlanckX[(rBits >> 9) & 4095U];
+                    const double wavelength = hcOverK / (kelvin * x);
+                    const double individual = PhotonEnergyWavelength / wavelength;
+                    // Choose packet weight from the mean photon energy, not the sampled
+                    // wavelength. This preserves both the number spectrum and E = k/lambda.
+                    const double meanEnergy = PhotonEnergyWavelength * meanX * kelvin / hcOverK;
+                    double weight = (expected / chance) / meanEnergy;
+                    weight = std::min(weight, available / individual);
+                    const double energy = weight * individual;
+                    // Account for the representable float temperature change, so rounding
+                    // cannot create photon energy when a very small change rounds away.
+                    const float cooled = float(double(p->temperature) - energy / cap);
+                    weight = (double(p->temperature) - cooled) * cap / individual;
+                    if (weight > 0 && spawnPhoton(px + d.x, py + d.y, dirCos * settings_.photonSpeed,
+                                                  dirSin * settings_.photonSpeed, wavelength, weight)) {
+                        p->temperature = cooled;
+                        ++thermalRevision_;
+                        thermalActive_ = true;
+                        planetoid_.grid.markThermalDirty(px, py, p->owner);
+                        if (p->material == Material::Bremsstrahlite) consumeEmission(handle);
+                    }
+                }
             }
-            for (auto bits = candidates; bits && photons_.size() < MaxPhotonPixels; bits &= bits - 1) {
-                const int col = std::countr_zero(bits);
-                const bool border = !interiorRow || col == 0 || col == ChunkGrid::ChunkSize - 1;
-                if (!allGas && (!gasFree || border) && layer.cardinallyEnclosed(r.x + col, r.y + row)) continue;
-                const ParticleHandle handle = r.cells[row * ChunkGrid::ChunkSize + col];
-                auto* p = particles_.get(handle);
-                if (!p) continue;
-                if (p->material == Material::Bremsstrahlite && p->countdown == 0) continue;
-                if (p->temperature > 150.0f || p->material == Material::Bremsstrahlite) sawHot = true;
-                const double ts = chunkInChronite ? double(timeScaleAt(p->x(), p->y())) : 1.0;
-                const double localScale = chunkScale * ts;
-                // Keep cool-to-warm objects at full photon frequency up to 500x so cooling/freezing
-                // is smooth; above 500x (multipliers in the thousands), gently consolidate into
-                // slightly higher-weight packets to avoid photon floods on large atmospheres.
-                const double chanceMult = (ts <= 500.0) ? ts : 500.0 * std::sqrt(ts / 500.0);
-                const double chanceLocalScale = chunkScale * chanceMult;
-                double chance = 0.0;
-                double kelvin = 0.0;
-                if (p->temperature == AmbientTemperature) {
-                    chance = std::min(1.0, chance20 * chanceLocalScale);
-                    kelvin = kelvin20;
-                } else {
-                    kelvin = std::max(0., double(p->temperature) - MinTemperature);
-                    if (kelvin <= 0.) continue;
-                    chance = (kelvin >= kelvinFull && chanceLocalScale >= 1.0) ? 1.0
-                        : std::min(1., chanceScale * chanceLocalScale * kelvin * kelvin * std::sqrt(kelvin));
+            if (allowEmitBatch && r.hotThermal && !sawHot && photons_.size() < MaxPhotonPixels)
+                layer.setHotThermal(r.x, r.y, false);
+        }
+        return;
+    }
+
+    // Parallel read-only chunk scan across the shared ThreadPool; emissions are
+    // buffered per lane and committed sequentially on the main thread.
+    struct PendingEmit {
+        ParticleHandle handle;
+        int sx, sy;
+        int px, py;
+        double vx, vy, wavelength, weight;
+        float cooled;
+        bool isBrems;
+    };
+    thread_local std::array<std::vector<PendingEmit>, ThreadPool::TotalThreads> laneEmits;
+    std::array<std::uint64_t, ThreadPool::TotalThreads> laneSeeds{};
+    for (std::size_t lane = 0; lane < ThreadPool::TotalThreads; ++lane) {
+        laneEmits[lane].clear();
+        const std::uint64_t hi = radiationRng_();
+        const std::uint64_t lo = radiationRng_();
+        laneSeeds[lane] = ((hi << 32) | lo) ^ (0x9E3779B97F4A7C15ULL * (lane + 1));
+    }
+
+    auto* tasksPtr = dueTasks.data();
+    auto* laneEmitsPtr = laneEmits.data();
+    threadPool().parallelFor(dueTasks.size(), [&](std::size_t lane, std::size_t begin, std::size_t end) {
+        auto& out = laneEmitsPtr[lane];
+        std::uint64_t rngState = laneSeeds[lane];
+        auto nextU32 = [&]() -> std::uint32_t {
+            rngState += 0x9E3779B97F4A7C15ULL;
+            std::uint64_t z = rngState;
+            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+            z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+            return static_cast<std::uint32_t>((z ^ (z >> 31)) >> 32);
+        };
+        auto laneUnit = [&]() -> double {
+            return (double(nextU32()) + 0.5) * (1.0 / 4294967296.0);
+        };
+
+        for (std::size_t ti = begin; ti < end && out.size() < remainingBudget; ++ti) {
+            auto& task = tasksPtr[ti];
+            const ChunkGrid& layer = *task.layer;
+            const ChunkGrid::Region& r = task.region;
+            const bool gasFree = task.gasFree;
+            const bool allGas = task.allGas;
+            const bool chunkInChronite = task.chunkInChronite;
+            const double chunkScale = task.chunkScale;
+            bool sawHot = false;
+            for (int row = 0; row < ChunkGrid::ChunkSize && out.size() < remainingBudget; ++row) {
+                const std::uint64_t m = r.rows[row];
+                if (!m) continue;
+                std::uint64_t candidates = m;
+                const bool interiorRow = (row > 0 && row < ChunkGrid::ChunkSize - 1);
+                if (gasFree && interiorRow) {
+                    const std::uint64_t enclosed = m & r.rows[row - 1] & r.rows[row + 1]
+                        & (m << 1) & (m >> 1) & 0x7FFFFFFFFFFFFFFEULL;
+                    candidates = m & ~enclosed;
                 }
-                const double cap = capacity(*p);
-                const double t2 = kelvin * kelvin;
-                const double available = cap * kelvin;
-                double expected = sigma * t2 * t2 * localScale;
-                // For large time multipliers on hot pixels, integrate the exact
-                // Stefan-Boltzmann ODE C*dT/dt = -sigma*T^4 so energy never overshoots.
-                if (localScale > 1.0 && expected > 0.02 * available) {
-                    const double tNext = std::cbrt(1.0 / (1.0 / (t2 * kelvin) + 3.0 * sigma * localScale / cap));
-                    expected = cap * std::max(0.0, kelvin - tNext);
-                }
-                // Ensure chance is high enough that emitted packet energy (expected/chance)
-                // never gets truncated by the pixel's available thermal energy.
-                if (ts > 1.0 && available > 0.0) {
-                    chance = std::max(chance, std::min(1.0, expected / (0.25 * available)));
-                }
-                if (chance <= 0. || (chance < 1.0 && nextUnit() >= chance)) continue;
-                Cell open[4]; int count = 0;
-                const int px = p->x(), py = p->y();
-                if (allGas && planetoid_.grid.free.occupiedCount() == 0 && field().grids.size() <= 1) {
-                    for (Cell d : {Cell{1,0},Cell{-1,0},Cell{0,1},Cell{0,-1}}) {
-                        if (planetoid_.grid.inBounds(px + d.x, py + d.y)) open[count++] = d;
+                for (auto bits = candidates; bits && out.size() < remainingBudget; bits &= bits - 1) {
+                    const int col = std::countr_zero(bits);
+                    const bool border = !interiorRow || col == 0 || col == ChunkGrid::ChunkSize - 1;
+                    if (!allGas && (!gasFree || border) && layer.cardinallyEnclosed(r.x + col, r.y + row)) continue;
+                    const ParticleHandle handle = r.cells[row * ChunkGrid::ChunkSize + col];
+                    const auto* p = particles_.get(handle);
+                    if (!p) continue;
+                    if (p->material == Material::Bremsstrahlite && p->countdown == 0) continue;
+                    if (p->temperature > 150.0f || p->material == Material::Bremsstrahlite) sawHot = true;
+                    const double ts = chunkInChronite ? double(timeScaleAt(p->x(), p->y())) : 1.0;
+                    const double localScale = chunkScale * ts;
+                    const double chanceMult = (ts <= 500.0) ? ts : 500.0 * std::sqrt(ts / 500.0);
+                    const double chanceLocalScale = chunkScale * chanceMult;
+                    double chance = 0.0;
+                    double kelvin = 0.0;
+                    if (p->temperature == AmbientTemperature) {
+                        chance = std::min(1.0, chance20 * chanceLocalScale);
+                        kelvin = kelvin20;
+                    } else {
+                        kelvin = std::max(0., double(p->temperature) - MinTemperature);
+                        if (kelvin <= 0.) continue;
+                        chance = (kelvin >= kelvinFull && chanceLocalScale >= 1.0) ? 1.0
+                            : std::min(1., chanceScale * chanceLocalScale * kelvin * kelvin * std::sqrt(kelvin));
                     }
-                } else {
-                    for (Cell d : {Cell{1,0},Cell{-1,0},Cell{0,1},Cell{0,-1}}) {
-                        const int x = px + d.x, y = py + d.y;
-                        if (!planetoid_.grid.inBounds(x, y)) continue;
-                        const auto nh = planetoid_.grid.at(x, y);
-                        if (!nh || isFreeGas(*particles_.get(nh))) open[count++] = d;
+                    const double cap = capacity(*p);
+                    const double t2 = kelvin * kelvin;
+                    const double available = cap * kelvin;
+                    double expected = sigma * t2 * t2 * localScale;
+                    if (localScale > 1.0 && expected > 0.02 * available) {
+                        const double tNext = std::cbrt(1.0 / (1.0 / (t2 * kelvin) + 3.0 * sigma * localScale / cap));
+                        expected = cap * std::max(0.0, kelvin - tNext);
+                    }
+                    if (ts > 1.0 && available > 0.0) {
+                        chance = std::max(chance, std::min(1.0, expected / (0.25 * available)));
+                    }
+                    if (chance <= 0. || (chance < 1.0 && laneUnit() >= chance)) continue;
+                    Cell open[4]; int count = 0;
+                    const int px = p->x(), py = p->y();
+                    if (allGas && fastAllGasOpen) {
+                        for (Cell d : {Cell{1,0},Cell{-1,0},Cell{0,1},Cell{0,-1}}) {
+                            if (planetoid_.grid.inBounds(px + d.x, py + d.y)) open[count++] = d;
+                        }
+                    } else {
+                        for (Cell d : {Cell{1,0},Cell{-1,0},Cell{0,1},Cell{0,-1}}) {
+                            const int x = px + d.x, y = py + d.y;
+                            if (!planetoid_.grid.inBounds(x, y)) continue;
+                            const auto nh = planetoid_.grid.at(x, y);
+                            if (!nh || isFreeGas(*particles_.get(nh))) open[count++] = d;
+                        }
+                    }
+                    if (!count) continue;
+                    const Cell d = open[nextU32() % count];
+                    const int baseQuarter = (d.x > 0) ? 0 : (d.y > 0 ? 256 : (d.x < 0 ? 512 : 768));
+                    const std::uint32_t rBits = nextU32();
+                    const int angleIdx = (baseQuarter + int(rBits & 511U) - 256) & 1023;
+                    const auto [dirCos, dirSin] = kUnitRad[angleIdx];
+                    const double x = kPlanckX[(rBits >> 9) & 4095U];
+                    const double wavelength = hcOverK / (kelvin * x);
+                    const double individual = PhotonEnergyWavelength / wavelength;
+                    const double meanEnergy = PhotonEnergyWavelength * meanX * kelvin / hcOverK;
+                    double weight = (expected / chance) / meanEnergy;
+                    weight = std::min(weight, available / individual);
+                    const double energy = weight * individual;
+                    const float cooled = float(double(p->temperature) - energy / cap);
+                    weight = (double(p->temperature) - cooled) * cap / individual;
+                    if (weight > 0.0) {
+                        out.push_back({handle, px + d.x, py + d.y, px, py,
+                                       dirCos * settings_.photonSpeed, dirSin * settings_.photonSpeed,
+                                       wavelength, weight, cooled,
+                                       p->material == Material::Bremsstrahlite});
                     }
                 }
-                if (!count) continue;
-                const Cell d = open[radiationRng_() % count];
-                const int baseQuarter = (d.x > 0) ? 0 : (d.y > 0 ? 256 : (d.x < 0 ? 512 : 768));
-                const std::uint32_t rBits = radiationRng_();
-                const int angleIdx = (baseQuarter + int(rBits & 511U) - 256) & 1023;
-                const auto [dirCos, dirSin] = kUnitRad[angleIdx];
-                const double x = kPlanckX[(rBits >> 9) & 4095U];
-                const double wavelength = hcOverK / (kelvin * x);
-                const double individual = PhotonEnergyWavelength / wavelength;
-                // Choose packet weight from the mean photon energy, not the sampled
-                // wavelength. This preserves both the number spectrum and E = k/lambda.
-                const double meanEnergy = PhotonEnergyWavelength * meanX * kelvin / hcOverK;
-                double weight = (expected / chance) / meanEnergy;
-                weight = std::min(weight, available / individual);
-                const double energy = weight * individual;
-                // Account for the representable float temperature change, so rounding
-                // cannot create photon energy when a very small change rounds away.
-                const float cooled = float(double(p->temperature) - energy / cap);
-                weight = (double(p->temperature) - cooled) * cap / individual;
-                if (weight > 0 && spawnPhoton(px + d.x, py + d.y, dirCos * settings_.photonSpeed,
-                                              dirSin * settings_.photonSpeed, wavelength, weight)) {
-                    p->temperature = cooled;
+            }
+            if (allowEmitBatch && r.hotThermal && !sawHot) task.clearHot = true;
+        }
+    });
+
+    for (std::size_t lane = 0; lane < ThreadPool::TotalThreads && photons_.size() < MaxPhotonPixels; ++lane) {
+        for (const auto& e : laneEmits[lane]) {
+            if (photons_.size() >= MaxPhotonPixels) break;
+            if (spawnPhoton(e.sx, e.sy, e.vx, e.vy, e.wavelength, e.weight)) {
+                if (auto* p = particles_.get(e.handle)) {
+                    p->temperature = e.cooled;
                     ++thermalRevision_;
                     thermalActive_ = true;
-                    planetoid_.grid.markThermalDirty(px, py, p->owner);
-                    if (p->material == Material::Bremsstrahlite) consumeEmission(handle);
+                    planetoid_.grid.markThermalDirty(e.px, e.py, p->owner);
+                    if (e.isBrems) consumeEmission(e.handle);
                 }
             }
         }
-        if (allowEmitBatch && r.hotThermal && !sawHot && photons_.size() < MaxPhotonPixels)
-            layer.setHotThermal(r.x, r.y, false);
+    }
+    if (photons_.size() < MaxPhotonPixels) {
+        for (const auto& task : dueTasks) {
+            if (task.clearHot) task.layer->setHotThermal(task.region.x, task.region.y, false);
+        }
     }
 }
 
@@ -744,12 +851,17 @@ void Simulation::advanceRadiation() {
         }
     };
     if (initialSize >= 65536) {
-        static PhotonVacuumPool pool;
-        pool.dispatch(photons_.data(), initialSize, ownerData, &planetoid_.grid.free, &grids, cols, fWorldW, fWorldH);
+        thread_local std::array<std::vector<std::uint32_t>, ThreadPool::TotalThreads> slowLists;
+        for (auto& v : slowLists) v.clear();
+        auto* slowPtr = slowLists.data();
+        threadPool().parallelFor(initialSize, [&](std::size_t lane, std::size_t begin, std::size_t end) {
+            runVacuumSlice(photons_.data(), ownerData, &planetoid_.grid.free, &grids, cols, fWorldW, fWorldH,
+                           begin, end, slowPtr[lane]);
+        });
         // Process slow (in-matter / out-of-bounds / trail) indices strictly in
         // descending order so removeAt(idx) swap-pop never disturbs unprocessed indices!
-        for (int w = PhotonVacuumPool::Workers; w >= 0; --w) {
-            const auto& vec = pool.slow[w];
+        for (std::size_t lane = ThreadPool::TotalThreads; lane-- > 0; ) {
+            const auto& vec = slowLists[lane];
             for (std::size_t k = vec.size(); k-- > 0; ) {
                 stepSinglePhoton(vec[k]);
             }

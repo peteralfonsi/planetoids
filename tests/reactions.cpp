@@ -1,4 +1,6 @@
 #include "Simulation.hpp"
+#include "ThreadPool.hpp"
+#include <atomic>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -973,6 +975,146 @@ int main() {
         CHECK(tracked >= 1);
     }
 
-    std::cout << "All 32 reaction system checks passed!\n";
+    // 33. Concurrency (Step A): ThreadPool::parallelFor visits every index [0, N) exactly once.
+    {
+        for (std::size_t n : {std::size_t(0), std::size_t(1), std::size_t(2), std::size_t(5),
+                              std::size_t(6), std::size_t(7), std::size_t(100), std::size_t(10000)}) {
+            std::vector<std::atomic<int>> hits(n);
+            for (auto& h : hits) h.store(0, std::memory_order_relaxed);
+            std::atomic<bool> badLane{false};
+            threadPool().parallelFor(n, [&](std::size_t lane, std::size_t begin, std::size_t end) {
+                if (lane >= ThreadPool::TotalThreads) badLane.store(true, std::memory_order_relaxed);
+                for (std::size_t i = begin; i < end; ++i) {
+                    hits[i].fetch_add(1, std::memory_order_relaxed);
+                }
+            });
+            CHECK(!badLane.load());
+            for (std::size_t i = 0; i < n; ++i) CHECK(hits[i].load() == 1);
+        }
+    }
+
+    // 34. Concurrency (Step B): Parallel PressureGrid::step preserves exact 4-way radial symmetry.
+    {
+        PressureGrid pg(1024, 1024);
+        ParticlePool emptyPool;
+        // Symmetric 5x5 grid of pressure pulses across 25 distinct chunks (>= 12 parallel threshold).
+        for (int dy = -2; dy <= 2; ++dy) {
+            for (int dx = -2; dx <= 2; ++dx) {
+                pg.addPressure(512 + dx * 64, 512 + dy * 64, 200.0f);
+            }
+        }
+        CHECK(pg.allocatedChunkCount() >= 25);
+        for (int t = 0; t < 20; ++t) pg.step(emptyPool);
+        CHECK(pg.allocatedChunkCount() >= 16); // stayed on parallel path (>= 12 active chunks)
+        for (int d : {8, 24, 48, 80, 112}) {
+            const auto r = pg.sample(512 + d, 512);
+            const auto l = pg.sample(512 - d, 512);
+            const auto u = pg.sample(512, 512 - d);
+            const auto dn = pg.sample(512, 512 + d);
+            CHECK(std::isfinite(r.p) && std::isfinite(l.p) && std::isfinite(u.p) && std::isfinite(dn.p));
+            CHECK(std::abs(r.p - l.p) < 1e-4f);
+            CHECK(std::abs(r.p - u.p) < 1e-4f);
+            CHECK(std::abs(r.p - dn.p) < 1e-4f);
+            CHECK(std::abs(r.vx + l.vx) < 1e-4f);
+            CHECK(std::abs(dn.vy + u.vy) < 1e-4f);
+        }
+    }
+
+    // 35. Concurrency (Step C): Parallel 4-color checkerboard conduction conserves total thermal energy
+    //     and diffuses heat cleanly across 64x64 chunk seams.
+    {
+        Simulation s(640, 640);
+        s.clearSpace();
+        s.setSeed(350);
+        s.setRadiationEnabled(false);
+        s.setHeatConductivityScale(1.0);
+        // 300x300 iron slab spanning 6x6 = 36 chunks (>= 4 chunks per checkerboard color).
+        for (int y = 170; y < 470; ++y) {
+            for (int x = 170; x < 470; ++x) {
+                s.spawn(Material::Iron, x, y);
+                if (x < 320) s.setTemperature(x, y, 600.0f); // seam at x = 320 (chunk boundary!)
+            }
+        }
+        auto totalThermalEnergy = [&]() {
+            double sum = 0.0;
+            for (auto h : s.particles().activeHandles()) {
+                if (const auto* p = s.particles().get(h)) {
+                    sum += heatCapacity(*p) * (double(p->temperature) - MinTemperature);
+                }
+            }
+            return sum;
+        };
+        const double e0 = totalThermalEnergy();
+        for (int t = 0; t < 25; ++t) s.step();
+        const double e1 = totalThermalEnergy();
+        CHECK(std::abs(e1 - e0) / e0 < 1e-4);
+        const auto* leftNear = s.particles().get(s.planetoid().grid.at(319, 320));
+        const auto* rightNear = s.particles().get(s.planetoid().grid.at(320, 320));
+        CHECK(leftNear && rightNear);
+        CHECK(leftNear->temperature < 540.0f);
+        CHECK(rightNear->temperature > 80.0f);
+    }
+
+    // 36. Concurrency (Step D): Parallel emitRadiation conserves energy across lanes and
+    //     unified ThreadPool advanceRadiation advances >65k photons cleanly.
+    {
+        Simulation s(768, 768);
+        s.clearSpace();
+        s.setSeed(360);
+        s.setRadiationEnabled(true);
+        s.setRadiationStrength(1000000);
+        s.setHeatConductivityScale(0.0);
+        // 16 hot 8x8 adamantite blocks across 16 distinct 64x64 chunks (dueTasks.size() == 16 >= 6).
+        for (int cy = 2; cy <= 5; ++cy) {
+            for (int cx = 2; cx <= 5; ++cx) {
+                const int bx = cx * 64 + 28;
+                const int by = cy * 64 + 28;
+                for (int dy = 0; dy < 8; ++dy) {
+                    for (int dx = 0; dx < 8; ++dx) {
+                        s.spawn(Material::Adamantite, bx + dx, by + dy);
+                        s.setTemperature(bx + dx, by + dy, 2500.0f);
+                    }
+                }
+            }
+        }
+        auto matterEnergy = [&]() {
+            double sum = 0.0;
+            for (auto h : s.particles().activeHandles()) {
+                if (const auto* p = s.particles().get(h)) {
+                    sum += heatCapacity(*p) * (double(p->temperature) - MinTemperature);
+                }
+            }
+            return sum;
+        };
+        const double e0 = matterEnergy();
+        for (int t = 0; t < 8; ++t) s.step();
+        const double e1 = matterEnergy();
+        double ePhotons = 0.0;
+        for (const auto& ph : s.photons()) ePhotons += ph.energy();
+        CHECK(s.photons().size() >= 100);
+        CHECK(e0 > e1);
+        const double lost = e0 - e1;
+        CHECK(std::abs(lost - ePhotons) <= std::max(1e-2, 1e-4 * lost));
+
+        // Unified ThreadPool advanceRadiation (>65,536 photons)
+        Simulation s2(512, 512);
+        s2.clearSpace();
+        s2.setSeed(361);
+        s2.setRadiationEnabled(true);
+        for (int i = 0; i < 66000; ++i) {
+            s2.spawnPhoton(100, 256, 2.0, 0.0, 550.0, 1.0);
+        }
+        for (int t = 0; t < 10; ++t) s2.step();
+        CHECK(s2.photons().size() == 66000);
+        int exactCount = 0;
+        for (const auto& ph : s2.photons()) {
+            if (std::abs(double(ph.x) - 120.5) < 1e-3 && std::abs(double(ph.y) - 256.5) < 1e-3) {
+                ++exactCount;
+            }
+        }
+        CHECK(exactCount == 66000);
+    }
+
+    std::cout << "All 36 reaction system checks passed!\n";
     return 0;
 }

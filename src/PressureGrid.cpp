@@ -1,4 +1,5 @@
 #include "PressureGrid.hpp"
+#include "ThreadPool.hpp"
 
 #include <cmath>
 
@@ -176,73 +177,81 @@ void PressureGrid::step(const ParticlePool& pool) {
     }
 
     // 5. Wave & velocity stencil with solid-wall reflection and open-vacuum venting.
-    //    Skip chunks where both this chunk and all 4 cardinal neighbor chunks are
-    //    calm (maxAbs < 0.02) and cache the 4 neighbor Chunk pointers once per chunk.
+    //    Reads only current `cells` and writes strictly to each chunk's own double
+    //    buffer (`nextP/nextVx/nextVy`), so chunks run cleanly in parallel.
     constexpr int WallSolidThreshold = 40;
     constexpr float CalmWaveThreshold = 0.02f;
-    for (std::size_t idx : active_) {
-        const int cx = static_cast<int>(idx % static_cast<std::size_t>(chunksWide_));
-        const int cy = static_cast<int>(idx / static_cast<std::size_t>(chunksWide_));
-        auto& chunk = *chunks_[idx];
-        const Chunk* cL = getChunk(cx - 1, cy);
-        const Chunk* cR = getChunk(cx + 1, cy);
-        const Chunk* cU = getChunk(cx, cy - 1);
-        const Chunk* cD = getChunk(cx, cy + 1);
-        if (chunk.maxAbs < CalmWaveThreshold &&
-            (!cL || cL->maxAbs < CalmWaveThreshold) &&
-            (!cR || cR->maxAbs < CalmWaveThreshold) &&
-            (!cU || cU->maxAbs < CalmWaveThreshold) &&
-            (!cD || cD->maxAbs < CalmWaveThreshold)) {
-            chunk.stepped = false;
-            continue;
-        }
-        chunk.stepped = true;
-        for (int ly = 0; ly < ChunkCells; ++ly) {
-            for (int lx = 0; lx < ChunkCells; ++lx) {
-                const std::size_t ci = static_cast<std::size_t>((ly << 3) | lx);
-                const auto& cell = chunk.cells[ci];
-                if (cell.wall >= WallSolidThreshold) {
-                    chunk.nextP[ci] = 0.0f;
-                    chunk.nextVx[ci] = 0.0f;
-                    chunk.nextVy[ci] = 0.0f;
-                    continue;
-                }
-                const float open = 1.0f - static_cast<float>(cell.wall) / static_cast<float>(WallSolidThreshold);
-                auto readCell = [&](const PressureCell* n, float& np, float& nvx, float& nvy) {
-                    if (!n) {
-                        np = 0.0f; nvx = 0.0f; nvy = 0.0f;
-                    } else if (n->wall >= WallSolidThreshold) {
-                        np = cell.p; nvx = 0.0f; nvy = 0.0f;
-                    } else {
-                        np = n->p; nvx = n->vx; nvy = n->vy;
+    auto runStencilRange = [&](std::size_t, std::size_t begin, std::size_t end) {
+        for (std::size_t ai = begin; ai < end; ++ai) {
+            const std::size_t idx = active_[ai];
+            const int cx = static_cast<int>(idx % static_cast<std::size_t>(chunksWide_));
+            const int cy = static_cast<int>(idx / static_cast<std::size_t>(chunksWide_));
+            auto& chunk = *chunks_[idx];
+            const Chunk* cL = getChunk(cx - 1, cy);
+            const Chunk* cR = getChunk(cx + 1, cy);
+            const Chunk* cU = getChunk(cx, cy - 1);
+            const Chunk* cD = getChunk(cx, cy + 1);
+            if (chunk.maxAbs < CalmWaveThreshold &&
+                (!cL || cL->maxAbs < CalmWaveThreshold) &&
+                (!cR || cR->maxAbs < CalmWaveThreshold) &&
+                (!cU || cU->maxAbs < CalmWaveThreshold) &&
+                (!cD || cD->maxAbs < CalmWaveThreshold)) {
+                chunk.stepped = false;
+                continue;
+            }
+            chunk.stepped = true;
+            for (int ly = 0; ly < ChunkCells; ++ly) {
+                for (int lx = 0; lx < ChunkCells; ++lx) {
+                    const std::size_t ci = static_cast<std::size_t>((ly << 3) | lx);
+                    const auto& cell = chunk.cells[ci];
+                    if (cell.wall >= WallSolidThreshold) {
+                        chunk.nextP[ci] = 0.0f;
+                        chunk.nextVx[ci] = 0.0f;
+                        chunk.nextVy[ci] = 0.0f;
+                        continue;
                     }
-                };
-                const PressureCell* nL = (lx > 0) ? &chunk.cells[ci - 1] : (cL ? &cL->cells[(ly << 3) | 7] : nullptr);
-                const PressureCell* nR = (lx < 7) ? &chunk.cells[ci + 1] : (cR ? &cR->cells[(ly << 3) | 0] : nullptr);
-                const PressureCell* nU = (ly > 0) ? &chunk.cells[ci - 8] : (cU ? &cU->cells[(7 << 3) | lx] : nullptr);
-                const PressureCell* nD = (ly < 7) ? &chunk.cells[ci + 8] : (cD ? &cD->cells[(0 << 3) | lx] : nullptr);
-                float pL, vxL, vyL, pR, vxR, vyR, pU, vxU, vyU, pD, vxD, vyD;
-                readCell(nL, pL, vxL, vyL);
-                readCell(nR, pR, vxR, vyR);
-                readCell(nU, pU, vxU, vyU);
-                readCell(nD, pD, vxD, vyD);
+                    const float open = 1.0f - static_cast<float>(cell.wall) / static_cast<float>(WallSolidThreshold);
+                    auto readCell = [&](const PressureCell* n, float& np, float& nvx, float& nvy) {
+                        if (!n) {
+                            np = 0.0f; nvx = 0.0f; nvy = 0.0f;
+                        } else if (n->wall >= WallSolidThreshold) {
+                            np = cell.p; nvx = 0.0f; nvy = 0.0f;
+                        } else {
+                            np = n->p; nvx = n->vx; nvy = n->vy;
+                        }
+                    };
+                    const PressureCell* nL = (lx > 0) ? &chunk.cells[ci - 1] : (cL ? &cL->cells[(ly << 3) | 7] : nullptr);
+                    const PressureCell* nR = (lx < 7) ? &chunk.cells[ci + 1] : (cR ? &cR->cells[(ly << 3) | 0] : nullptr);
+                    const PressureCell* nU = (ly > 0) ? &chunk.cells[ci - 8] : (cU ? &cU->cells[(7 << 3) | lx] : nullptr);
+                    const PressureCell* nD = (ly < 7) ? &chunk.cells[ci + 8] : (cD ? &cD->cells[(0 << 3) | lx] : nullptr);
+                    float pL, vxL, vyL, pR, vxR, vyR, pU, vxU, vyU, pD, vxD, vyD;
+                    readCell(nL, pL, vxL, vyL);
+                    readCell(nR, pR, vxR, vyR);
+                    readCell(nU, pU, vxU, vyU);
+                    readCell(nD, pD, vxD, vyD);
 
-                const bool hasAir = cell.gas > 0;
-                const bool hasMatter = cell.matter > 0;
-                const float vDamp = hasAir ? 0.93f : (hasMatter ? 0.80f : 0.72f);
-                const float pDamp = hasAir ? 0.96f : (hasMatter ? 0.82f : 0.70f);
+                    const bool hasAir = cell.gas > 0;
+                    const bool hasMatter = cell.matter > 0;
+                    const float vDamp = hasAir ? 0.93f : (hasMatter ? 0.80f : 0.72f);
+                    const float pDamp = hasAir ? 0.96f : (hasMatter ? 0.82f : 0.70f);
 
-                const float nvx = (cell.vx + 0.16f * (pL - pR)) * vDamp * open;
-                const float nvy = (cell.vy + 0.16f * (pU - pD)) * vDamp * open;
-                const float div = 0.16f * ((vxL - vxR) + (vyU - vyD));
-                const float avgP = 0.25f * (pL + pR + pU + pD);
-                const float np = (cell.p * 0.76f + avgP * 0.24f + div) * pDamp;
+                    const float nvx = (cell.vx + 0.16f * (pL - pR)) * vDamp * open;
+                    const float nvy = (cell.vy + 0.16f * (pU - pD)) * vDamp * open;
+                    const float div = 0.16f * ((vxL - vxR) + (vyU - vyD));
+                    const float avgP = 0.25f * (pL + pR + pU + pD);
+                    const float np = (cell.p * 0.76f + avgP * 0.24f + div) * pDamp;
 
-                chunk.nextVx[ci] = std::clamp(nvx, -MaxVelocity, MaxVelocity);
-                chunk.nextVy[ci] = std::clamp(nvy, -MaxVelocity, MaxVelocity);
-                chunk.nextP[ci] = std::clamp(np, -MaxPressure, MaxPressure);
+                    chunk.nextVx[ci] = std::clamp(nvx, -MaxVelocity, MaxVelocity);
+                    chunk.nextVy[ci] = std::clamp(nvy, -MaxVelocity, MaxVelocity);
+                    chunk.nextP[ci] = std::clamp(np, -MaxPressure, MaxPressure);
+                }
             }
         }
+    };
+    if (active_.size() >= 12) {
+        threadPool().parallelFor(active_.size(), runStencilRange);
+    } else {
+        runStencilRange(0, 0, active_.size());
     }
 
     // 6. Commit double buffer, record active blast/wind cells, and release quiet vacuum chunks.

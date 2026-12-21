@@ -1,5 +1,28 @@
 # Planetoids changelog
 
+## 0.27 Parallel Engine
+
+### 0.27.3 (Step D: Parallel Radiation Emission & Unified ThreadPool)
+
+- **Parallel `emitRadiation()`** (`src/Radiation.cpp`): Pre-filters due chunks and runs the read-only emission scan concurrently across the shared 6-lane `ThreadPool` (when `>= 6` chunks are due), buffering per-lane `PendingEmit` records and committing photon spawns, temperature cooling, and dirty/hot flags sequentially on the main thread.
+- **Unified `ThreadPool` in `advanceRadiation()`** (`src/Radiation.cpp`): Replaced the duplicate `PhotonVacuumPool` with `sim::threadPool()`, unifying all parallel simulation & rendering passes onto one shared 6-lane pool.
+- **Concurrency & Invariant Unit Tests (Steps A–D)** (`tests/reactions.cpp`, Tests 33–36): Added dedicated tests for `ThreadPool::parallelFor` coverage, parallel `PressureGrid::step()` 4-way radial symmetry, parallel 4-color `conductHeatScheduled()` thermal energy conservation & cross-seam diffusion, and parallel `emitRadiation()` / `advanceRadiation()` energy conservation & photon speed invariants.
+
+### 0.27.2 (Step C: Parallel 4-Color Checkerboard Conduction)
+
+- **Parallel `conductHeatScheduled()`** (`src/Thermal.cpp`): Partitions single-layer due chunks into 4 disjoint checkerboard colors (`(cx&1) | ((cy&1)<<1)`) and runs each color concurrently across the shared 6-lane `ThreadPool`, deferring thermal-dirty edge marks to the main thread and handling multi-layer seam chunks single-threaded. Made `thermalPairCoefficient()` completely lock-free/race-free.
+
+### 0.27.1 (Step B: Parallel PressureGrid Stencil)
+
+- **Parallel `PressureGrid::step()`** (`src/PressureGrid.cpp`): Dispatches the double-buffered wave & velocity stencil across the shared 6-lane `ThreadPool` when `>= 12` pressure chunks are active (100% bit-identical to single-threaded).
+
+### 0.27.0 (Step A: Parallel Chunk & Overview Renderer)
+
+- **Shared ThreadPool** (`src/ThreadPool.hpp`): Lightweight persistent 6-lane thread pool (5 workers + caller thread) shared across upcoming parallel passes.
+- **Parallel `ChunkRenderer::prepare()`** (`src/ChunkRenderer.hpp`): Rasterizes dirty/animated 64×64 chunk tiles concurrently across 6 lanes before GPU upload.
+- **Parallel chunk-culled overview `rasterize()`** (`src/WorldPixels.hpp`): When zoomed out (`stride > 1`), partitions output rows across 6 lanes, skips off-screen and pure-gas chunks via `Region::materials`, and avoids scanning all `activeHandles()`.
+- **Catch-up hysteresis guard** (`src/main.cpp`): Only runs a 2nd fixed-step catch-up tick when the first step took `< 55%` of the frame budget, preventing 50+ fps scenes from dipping into a 2-step 30–40 fps sawtooth.
+
 ## 0.26 Chronite
 
 ### 0.26.2

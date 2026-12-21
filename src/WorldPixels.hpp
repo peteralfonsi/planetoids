@@ -1,6 +1,7 @@
 #pragma once
 #include "Palette.hpp"
 #include "BlackbodyGlow.hpp"
+#include "ThreadPool.hpp"
 #include <vector>
 
 namespace ui {
@@ -93,106 +94,179 @@ inline void blendEdge(Color& edge, Color c, int dx, int dy) {
             static_cast<unsigned char>(std::min(106, total))};
 }
 
+inline Color shadeParticlePixel(const sim::Particle* p, unsigned frame, unsigned liquidFrame,
+                                bool temperature, TemperatureScale scale, bool incandescent, bool lifeView) {
+    const float fireLife = (p->material == sim::Material::Fire && p->aux0 > 0)
+        ? float(p->countdown) / float(p->aux0) : 1.f;
+    Color c = temperature ? scale.color(p->temperature)
+        : grain(p->material, p->visualSeed, frame, liquidFrame,
+                p->material == sim::Material::Bremsstrahlite && p->countdown == 0, fireLife);
+    if (!temperature && !lifeView) {
+        if (p->material == sim::Material::Leaf && static_cast<sim::SpeciesId>(p->lifeSpecies) == sim::SpeciesId::Kelp) {
+            const int v = int(p->visualSeed & 15U) - 8;
+            c = {static_cast<unsigned char>(std::clamp(154 + v, 0, 255)),
+                 static_cast<unsigned char>(std::clamp(192 + v, 0, 255)),
+                 static_cast<unsigned char>(std::clamp(44 + v / 2, 0, 255)), 255};
+        } else if (p->material == sim::Material::Leaf && static_cast<sim::SpeciesId>(p->lifeSpecies) == sim::SpeciesId::Moss) {
+            const int v = int(p->visualSeed & 15U) - 8;
+            c = {static_cast<unsigned char>(std::clamp(40 + v / 2, 0, 255)),
+                 static_cast<unsigned char>(std::clamp(134 + v, 0, 255)),
+                 static_cast<unsigned char>(std::clamp(64 + v / 2, 0, 255)), 255};
+        } else if (p->lifeId != 0 && static_cast<sim::SpeciesId>(p->lifeSpecies) == sim::SpeciesId::Mold) {
+            static constexpr unsigned char MoldRGB[6][3] = {
+                {62, 168, 146}, {178, 198, 56}, {144, 96, 174},
+                {198, 118, 54}, {118, 206, 178}, {182, 92, 122}
+            };
+            const auto& mc = MoldRGB[static_cast<unsigned>(p->aux1) % 6U];
+            const int v = int(p->visualSeed & 15U) - 8;
+            c = {static_cast<unsigned char>(std::clamp((int(mc[0]) * 7 + int(c.r) * 3) / 10 + v, 0, 255)),
+                 static_cast<unsigned char>(std::clamp((int(mc[1]) * 7 + int(c.g) * 3) / 10 + v, 0, 255)),
+                 static_cast<unsigned char>(std::clamp((int(mc[2]) * 7 + int(c.b) * 3) / 10 + v, 0, 255)), 255};
+        } else if (p->lifeId != 0 && static_cast<sim::SpeciesId>(p->lifeSpecies) == sim::SpeciesId::Yeast) {
+            const int v = int(p->visualSeed & 15U) - 8;
+            c = {static_cast<unsigned char>(std::clamp(238 + v / 2, 0, 255)),
+                 static_cast<unsigned char>(std::clamp(212 + v / 2, 0, 255)),
+                 static_cast<unsigned char>(std::clamp(132 + v / 2, 0, 255)), 255};
+        } else if (p->lifeId != 0 && static_cast<sim::SpeciesId>(p->lifeSpecies) >= sim::SpeciesId::Methanogen &&
+                   static_cast<sim::SpeciesId>(p->lifeSpecies) != sim::SpeciesId::DeepVine) {
+            const auto lc = sim::speciesSpec(static_cast<sim::SpeciesId>(p->lifeSpecies)).lifeViewColor;
+            const int v = int(p->visualSeed & 15U) - 8;
+            c = {static_cast<unsigned char>(std::clamp(int(lc.r) + v / 2, 0, 255)),
+                 static_cast<unsigned char>(std::clamp(int(lc.g) + v / 2, 0, 255)),
+                 static_cast<unsigned char>(std::clamp(int(lc.b) + v / 2, 0, 255)), 255};
+        } else if (p->material == sim::Material::Leaf && static_cast<sim::SpeciesId>(p->lifeSpecies) == sim::SpeciesId::DeepVine) {
+            const int v = int(p->visualSeed & 15U) - 8;
+            c = {static_cast<unsigned char>(std::clamp(64 + v / 2, 0, 255)),
+                 static_cast<unsigned char>(std::clamp(198 + v, 0, 255)),
+                 static_cast<unsigned char>(std::clamp(142 + v / 2, 0, 255)), 255};
+        } else if (p->material == sim::Material::Fungus && p->aux0 == 1) {
+            const int v = int(p->visualSeed & 15U) - 8;
+            const bool spot = (p->aux1 == 0 && (p->visualSeed % 7U) == 0U);
+            if (spot) {
+                c = {244, 238, 224, 255};
+            } else if (p->aux1 == 0) {
+                c = {static_cast<unsigned char>(std::clamp(198 + v, 0, 255)),
+                     static_cast<unsigned char>(std::clamp(56 + v / 2, 0, 255)),
+                     static_cast<unsigned char>(std::clamp(52 + v / 2, 0, 255)), 255};
+            } else if (p->aux1 == 1) {
+                c = {static_cast<unsigned char>(std::clamp(146 + v, 0, 255)),
+                     static_cast<unsigned char>(std::clamp(98 + v / 2, 0, 255)),
+                     static_cast<unsigned char>(std::clamp(64 + v / 2, 0, 255)), 255};
+            } else {
+                c = {static_cast<unsigned char>(std::clamp(218 + v, 0, 255)),
+                     static_cast<unsigned char>(std::clamp(158 + v / 2, 0, 255)),
+                     static_cast<unsigned char>(std::clamp(58 + v / 2, 0, 255)), 255};
+            }
+        }
+    }
+    if (lifeView) {
+        if (p->lifeId != 0) {
+            const auto lc = sim::speciesSpec(static_cast<sim::SpeciesId>(p->lifeSpecies)).lifeViewColor;
+            c = {lc.r, lc.g, lc.b, 255};
+        } else {
+            const auto g = static_cast<unsigned char>(std::clamp(int(0.22f * c.r + 0.44f * c.g + 0.08f * c.b), 24, 150));
+            c = {g, g, g, c.a};
+        }
+    } else {
+        if (!temperature && p->compressed) {
+            c.r = static_cast<unsigned char>(c.r * 0.85f);
+            c.g = static_cast<unsigned char>(c.g * 0.85f);
+            c.b = static_cast<unsigned char>(c.b * 0.92f);
+            c.a = 255;
+        }
+        if (incandescent && !temperature && p->material != sim::Material::Fire) c = blackbodyTint(c, p->temperature);
+    }
+    return c;
+}
+
 inline void rasterize(std::vector<Color>& pixels, const sim::Simulation& world, bool blobs,
                       unsigned frame, PixelWindow view, unsigned liquidFrame = 0, bool temperature = false, TemperatureScale scale = {}, bool incandescent = false, bool lifeView = false) {
-    const auto& grid = world.planetoid().grid;
     const auto [left, top, w, h, stride] = view;
     pixels.assign(std::size_t(w) * h, BLANK);
+    if (w <= 0 || h <= 0) return;
+
+    // Fast parallel chunk-culled rasterizer for overview zoom (stride > 1):
+    // partitions output rows across worker lanes (disjoint writes, zero races)
+    // and skips off-screen chunks and free-gas pixels via Region::materials!
+    if (stride > 1) {
+        struct VisRegion {
+            int wx0, wy0;
+            sim::ChunkGrid::Region r;
+        };
+        static std::vector<VisRegion> visible;
+        visible.clear();
+        const int maxX = left + w * stride;
+        const int maxY = top + h * stride;
+        auto collect = [&](const sim::ChunkGrid& layer) {
+            if (!layer.occupiedCount()) return;
+            layer.regions([&](const sim::ChunkGrid::Region& r) {
+                if (!r.count) return;
+                if (!temperature && r.gasCount == r.count) return; // pure gas chunk (rendered by drawGasAuras)
+                const int wx0 = r.x + layer.offset.x;
+                const int wy0 = r.y + layer.offset.y;
+                if (wx0 + sim::ChunkGrid::ChunkSize <= left || wx0 >= maxX ||
+                    wy0 + sim::ChunkGrid::ChunkSize <= top  || wy0 >= maxY) return;
+                visible.push_back({wx0, wy0, r});
+            });
+        };
+        collect(world.planetoid().grid.free);
+        for (const auto& g : world.field().grids) collect(*g.local);
+        if (visible.empty()) return;
+
+        const auto& pool = world.particles();
+        auto renderBand = [&](std::size_t, std::size_t rowBegin, std::size_t rowEnd) {
+            const int bandMinY = top + int(rowBegin) * stride;
+            const int bandMaxY = top + int(rowEnd) * stride;
+            for (const auto& vr : visible) {
+                if (vr.wy0 + sim::ChunkGrid::ChunkSize <= bandMinY || vr.wy0 >= bandMaxY) continue;
+                const int jStart = std::max(0, bandMinY - vr.wy0);
+                const int jEnd = std::min(sim::ChunkGrid::ChunkSize, bandMaxY - vr.wy0);
+                for (int j = jStart; j < jEnd; ++j) {
+                    const auto rowBits = vr.r.rows[j];
+                    if (!rowBits) continue;
+                    const int wy = vr.wy0 + j;
+                    const int dstY = (wy - top) / stride;
+                    if (dstY < int(rowBegin) || dstY >= int(rowEnd)) continue;
+                    Color* dstRow = pixels.data() + std::size_t(dstY) * std::size_t(w);
+                    for (auto bits = rowBits; bits; bits &= bits - 1) {
+                        const int i = std::countr_zero(bits);
+                        const int cellIdx = j * sim::ChunkGrid::ChunkSize + i;
+                        const sim::Material mat = vr.r.materials[cellIdx];
+                        if (!temperature && sim::isGas(mat) && !sim::isGasGiantGas(mat)) continue;
+                        const int wx = vr.wx0 + i;
+                        if (wx < left || wx >= maxX) continue;
+                        const auto* p = pool.get(vr.r.cells[cellIdx]);
+                        if (!p) continue;
+                        if (!temperature && sim::isGas(p->material) && !p->compressed) continue;
+                        dstRow[(wx - left) / stride] = shadeParticlePixel(p, frame, liquidFrame, temperature, scale, incandescent, lifeView);
+                    }
+                }
+            }
+        };
+        if (h >= 64 && visible.size() >= 6) {
+            sim::threadPool().parallelFor(static_cast<std::size_t>(h), renderBand);
+        } else {
+            renderBand(0, 0, static_cast<std::size_t>(h));
+        }
+        return;
+    }
+
+    const auto& grid = world.planetoid().grid;
     for (auto handle : world.particles().activeHandles()) {
         const auto* p = world.particles().get(handle);
         if (!p) continue;
         const int x = p->x() - left, y = p->y() - top;
-        if (x < -1 || y < -1 || x > w * stride || y > h * stride) continue;
-        const float fireLife = (p->material == sim::Material::Fire && p->aux0 > 0)
-            ? float(p->countdown) / float(p->aux0) : 1.f;
-        Color c = temperature ? scale.color(p->temperature) : grain(p->material, p->visualSeed, frame, liquidFrame, p->material==sim::Material::Bremsstrahlite && p->countdown==0, fireLife);
-        if (!temperature && !lifeView) {
-            if (p->material == sim::Material::Leaf && static_cast<sim::SpeciesId>(p->lifeSpecies) == sim::SpeciesId::Kelp) {
-                const int v = int(p->visualSeed & 15U) - 8;
-                c = {static_cast<unsigned char>(std::clamp(154 + v, 0, 255)),
-                     static_cast<unsigned char>(std::clamp(192 + v, 0, 255)),
-                     static_cast<unsigned char>(std::clamp(44 + v / 2, 0, 255)), 255};
-            } else if (p->material == sim::Material::Leaf && static_cast<sim::SpeciesId>(p->lifeSpecies) == sim::SpeciesId::Moss) {
-                const int v = int(p->visualSeed & 15U) - 8;
-                c = {static_cast<unsigned char>(std::clamp(40 + v / 2, 0, 255)),
-                     static_cast<unsigned char>(std::clamp(134 + v, 0, 255)),
-                     static_cast<unsigned char>(std::clamp(64 + v / 2, 0, 255)), 255};
-            } else if (p->lifeId != 0 && static_cast<sim::SpeciesId>(p->lifeSpecies) == sim::SpeciesId::Mold) {
-                static constexpr unsigned char MoldRGB[6][3] = {
-                    {62, 168, 146}, {178, 198, 56}, {144, 96, 174},
-                    {198, 118, 54}, {118, 206, 178}, {182, 92, 122}
-                };
-                const auto& mc = MoldRGB[static_cast<unsigned>(p->aux1) % 6U];
-                const int v = int(p->visualSeed & 15U) - 8;
-                c = {static_cast<unsigned char>(std::clamp((int(mc[0]) * 7 + int(c.r) * 3) / 10 + v, 0, 255)),
-                     static_cast<unsigned char>(std::clamp((int(mc[1]) * 7 + int(c.g) * 3) / 10 + v, 0, 255)),
-                     static_cast<unsigned char>(std::clamp((int(mc[2]) * 7 + int(c.b) * 3) / 10 + v, 0, 255)), 255};
-            } else if (p->lifeId != 0 && static_cast<sim::SpeciesId>(p->lifeSpecies) == sim::SpeciesId::Yeast) {
-                const int v = int(p->visualSeed & 15U) - 8;
-                c = {static_cast<unsigned char>(std::clamp(238 + v / 2, 0, 255)),
-                     static_cast<unsigned char>(std::clamp(212 + v / 2, 0, 255)),
-                     static_cast<unsigned char>(std::clamp(132 + v / 2, 0, 255)), 255};
-            } else if (p->lifeId != 0 && static_cast<sim::SpeciesId>(p->lifeSpecies) >= sim::SpeciesId::Methanogen &&
-                       static_cast<sim::SpeciesId>(p->lifeSpecies) != sim::SpeciesId::DeepVine) {
-                const auto lc = sim::speciesSpec(static_cast<sim::SpeciesId>(p->lifeSpecies)).lifeViewColor;
-                const int v = int(p->visualSeed & 15U) - 8;
-                c = {static_cast<unsigned char>(std::clamp(int(lc.r) + v / 2, 0, 255)),
-                     static_cast<unsigned char>(std::clamp(int(lc.g) + v / 2, 0, 255)),
-                     static_cast<unsigned char>(std::clamp(int(lc.b) + v / 2, 0, 255)), 255};
-            } else if (p->material == sim::Material::Leaf && static_cast<sim::SpeciesId>(p->lifeSpecies) == sim::SpeciesId::DeepVine) {
-                const int v = int(p->visualSeed & 15U) - 8;
-                c = {static_cast<unsigned char>(std::clamp(64 + v / 2, 0, 255)),
-                     static_cast<unsigned char>(std::clamp(198 + v, 0, 255)),
-                     static_cast<unsigned char>(std::clamp(142 + v / 2, 0, 255)), 255};
-            } else if (p->material == sim::Material::Fungus && p->aux0 == 1) {
-                const int v = int(p->visualSeed & 15U) - 8;
-                const bool spot = (p->aux1 == 0 && (p->visualSeed % 7U) == 0U);
-                if (spot) {
-                    c = {244, 238, 224, 255};
-                } else if (p->aux1 == 0) {
-                    c = {static_cast<unsigned char>(std::clamp(198 + v, 0, 255)),
-                         static_cast<unsigned char>(std::clamp(56 + v / 2, 0, 255)),
-                         static_cast<unsigned char>(std::clamp(52 + v / 2, 0, 255)), 255};
-                } else if (p->aux1 == 1) {
-                    c = {static_cast<unsigned char>(std::clamp(146 + v, 0, 255)),
-                         static_cast<unsigned char>(std::clamp(98 + v / 2, 0, 255)),
-                         static_cast<unsigned char>(std::clamp(64 + v / 2, 0, 255)), 255};
-                } else {
-                    c = {static_cast<unsigned char>(std::clamp(218 + v, 0, 255)),
-                         static_cast<unsigned char>(std::clamp(158 + v / 2, 0, 255)),
-                         static_cast<unsigned char>(std::clamp(58 + v / 2, 0, 255)), 255};
-                }
-            }
-        }
-        if (lifeView) {
-            if (p->lifeId != 0) {
-                const auto lc = sim::speciesSpec(static_cast<sim::SpeciesId>(p->lifeSpecies)).lifeViewColor;
-                c = {lc.r, lc.g, lc.b, 255};
-            } else {
-                const auto g = static_cast<unsigned char>(std::clamp(int(0.22f * c.r + 0.44f * c.g + 0.08f * c.b), 24, 150));
-                c = {g, g, g, c.a};
-            }
-        } else {
-            if (!temperature && p->compressed) {
-                c.r = static_cast<unsigned char>(c.r * 0.85f);
-                c.g = static_cast<unsigned char>(c.g * 0.85f);
-                c.b = static_cast<unsigned char>(c.b * 0.92f);
-                c.a = 255;
-            }
-            if(incandescent && !temperature && p->material!=sim::Material::Fire) c=blackbodyTint(c,p->temperature);
-        }
-        if (x >= 0 && x < w * stride && y >= 0 && y < h * stride) {
-            auto& dst = pixels[(y / stride) * w + x / stride];
+        if (x < -1 || y < -1 || x > w || y > h) continue;
+        const Color c = shadeParticlePixel(p, frame, liquidFrame, temperature, scale, incandescent, lifeView);
+        if (x >= 0 && x < w && y >= 0 && y < h) {
+            auto& dst = pixels[y * w + x];
             if (sim::isGas(p->material) && !p->compressed && !temperature) {
-                // When zoomed out, let free gas render primarily through drawGasAuras
-                // instead of stamping opaque pixels over whole stride blocks.
-                if (stride == 1 && dst.a == 0) dst = c;
+                if (dst.a == 0) dst = c;
             } else {
                 dst = c;
             }
         }
-        // At overview scale a one-cell halo is smaller than a texel.
-        if (temperature || !blobs || stride > 1 || !sim::isLiquidLike(*p)) continue;
+        if (temperature || !blobs || !sim::isLiquidLike(*p)) continue;
         for (int dy = -1; dy <= 1; ++dy) {
             if (y + dy < 0 || y + dy >= h) continue;
             for (int dx = -1; dx <= 1; ++dx) {

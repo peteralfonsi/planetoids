@@ -662,7 +662,7 @@ void drawStarfield(Texture2D clouds,const Camera2D& camera,int width,int height)
 int main() {
     SetTraceLogLevel(LOG_WARNING);
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
-    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.26.2");
+    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.27.3");
     SetExitKey(KEY_NULL);
     SetWindowMinSize(670, 604);
     SetTargetFPS(60);
@@ -1037,9 +1037,9 @@ int main() {
                 recordTick();
                 accumulator -= FixedStep;
                 ++steps;
-                // Keep fixed physics steps. Discard overdue whole ticks
-                // when catch-up would consume another frame of input time.
-                if (steps >= 2 || GetTime()-start >= FixedStep) {
+                // Avoid catch-up death spiral: only run a 2nd catch-up step when the
+                // first step finished fast enough (<55% of frame budget) to leave room for rendering.
+                if (steps >= 2 || GetTime()-start >= FixedStep * 0.55) {
                     accumulator = std::fmod(accumulator,FixedStep);
                     break;
                 }
@@ -1104,6 +1104,9 @@ int main() {
             const bool showTrails = (views.current==View::Temperature);
             const bool showingIR = debugPanel.infrared || showTrails;
             const bool zoomedFarOut = (camera.zoom < 0.5f);
+            // Sub-pixel non-UV photons (< 0.35 screen px in Normal view, < 0.20 in Temp view)
+            // don't earn their own screen pixel, while UV+ photons still show via their aura.
+            const bool skipNonUV = showTrails ? (camera.zoom < 0.20f) : (camera.zoom < 0.35f);
             const bool ultraFarOut = (camera.zoom < 0.125f);
             const float left=float(window.left), top=float(window.top);
             const float right=left+float(window.width*window.stride);
@@ -1124,7 +1127,7 @@ int main() {
             for (std::size_t i = 0; i < nPh; ++i) {
                 const auto& p = photons[i];
                 const float wl = p.wavelength;
-                if (ultraFarOut && wl >= 380.f) continue;
+                if (skipNonUV && wl >= 380.f) continue;
                 const bool isIR = (wl >= 780.f);
                 if (isIR && !showingIR) continue;
                 const bool inView = (p.x >= left - 4.f && p.y >= top - 4.f && p.x <= right + 4.f && p.y <= bottom + 4.f);
@@ -1193,27 +1196,27 @@ int main() {
             };
             const Rectangle auraSrc{0.f, 0.f, float(blackbodyAura.width), float(blackbodyAura.height)};
             const std::size_t totalOnScreen = uvOnScreen.size() + visOnScreen.size() + irOnScreen.size();
-            const bool softGlow = (camera.zoom >= 1.f && totalOnScreen <= 12000U);
+            const bool softGlow = (camera.zoom >= 1.f && totalOnScreen <= 4000U);
             const float pixSize = ultraFarOut ? std::max(1.f, 1.f / camera.zoom) : 1.f;
 
-            // When zoomed far out (<0.5x), cap total pixel quads at 32k, prioritizing UV+ -> visible -> IR.
+            // When zoomed far out (<0.5x), cap total pixel quads at 12k, prioritizing UV+ -> visible -> IR.
             // At normal/close zoom (>=0.5x), draw 100% of every on-screen photon pixel without thinning!
-            std::size_t budget = zoomedFarOut ? 32000U : std::numeric_limits<std::size_t>::max();
+            std::size_t budget = zoomedFarOut ? 12000U : std::numeric_limits<std::size_t>::max();
             auto drawTier = [&](const std::vector<std::uint32_t>& tier, bool isUV) {
                 if (tier.empty() || budget == 0) return;
                 const std::uint32_t thresh = (tier.size() <= budget)
                     ? 65536U
                     : static_cast<std::uint32_t>(std::max<std::size_t>(1U, (budget * 65536U) / tier.size()));
                 int uvGlows = 0;
-                const std::uint32_t uvGlowThresh = (isUV && tier.size() > 1024U)
-                    ? static_cast<std::uint32_t>(std::max<std::size_t>(1U, (1024U * 65536U) / tier.size()))
+                const std::uint32_t uvGlowThresh = (isUV && tier.size() > 512U)
+                    ? static_cast<std::uint32_t>(std::max<std::size_t>(1U, (512U * 65536U) / tier.size()))
                     : 65536U;
                 std::size_t drawn = 0;
                 for (std::uint32_t idx : tier) {
                     const auto& photon = photons[idx];
                     if (thresh < 65536U && photonHash16(photon.id) >= thresh) continue;
                     const auto color = photonColor(photon.wavelength);
-                    if (isUV && !ultraFarOut && uvGlows < 1024 &&
+                    if (isUV && !ultraFarOut && uvGlows < 512 &&
                         (uvGlowThresh >= 65536U || photonHash16(photon.id ^ 0x9e3779b9U) < uvGlowThresh)) {
                         DrawTexturePro(blackbodyAura, auraSrc,
                                        {photon.x - 8.f, photon.y - 8.f, 16.f, 16.f}, {0, 0}, 0, Fade(color, .82f));
@@ -1232,7 +1235,7 @@ int main() {
                 if (zoomedFarOut) budget = (drawn >= budget) ? 0U : (budget - drawn);
             };
             drawTier(uvOnScreen, true);
-            if (!ultraFarOut) {
+            if (!skipNonUV) {
                 drawTier(visOnScreen, false);
                 if (showingIR) drawTier(irOnScreen, false);
             }

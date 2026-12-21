@@ -1,4 +1,5 @@
 #include "Simulation.hpp"
+#include "ThreadPool.hpp"
 #include <cmath>
 
 namespace sim {
@@ -133,17 +134,10 @@ void Simulation::prepareThermalCoefficients(int interval) {
 double Simulation::thermalPairCoefficient(const Particle& a,const Particle& b,int ia,int ib,int interval) {
     if(a.mass==defaultParticleMass(a.material) && b.mass==defaultParticleMass(b.material))
         return thermalCoefficient_[ia*ThermalTypes+ib];
-    // Initial masses are material densities, specified to hundredths.
-    const auto ma=std::uint64_t(std::lround(a.mass*100));
-    const auto mb=std::uint64_t(std::lround(b.mass*100));
-    const auto key=(std::uint64_t(ia)<<40)|(std::uint64_t(ib)<<32)|(ma<<16)|mb;
-    if(const auto it=mixedThermalCoefficient_.find(key);it!=mixedThermalCoefficient_.end()) return it->second;
     const auto pa=thermalProperties(a.material),pb=thermalProperties(b.material);
     const double k=2.0*pa.conductivity*pb.conductivity/(pa.conductivity+pb.conductivity);
     const double inv=1./heatCapacity(a)+1./heatCapacity(b);
-    const double coefficient=-std::expm1(-settings_.heatConductivityScale*interval*k*inv)/inv;
-    mixedThermalCoefficient_[key]=coefficient;
-    return coefficient;
+    return -std::expm1(-settings_.heatConductivityScale*interval*k*inv)/inv;
 }
 
 bool Simulation::exchangeHeat(Particle& a,Particle& b,int interval,double timeScale) {
@@ -211,12 +205,24 @@ void Simulation::conductHeatScheduled() {
     const float deadband=settings_.heatDeadbandMilli*0.001f;
     prepareThermalCoefficients(interval);
     const bool anyChronite = hasChronite();
-    bool changed=false;
-    auto visit=[&](ChunkGrid& layer,std::uint64_t identity,int owner) {
+
+    struct HeatTask {
+        ChunkGrid* layer;
+        ChunkGrid::Region r;
+        int owner;
+        int stepInterval;
+        bool inChronite;
+        bool changed = false;
+        std::uint8_t dirtyEdges = 0; // bit0=L, bit1=R, bit2=U, bit3=D, bit4=self
+    };
+    thread_local std::array<std::vector<HeatTask>, 4> colorBuckets;
+    thread_local std::vector<HeatTask> seamTasks;
+    for (auto& b : colorBuckets) b.clear();
+    seamTasks.clear();
+
+    auto collect = [&](ChunkGrid& layer, std::uint64_t identity, int owner) {
         layer.regions([&](const ChunkGrid::Region& r) {
             if (!r.count || r.thermalQuiet) return;
-            // Assign each directed right/down interface to its source chunk.
-            // The same pair is processed once, including across grid seams.
             std::uint64_t hash=std::uint64_t(unsigned(r.x/ChunkGrid::ChunkSize))*0x9e3779b1U;
             hash^=std::uint64_t(unsigned(r.y/ChunkGrid::ChunkSize))*0x85ebca77U;
             hash^=identity*0xc2b2ae3dU;
@@ -241,63 +247,145 @@ void Simulation::conductHeatScheduled() {
                 r.x + layer.offset.x + ChunkGrid::ChunkSize / 2,
                 r.y + layer.offset.y + ChunkGrid::ChunkSize / 2,
                 ChunkGrid::ChunkSize / 2 + 1, owner) != nullptr);
-            bool chunkChanged = false;
-            for (int row = 0; row < ChunkGrid::ChunkSize; ++row) {
-                for (auto bits = r.rows[row]; bits; bits &= bits - 1) {
-                    const int col = std::countr_zero(bits);
-                    const ParticleHandle h = r.cells[row * ChunkGrid::ChunkSize + col];
-                    auto* a = particles_.get(h);
-                    if (!a) continue;
-                    const double ts = chunkInChronite ? double(timeScaleAt(a->x(), a->y())) : 1.0;
-                    // Calorite gently self-heats toward 1600 C (radiogenic core heating).
-                    if (a->material == Material::Calorite && a->temperature < 1600.0f) {
-                        a->temperature = std::min(1600.0f, a->temperature + 4.0f * float(stepInterval) * float(ts));
-                        chunkChanged = true;
-                        planetoid_.grid.markThermalDirty(a->x(), a->y(), a->owner);
-                    }
-                    // Check right and down neighbors inside this chunk first,
-                    // falling back to WorldGrid::at only at chunk edges or multi-layer gaps.
-                    const bool rightInChunk = (col + 1 < ChunkGrid::ChunkSize);
-                    ParticleHandle rightH = rightInChunk
-                        ? r.cells[row * ChunkGrid::ChunkSize + col + 1] : 0;
-                    const bool rightLocal = (rightH != 0);
-                    if (!rightH && (!single || !rightInChunk))
-                        rightH = planetoid_.grid.at(a->x() + 1, a->y());
-                    if (auto* b = particles_.get(rightH); b && b != a && std::abs(b->temperature - a->temperature) > deadband) {
-                        if (exchangeHeat(*a, *b, stepInterval, ts)) {
-                            chunkChanged = true;
-                            if (col == 0 || row == 0 || row == ChunkGrid::ChunkSize - 1)
-                                planetoid_.grid.markThermalDirty(a->x(), a->y(), a->owner);
-                            if (!rightLocal || col + 1 == ChunkGrid::ChunkSize - 1)
-                                planetoid_.grid.markThermalDirty(b->x(), b->y(), b->owner);
-                        }
-                    }
+            if (single) {
+                const int color = (((r.x >> 6) & 1) | (((r.y >> 6) & 1) << 1));
+                colorBuckets[color].push_back({&layer, r, owner, stepInterval, chunkInChronite});
+            } else {
+                seamTasks.push_back({&layer, r, owner, stepInterval, chunkInChronite});
+            }
+        });
+    };
+    collect(planetoid_.grid.free, 0, -1);
+    for (int i = 0; i < int(field().grids.size()); ++i) {
+        auto& g = field().grids[i];
+        collect(*g.local, g.body ? g.body : 1, i);
+    }
 
-                    const bool downInChunk = (row + 1 < ChunkGrid::ChunkSize);
-                    ParticleHandle downH = downInChunk
-                        ? r.cells[(row + 1) * ChunkGrid::ChunkSize + col] : 0;
-                    const bool downLocal = (downH != 0);
-                    if (!downH && (!single || !downInChunk))
-                        downH = planetoid_.grid.at(a->x(), a->y() + 1);
-                    if (auto* b = particles_.get(downH); b && b != a && std::abs(b->temperature - a->temperature) > deadband) {
-                        if (exchangeHeat(*a, *b, stepInterval, ts)) {
-                            chunkChanged = true;
-                            if (row == 0 || col == 0 || col == ChunkGrid::ChunkSize - 1)
-                                planetoid_.grid.markThermalDirty(a->x(), a->y(), a->owner);
-                            if (!downLocal || row + 1 == ChunkGrid::ChunkSize - 1)
-                                planetoid_.grid.markThermalDirty(b->x(), b->y(), b->owner);
-                        }
+    bool changed = false;
+    // 1. Run single-layer chunks in 4 disjoint checkerboard colors in parallel:
+    //    no two chunks of the same color can ever touch the same (cx+1,cy) or (cx,cy+1) neighbor.
+    auto runSingleChunk = [&](HeatTask& t) {
+        ChunkGrid& layer = *t.layer;
+        const ChunkGrid::Region& r = t.r;
+        bool chunkChanged = false;
+        std::uint8_t edges = 0;
+        for (int row = 0; row < ChunkGrid::ChunkSize; ++row) {
+            for (auto bits = r.rows[row]; bits; bits &= bits - 1) {
+                const int col = std::countr_zero(bits);
+                const ParticleHandle h = r.cells[row * ChunkGrid::ChunkSize + col];
+                auto* a = particles_.get(h);
+                if (!a) continue;
+                const double ts = t.inChronite ? double(timeScaleAt(a->x(), a->y())) : 1.0;
+                if (a->material == Material::Calorite && a->temperature < 1600.0f) {
+                    a->temperature = std::min(1600.0f, a->temperature + 4.0f * float(t.stepInterval) * float(ts));
+                    chunkChanged = true;
+                    edges |= 16U;
+                }
+                const bool rightInChunk = (col + 1 < ChunkGrid::ChunkSize);
+                ParticleHandle rightH = rightInChunk
+                    ? r.cells[row * ChunkGrid::ChunkSize + col + 1]
+                    : layer.at(r.x + ChunkGrid::ChunkSize, r.y + row);
+                if (auto* b = particles_.get(rightH); b && b != a && std::abs(b->temperature - a->temperature) > deadband) {
+                    if (exchangeHeat(*a, *b, t.stepInterval, ts)) {
+                        chunkChanged = true;
+                        if (col == 0) edges |= 1U;
+                        if (row == 0) edges |= 4U;
+                        if (row == ChunkGrid::ChunkSize - 1) edges |= 8U;
+                        if (!rightInChunk || col + 1 == ChunkGrid::ChunkSize - 1) edges |= 2U;
+                    }
+                }
+                const bool downInChunk = (row + 1 < ChunkGrid::ChunkSize);
+                ParticleHandle downH = downInChunk
+                    ? r.cells[(row + 1) * ChunkGrid::ChunkSize + col]
+                    : layer.at(r.x + col, r.y + ChunkGrid::ChunkSize);
+                if (auto* b = particles_.get(downH); b && b != a && std::abs(b->temperature - a->temperature) > deadband) {
+                    if (exchangeHeat(*a, *b, t.stepInterval, ts)) {
+                        chunkChanged = true;
+                        if (row == 0) edges |= 4U;
+                        if (col == 0) edges |= 1U;
+                        if (col == ChunkGrid::ChunkSize - 1) edges |= 2U;
+                        if (!downInChunk || row + 1 == ChunkGrid::ChunkSize - 1) edges |= 8U;
                     }
                 }
             }
-            if (chunkChanged) changed = true;
-            else layer.setThermalQuiet(r.x, r.y, true);
-        });
+        }
+        t.changed = chunkChanged;
+        t.dirtyEdges = edges;
     };
-    visit(planetoid_.grid.free, 0, -1);
-    for(int i = 0; i < int(field().grids.size()); ++i) {
-        auto& g = field().grids[i];
-        visit(*g.local, g.body ? g.body : 1, i);
+
+    for (int c = 0; c < 4; ++c) {
+        auto& bucket = colorBuckets[c];
+        if (bucket.empty()) continue;
+        if (bucket.size() >= 4) {
+            threadPool().parallelFor(bucket.size(), [&](std::size_t, std::size_t b, std::size_t e) {
+                for (std::size_t i = b; i < e; ++i) runSingleChunk(bucket[i]);
+            });
+        } else {
+            for (auto& t : bucket) runSingleChunk(t);
+        }
+        for (auto& t : bucket) {
+            if (t.changed) {
+                changed = true;
+                const int wx0 = t.r.x + t.layer->offset.x;
+                const int wy0 = t.r.y + t.layer->offset.y;
+                if (t.dirtyEdges & 16U) t.layer->markThermalDirty(t.r.x + 1, t.r.y + 1);
+                if (t.dirtyEdges & 1U)  planetoid_.grid.markThermalDirty(wx0, wy0 + 1, t.owner);
+                if (t.dirtyEdges & 2U)  planetoid_.grid.markThermalDirty(wx0 + ChunkGrid::ChunkSize - 1, wy0 + 1, t.owner);
+                if (t.dirtyEdges & 4U)  planetoid_.grid.markThermalDirty(wx0 + 1, wy0, t.owner);
+                if (t.dirtyEdges & 8U)  planetoid_.grid.markThermalDirty(wx0 + 1, wy0 + ChunkGrid::ChunkSize - 1, t.owner);
+            } else {
+                t.layer->setThermalQuiet(t.r.x, t.r.y, true);
+            }
+        }
+    }
+
+    // 2. Process any multi-layer overlap seam chunks single-threaded.
+    for (auto& t : seamTasks) {
+        ChunkGrid& layer = *t.layer;
+        const ChunkGrid::Region& r = t.r;
+        bool chunkChanged = false;
+        for (int row = 0; row < ChunkGrid::ChunkSize; ++row) {
+            for (auto bits = r.rows[row]; bits; bits &= bits - 1) {
+                const int col = std::countr_zero(bits);
+                const ParticleHandle h = r.cells[row * ChunkGrid::ChunkSize + col];
+                auto* a = particles_.get(h);
+                if (!a) continue;
+                const double ts = t.inChronite ? double(timeScaleAt(a->x(), a->y())) : 1.0;
+                if (a->material == Material::Calorite && a->temperature < 1600.0f) {
+                    a->temperature = std::min(1600.0f, a->temperature + 4.0f * float(t.stepInterval) * float(ts));
+                    chunkChanged = true;
+                    planetoid_.grid.markThermalDirty(a->x(), a->y(), a->owner);
+                }
+                const bool rightInChunk = (col + 1 < ChunkGrid::ChunkSize);
+                ParticleHandle rightH = rightInChunk ? r.cells[row * ChunkGrid::ChunkSize + col + 1] : 0;
+                const bool rightLocal = (rightH != 0);
+                if (!rightH) rightH = planetoid_.grid.at(a->x() + 1, a->y());
+                if (auto* b = particles_.get(rightH); b && b != a && std::abs(b->temperature - a->temperature) > deadband) {
+                    if (exchangeHeat(*a, *b, t.stepInterval, ts)) {
+                        chunkChanged = true;
+                        if (col == 0 || row == 0 || row == ChunkGrid::ChunkSize - 1)
+                            planetoid_.grid.markThermalDirty(a->x(), a->y(), a->owner);
+                        if (!rightLocal || col + 1 == ChunkGrid::ChunkSize - 1)
+                            planetoid_.grid.markThermalDirty(b->x(), b->y(), b->owner);
+                    }
+                }
+                const bool downInChunk = (row + 1 < ChunkGrid::ChunkSize);
+                ParticleHandle downH = downInChunk ? r.cells[(row + 1) * ChunkGrid::ChunkSize + col] : 0;
+                const bool downLocal = (downH != 0);
+                if (!downH) downH = planetoid_.grid.at(a->x(), a->y() + 1);
+                if (auto* b = particles_.get(downH); b && b != a && std::abs(b->temperature - a->temperature) > deadband) {
+                    if (exchangeHeat(*a, *b, t.stepInterval, ts)) {
+                        chunkChanged = true;
+                        if (row == 0 || col == 0 || col == ChunkGrid::ChunkSize - 1)
+                            planetoid_.grid.markThermalDirty(a->x(), a->y(), a->owner);
+                        if (!downLocal || row + 1 == ChunkGrid::ChunkSize - 1)
+                            planetoid_.grid.markThermalDirty(b->x(), b->y(), b->owner);
+                    }
+                }
+            }
+        }
+        if (chunkChanged) changed = true;
+        else layer.setThermalQuiet(r.x, r.y, true);
     }
     if(changed) ++thermalRevision_;
 }
