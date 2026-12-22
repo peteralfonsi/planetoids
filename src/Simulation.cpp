@@ -17,6 +17,9 @@ Simulation::Simulation(int width, int height)
     : planetoid_(width, height),
       pressure_(width, height),
       rng_(0xC0A1E5CEU) {
+    setPhotosynthesisEnabled(SpeciesId::Grass, true);
+    setPhotosynthesisEnabled(SpeciesId::Tree, true);
+    setPhotosynthesisEnabled(SpeciesId::Moss, true);
     seedDemo();
 }
 
@@ -62,8 +65,13 @@ bool Simulation::spawn(Material material, int x, int y, std::uint32_t seed, Mate
     } else if (material == Material::Chronite) {
         auto* ch = particles_.get(handle);
         ch->aux0 = std::clamp(int(std::lround(chroniteDefaultScale_ * 100.0f)), 1, 1000000);
+        ch->aux1 = chroniteDefaultUseGcm_ ? 1 : 0;
         chroniteHandles_.push_back(handle);
         refreshChroniteFields();
+    }
+    if (isSeedMaterial(material)) {
+        const std::uint64_t bodyId = exclusiveBodyAt(x, y);
+        if (bodyId != 0) seedOrigins_[handle] = {bodyId, tickCount_, 0, 0};
     }
     if (isGas(material)) initGasState(*particles_.get(handle));
     if (material == Material::Lava) hasLava_ = true;
@@ -134,6 +142,7 @@ bool Simulation::eraseAt(int x, int y) {
     if (p->membraneId != 0) detachFromMembrane(handle, *p);
     if (p->lifeId != 0) detachFromOrganism(handle, *p);
     if (p->material == Material::Phosphor) phosphorEnergy_.erase(handle);
+    if (isSeedMaterial(p->material)) seedOrigins_.erase(handle);
     planetoid_.grid.remove(*p,handle);
     if (p->material == Material::Grail) {
         particles_.destroy(handle);
@@ -183,6 +192,11 @@ void Simulation::clear() {
     hasMembraneLiquid_ = false;
     organisms_.clear();
     nextOrganismId_ = 1;
+    bodyLifeHistory_.clear();
+    seedOrigins_.clear();
+    migrations_.clear();
+    evolutionEvents_.clear();
+    lastDeaths_.clear();
     scheduleDirty_ = false;
     thermalActive_=false;
     hasLava_=false;
@@ -857,7 +871,8 @@ void Simulation::applyPressureToMatter() {
 }
 
 void Simulation::updateMaterial(ParticleHandle handle, Particle& particle) {
-    if (isSolid(particle.material) || particle.solidGroup != 0) return;
+    if (isSolid(particle.material) || particle.solidGroup != 0 || particle.membraneId != 0 ||
+        (particle.lifeId != 0 && static_cast<SpeciesId>(particle.lifeSpecies) == SpeciesId::Balloon)) return;
     if (isFreeGas(particle)) {
         updateGas(handle, particle);
         return;
@@ -1170,10 +1185,26 @@ void Simulation::updateMaterial(ParticleHandle handle, Particle& particle) {
     }
 }
 
+float Simulation::globalChroniteMultiplier() const {
+    const double t = double(tickCount_);
+    const double sign = (gcmSeed_ & 1U) ? 1.0 : -1.0;
+    const double p2 = 13500.0 + double((gcmSeed_ >> 1) % 3600U);
+    const double sign2 = (gcmSeed_ & 4U) ? 1.0 : -1.0;
+    const double u = sign  * 0.78 * std::sin(t * (6.28318530718 / 24000.0))
+                   + sign2 * 0.22 * std::sin(t * (6.28318530718 / p2));
+    return float(std::pow(5.0, std::clamp(u, -1.0, 1.0)));
+}
+
 float Simulation::chroniteScaleOf(ParticleHandle h) const {
     const auto* p = particles_.get(h);
     if (!p || p->material != Material::Chronite) return 1.0f;
     return p->aux0 > 0 ? float(p->aux0) * 0.01f : chroniteDefaultScale_;
+}
+
+bool Simulation::chroniteUseGcmOf(ParticleHandle h) const {
+    const auto* p = particles_.get(h);
+    if (!p || p->material != Material::Chronite) return false;
+    return p->aux1 != 0;
 }
 
 bool Simulation::setChroniteScaleAt(int x, int y, float s) {
@@ -1196,15 +1227,35 @@ bool Simulation::setChroniteScaleAt(int x, int y, float s) {
     return updated;
 }
 
+bool Simulation::setChroniteUseGcmAt(int x, int y, bool useGcm) {
+    bool updated = false;
+    for (int dy = -4; dy <= 4; ++dy) {
+        for (int dx = -4; dx <= 4; ++dx) {
+            if (dx * dx + dy * dy > 16) continue;
+            const int nx = x + dx, ny = y + dy;
+            if (!planetoid_.grid.inBounds(nx, ny)) continue;
+            if (auto* p = particles_.get(planetoid_.grid.at(nx, ny)); p && p->material == Material::Chronite) {
+                p->aux1 = useGcm ? 1 : 0;
+                updated = true;
+            }
+        }
+    }
+    if (updated) refreshChroniteFields();
+    return updated;
+}
+
 void Simulation::refreshChroniteFields() {
     chroniteFields_.clear();
     if (chroniteHandles_.empty()) return;
+    const float gcm = globalChroniteMultiplier();
     bool prune = false;
     for (ParticleHandle h : chroniteHandles_) {
         const auto* p = particles_.get(h);
         if (!p || p->material != Material::Chronite) { prune = true; continue; }
-        const float sc = p->aux0 > 0 ? float(p->aux0) * 0.01f : chroniteDefaultScale_;
-        chroniteFields_.push_back({p->x(), p->y(), ChroniteFieldRadius, sc, h});
+        const float baseSc = p->aux0 > 0 ? float(p->aux0) * 0.01f : chroniteDefaultScale_;
+        const bool useGcm = (p->aux1 != 0);
+        const float effSc = useGcm ? std::clamp(baseSc * gcm, 0.01f, 10000.0f) : baseSc;
+        chroniteFields_.push_back({p->x(), p->y(), ChroniteFieldRadius, effSc, baseSc, useGcm, h});
     }
     if (prune) {
         std::erase_if(chroniteHandles_, [&](ParticleHandle h) {
@@ -1310,7 +1361,8 @@ void Simulation::step() {
                 for (int b = 0; b < buildGasBuckets; ++b) gasBufs[b].clear();
                 r.each([&](int, int, ParticleHandle h) {
                     const auto* p = particles_.get(h);
-                    if (isSolid(p->material) || p->solidGroup != 0 || p->membraneId != 0) return;
+                    if (isSolid(p->material) || p->solidGroup != 0 || p->membraneId != 0 ||
+                        (p->lifeId != 0 && static_cast<SpeciesId>(p->lifeSpecies) == SpeciesId::Balloon)) return;
                     if (isFreeGas(*p)) {
                         const bool timedGas = p->countdown >= 0 ||
                             p->material == Material::Fire || p->material == Material::Smoke ||
@@ -1514,6 +1566,7 @@ void Simulation::step() {
     updateComets();
     if (!solidClusters_.empty()) timed(TimingCategory::Solids, [&]{ updateSolids(); });
     if (!organisms_.empty()) timed(TimingCategory::Life, [&]{ updateLife(); });
+    if ((tickCount_ % BodyLifeSampleInterval) == 0ULL) recordBodyLifeHistory();
     if (!membranes_.empty() || hasMembraneLiquid_) updateMembranes();
     if (!debrisSteps_.empty()) timed(TimingCategory::Debris,[&]{ moveDebris(); });
     const bool ownersDue = (particleCount() > 120000) ? ((tickCount_ % 3ULL) == 0ULL)

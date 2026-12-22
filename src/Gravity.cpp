@@ -423,7 +423,8 @@ void Simulation::refreshOwners(bool awakeOnly) {
         const bool positive = g.rail.strength > 0;
         auto refreshOne = [&](ParticleHandle h) {
             auto* p = particles_.get(h);
-            if (!p || isSolid(p->material)) return;
+            if (!p || isSolid(p->material) || p->membraneId != 0 ||
+                (p->lifeId != 0 && static_cast<SpeciesId>(p->lifeSpecies) == SpeciesId::Balloon)) return;
             const float dx = p->x() + 0.5f - o.x, dy = p->y() + 0.5f - o.y;
             const float d2 = dx * dx + dy * dy;
             int owner = (positive && d2 < rInner2) ? 0 : -1;
@@ -450,7 +451,8 @@ void Simulation::refreshOwners(bool awakeOnly) {
     }
     auto refreshMulti = [&](ParticleHandle h) {
         auto* p = particles_.get(h);
-        if (!p || isSolid(p->material)) return;
+        if (!p || isSolid(p->material) || p->membraneId != 0 ||
+            (p->lifeId != 0 && static_cast<SpeciesId>(p->lifeSpecies) == SpeciesId::Balloon)) return;
         if (awakeOnly && p->owner >= 0) {
             const auto& g = field().grids[p->owner];
             const float x = p->x() + .5f, y = p->y() + .5f;

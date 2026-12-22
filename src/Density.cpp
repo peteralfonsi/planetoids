@@ -108,7 +108,8 @@ bool Simulation::tryDensitySort(ParticleHandle handle, Particle& particle, const
         if (!other) { allPowderNeighbors = false; hasOpenNeighbor = true; continue; }
         if (isFreeGas(*other)) hasOpenNeighbor = true;
         if (isLiquidLike(*other) || isSolid(other->material) || isFreeGas(*other)) allPowderNeighbors = false;
-        if (other->material == particle.material || isSolid(other->material) || other->solidGroup != 0 || other->membraneId != 0) continue;
+        if (other->material == particle.material || isSolid(other->material) || other->solidGroup != 0 ||
+            other->membraneId != 0 || (other->lifeId != 0 && static_cast<SpeciesId>(other->lifeSpecies) == SpeciesId::Balloon)) continue;
 
         const MaterialProperties otherProperties = properties(other->material);
         if (ownProperties.density==otherProperties.density) continue;

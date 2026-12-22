@@ -545,33 +545,32 @@ void sidebar(const sim::Simulation& world, int radius, int h, bool paused, int b
 struct ScenarioMenu {
     bool open = false;
     int scroll=0;
-    static constexpr const char* names[] = {"PLANETOIDS", "GAS GIANT", "ACCRETION", "ORBIT", "FLYBY", "SAND + WATER", "FOUR MATERIALS"};
+    static constexpr const char* names[] = {"PLANETOIDS", "LIVING PLANETOIDS", "EDEN", "ECOSYSTEMS", "DAISYWORLD", "SUN + CHRONITE", "GAS GIANT", "ACCRETION", "ORBIT", "FLYBY", "SAND + WATER", "FOUR MATERIALS"};
     Rectangle button(int h) const { return {14,float(h-128),Sidebar-28,30}; }
     void load(int index, sim::Simulation& world, Camera2D& camera, int w, int h) {
+        auto makeSeed = []() {
+            std::random_device rd;
+            return (std::uint32_t(rd())<<16U)^std::uint32_t(rd())^std::uint32_t(GetTime()*1000000);
+        };
         switch(index) {
-            case 0: {
-                std::random_device rd;
-                const auto seed=(std::uint32_t(rd())<<16U)^std::uint32_t(rd())^std::uint32_t(GetTime()*1000000);
-                world.seedPlanetoids(seed);
-                break;
-            }
-            case 1: {
-                std::random_device rd;
-                const auto seed=(std::uint32_t(rd())<<16U)^std::uint32_t(rd())^std::uint32_t(GetTime()*1000000);
-                world.seedGasGiant(seed);
-                break;
-            }
-            case 2: world.seedAccretion(); break;
-            case 3: world.seedOrbit(); break;
-            case 4: world.seedFlyby(); break;
-            case 5: world.seedDemo(false); break;
-            case 6: world.seedDemo(true); break;
+            case 0: world.seedPlanetoids(makeSeed()); break;
+            case 1: world.seedLivingPlanetoids(makeSeed()); break;
+            case 2: world.seedEden(makeSeed()); break;
+            case 3: world.seedEcosystems(makeSeed()); break;
+            case 4: world.seedDaisyworld(makeSeed()); break;
+            case 5: world.seedSunChronite(makeSeed()); break;
+            case 6: world.seedGasGiant(makeSeed()); break;
+            case 7: world.seedAccretion(); break;
+            case 8: world.seedOrbit(); break;
+            case 9: world.seedFlyby(); break;
+            case 10: world.seedDemo(false); break;
+            case 11: world.seedDemo(true); break;
         }
         camera.target={world.planetoid().grid.width()*.5f,world.planetoid().grid.height()*.5f};
         const float vw=float(w-Sidebar), vh=float(h-Strip);
-        float fitW=index==0?5960.f:index==1?1600.f:index==4?900.f:520.f;
-        float fitH=index==0?3820.f:index==1?1200.f:index==4?560.f:520.f;
-        if(index==0 || index==1) for(const auto& g:world.field().grids) {
+        float fitW=(index==0 || index==1 || index==2 || index==3)?5960.f:index==4?3300.f:index==5?920.f:index==6?1600.f:index==9?900.f:520.f;
+        float fitH=(index==0 || index==1 || index==2 || index==3)?3820.f:index==4?760.f:index==5?1200.f:index==8?560.f:520.f;
+        if(index==0 || index==1 || index==2 || index==3 || index==5) for(const auto& g:world.field().grids) {
             fitW=std::max(fitW,2*(std::abs(g.center.x-camera.target.x)+240));
             fitH=std::max(fitH,2*(std::abs(g.center.y-camera.target.y)+240));
         }
@@ -585,11 +584,11 @@ struct ScenarioMenu {
         if(open && click && Palette::categoryHit(mouse)) { open=false; return false; }
         if(!open || mouse.y<h-Strip || mouse.x<Sidebar) return false;
         const auto wheel=GetMouseWheelMoveV();
-        scroll=std::clamp(scroll-int((wheel.x+wheel.y)*52),0,std::max(0,Sidebar+1068-w));
+        scroll=std::clamp(scroll-int((wheel.x+wheel.y)*52),0,std::max(0,Sidebar+1600-w));
         if(!click) return false;
         const float tileY=float(h-Strip+(Strip-24)/2);
         for(int i=0;i<int(std::size(names));++i) {
-            Rectangle tile{float(Sidebar+16+i*148-scroll),tileY,140,24};
+            Rectangle tile{float(Sidebar+16+i*158-scroll),tileY,150,24};
             if(CheckCollisionPointRec(mouse,tile)) { load(i,world,camera,w,h); return true; }
         }
         return false;
@@ -603,7 +602,7 @@ struct ScenarioMenu {
         BeginScissorMode(Sidebar,h-Strip,w-Sidebar,Strip);
         const float tileY=float(h-Strip+(Strip-24)/2);
         for(int i=0;i<int(std::size(names));++i) {
-            Rectangle tile{float(Sidebar+16+i*148-scroll),tileY,140,24};
+            Rectangle tile{float(Sidebar+16+i*158-scroll),tileY,150,24};
             const bool hot=CheckCollisionPointRec(GetMousePosition(),tile);
             DrawRectangleRec(tile,hot?Color{37,67,94,255}:PanelEdge);
             label(names[i],int(tile.x)+6,int(tile.y)+3,hot?Accent:TextMain,17);
@@ -662,7 +661,7 @@ void drawStarfield(Texture2D clouds,const Camera2D& camera,int width,int height)
 int main() {
     SetTraceLogLevel(LOG_WARNING);
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
-    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.27.3");
+    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.29.3");
     SetExitKey(KEY_NULL);
     SetWindowMinSize(670, 604);
     SetTargetFPS(60);
@@ -750,6 +749,8 @@ int main() {
     Brush::Shape savedNonSeedShape = Brush::Circle;
     TemperatureScale temperatureScale;
     bool lastBlobs = false;
+    bool showIsotherms = false;
+    bool showMigrations = false;
     while (!WindowShouldClose()) {
         const float frameTime = std::min(GetFrameTime(), 0.1f);
         const int screenWidth = GetScreenWidth();
@@ -785,9 +786,11 @@ int main() {
                 toolEditor.openChroniteWorld(wx, wy, simulation, mouse);
             } else {
                 pinnedOrganismId = 0;
-                // Also allow Shift-clicking near a Chronite pixel when zoomed out.
+                // Also allow Shift-clicking near a Chronite pixel when zoomed out, while keeping
+                // a much larger hitbox around planetoid centers so BodyEditor is easy to open even
+                // when Chronite sits in the core.
                 const sim::Simulation::ChroniteField* nearChron = nullptr;
-                float bestChronD = 8.0f;
+                float bestChronD = 5.0f;
                 for (const auto& f : simulation.chroniteFields()) {
                     const float d = camera.zoom * std::hypot(at.x - (f.x + 0.5f), at.y - (f.y + 0.5f));
                     if (d < bestChronD) { bestChronD = d; nearChron = &f; }
@@ -795,7 +798,7 @@ int main() {
                 if (nearChron) {
                     toolEditor.openChroniteWorld(nearChron->x, nearChron->y, simulation, mouse);
                 } else if (!editor.open(simulation, h, mouse)) {
-                    float nearest = 9;
+                    float nearest = 26.0f;
                     sim::GravityGrid* selected=nullptr;
                     for (auto& g : simulation.planetoid().field.grids) {
                         const auto p=g.origin();
@@ -830,7 +833,13 @@ int main() {
                 views.input();
                 if(IsKeyPressed(KEY_N)) debugPanel.names=!debugPanel.names;
                 if(IsKeyPressed(KEY_E)) debugPanel.border=!debugPanel.border;
-                if(scenarios.input(mouse,leftPress,simulation,camera,screenWidth,screenHeight)) {
+                const Rectangle isoRect{14.f, float(screenHeight - 158), float(Sidebar - 28), 24.f};
+                const Rectangle migRect{14.f, float(screenHeight - 186), float(Sidebar - 28), 24.f};
+                if(leftPress && pointInRect(mouse, isoRect)) {
+                    showIsotherms = !showIsotherms;
+                } else if(views.current == View::Life && leftPress && pointInRect(mouse, migRect)) {
+                    showMigrations = !showMigrations;
+                } else if(scenarios.input(mouse,leftPress,simulation,camera,screenWidth,screenHeight)) {
                     painting=erasing=draggingCamera=false;
                     brush.reset();
                 }
@@ -949,7 +958,11 @@ int main() {
         if(leftPress && held && palette.boulderTool()) simulation.spawnBoulder(int(cursor.x),int(cursor.y),palette.boulderMaterial(),palette.boulderSize());
         if(leftPress && held && palette.crystalTool()) simulation.spawnCrystal(int(cursor.x),int(cursor.y),palette.crystalMaterial(),palette.crystalSize());
         if(leftPress && held && palette.soapBubbleActive()) simulation.spawnBubble(int(cursor.x),int(cursor.y),palette.soapBubbleSize(),sim::Material::Soap);
-        if(leftPress && held && palette.isLifeCategory()) simulation.spawnOrganism(palette.selectedSpecies(),int(cursor.x),int(cursor.y),true);
+        if(leftPress && held && palette.isLifeCategory()) {
+            if (simulation.spawnOrganism(palette.selectedSpecies(),int(cursor.x),int(cursor.y),true)) {
+                simulation.recordPlayerDispense(int(cursor.x), int(cursor.y), sim::Material{}, palette.selectedSpecies());
+            }
+        }
         const auto applyThermal=[&] {
             if(!held || !palette.thermalSign()) return;
             const int cx=int(std::floor(cursor.x)),cy=int(std::floor(cursor.y));
@@ -1290,6 +1303,443 @@ int main() {
             EndScissorMode();
         }
 
+        // Life View migration arrows + evolution/abiogenesis/player-dispense stars (with hover tooltips).
+        if (views.current == View::Life && showMigrations &&
+            (!simulation.migrations().empty() || !simulation.evolutionEvents().empty())) {
+            BeginScissorMode(Sidebar, 0, screenWidth - Sidebar, screenHeight - Strip);
+            std::unordered_map<std::uint64_t, const sim::GravityGrid*> bodyLookup;
+            for (const auto& g : simulation.planetoid().field.grids) {
+                if (g.body != 0) bodyLookup[g.body] = &g;
+            }
+            std::vector<sim::MigrationEvent> liveEvents;
+            liveEvents.reserve(simulation.migrations().size());
+            for (const auto& ev : simulation.migrations()) {
+                if (bodyLookup.find(ev.fromBody) != bodyLookup.end() &&
+                    bodyLookup.find(ev.toBody) != bodyLookup.end()) {
+                    liveEvents.push_back(ev);
+                }
+            }
+            // Group by unordered body pair so parallel & bidirectional arrows fan out cleanly!
+            std::unordered_map<std::uint64_t, std::vector<std::size_t>> pairGroups;
+            for (std::size_t i = 0; i < liveEvents.size(); ++i) {
+                const std::uint64_t lo = std::min(liveEvents[i].fromBody, liveEvents[i].toBody);
+                const std::uint64_t hi = std::max(liveEvents[i].fromBody, liveEvents[i].toBody);
+                const std::uint64_t key = (lo << 32U) ^ (hi * 2654435761ULL);
+                pairGroups[key].push_back(i);
+            }
+            auto distPtSeg = [](Vector2 p, Vector2 a, Vector2 b) -> float {
+                const float abx = b.x - a.x, aby = b.y - a.y;
+                const float len2 = abx * abx + aby * aby;
+                if (len2 < 1e-4f) return std::hypot(p.x - a.x, p.y - a.y);
+                const float t = std::clamp(((p.x - a.x) * abx + (p.y - a.y) * aby) / len2, 0.f, 1.f);
+                return std::hypot(p.x - (a.x + abx * t), p.y - (a.y + aby * t));
+            };
+            int hoveredEventIdx = -1;
+            float bestHoverD = 10.0f;
+            struct ArrowGeom {
+                std::size_t evIdx = 0;
+                Vector2 start{}, ctrl{}, end{};
+                Vector2 tipDir{1.f, 0.f};
+            };
+            std::vector<ArrowGeom> geoms;
+            geoms.reserve(liveEvents.size());
+            for (const auto& [key, indices] : pairGroups) {
+                const int total = int(indices.size());
+                for (int slot = 0; slot < total; ++slot) {
+                    const std::size_t ei = indices[slot];
+                    const auto& ev = liveEvents[ei];
+                    const auto* gFrom = bodyLookup[ev.fromBody];
+                    const auto* gTo   = bodyLookup[ev.toBody];
+                    const auto offA = interpolate ? gFrom->displayOffset() : sim::Vec2{};
+                    const auto offB = interpolate ? gTo->displayOffset()   : sim::Vec2{};
+                    const Vector2 pA = GetWorldToScreen2D({gFrom->center.x + offA.x, gFrom->center.y + offA.y}, camera);
+                    const Vector2 pB = GetWorldToScreen2D({gTo->center.x + offB.x,   gTo->center.y + offB.y},   camera);
+                    const float dx = pB.x - pA.x, dy = pB.y - pA.y;
+                    const float dist = std::hypot(dx, dy);
+                    if (dist < 24.f) continue;
+                    const float ux = dx / dist, uy = dy / dist;
+                    const float signFlip = (ev.fromBody < ev.toBody) ? 1.f : -1.f;
+                    const float nx = -uy * signFlip, ny = ux * signFlip;
+                    const float padA = std::min(dist * 0.28f, std::max(14.f, std::sqrt(std::max(1.f, gFrom->mass())) * 0.16f * camera.zoom + 10.f));
+                    const float padB = std::min(dist * 0.28f, std::max(14.f, std::sqrt(std::max(1.f, gTo->mass())) * 0.16f * camera.zoom + 12.f));
+                    const Vector2 start{pA.x + ux * padA, pA.y + uy * padA};
+                    const Vector2 end  {pB.x - ux * padB, pB.y - uy * padB};
+                    const float stepBow = std::clamp(220.f / float(std::max(4, total)), 14.f, 28.f);
+                    const float spread = (total == 1) ? 26.f : ((float(slot) - 0.5f * float(total - 1)) * stepBow + (signFlip * 10.f));
+                    const float bow = std::clamp(spread, -180.f, 180.f);
+                    const Vector2 ctrl{(start.x + end.x) * 0.5f + nx * bow,
+                                       (start.y + end.y) * 0.5f + ny * bow};
+
+                    constexpr int Segs = 18;
+                    Vector2 prev = start;
+                    Vector2 tipDir{ux, uy};
+                    for (int s = 1; s <= Segs; ++s) {
+                        const float t = float(s) / float(Segs);
+                        const float it = 1.f - t;
+                        const Vector2 cur{
+                            it * it * start.x + 2.f * it * t * ctrl.x + t * t * end.x,
+                            it * it * start.y + 2.f * it * t * ctrl.y + t * t * end.y
+                        };
+                        if (overWorld) {
+                            const float d = distPtSeg(mouse, prev, cur);
+                            if (d < bestHoverD) { bestHoverD = d; hoveredEventIdx = int(ei); }
+                        }
+                        if (s == Segs) {
+                            const float tdx = cur.x - prev.x, tdy = cur.y - prev.y;
+                            const float tm = std::max(1e-3f, std::hypot(tdx, tdy));
+                            tipDir = {tdx / tm, tdy / tm};
+                        }
+                        prev = cur;
+                    }
+                    geoms.push_back({ei, start, ctrl, end, tipDir});
+                }
+            }
+            // Draw non-hovered arrows first, then hovered arrow on top!
+            // Solid = bloomed & extant; Dashed = arrived but never bloomed; Dotted = bloomed but now extinct (no spores left).
+            auto drawArrow = [&](const ArrowGeom& ag, bool isHov) {
+                const auto& ev = liveEvents[ag.evIdx];
+                const bool bloomed = ev.germinated();
+                const bool extinct = ev.extinct();
+                const auto lc = sim::speciesSpec(ev.species).lifeViewColor;
+                const unsigned char alpha = isHov ? 255 : (extinct ? 185 : (bloomed ? 230 : 185));
+                const Color col{lc.r, lc.g, lc.b, alpha};
+                const Color halo{8, 12, 22, isHov ? (unsigned char)235 : (extinct ? (unsigned char)145 : (bloomed ? (unsigned char)185 : (unsigned char)145))};
+                const float lineW = isHov ? 3.6f : (bloomed ? 2.2f : 1.8f);
+                const float haloW = isHov ? 6.2f : (bloomed ? 4.0f : 3.4f);
+                if (extinct) {
+                    constexpr int Dots = 22;
+                    for (int s = 1; s < Dots; ++s) {
+                        const float t = float(s) / float(Dots);
+                        const float it = 1.f - t;
+                        const Vector2 cur{
+                            it * it * ag.start.x + 2.f * it * t * ag.ctrl.x + t * t * ag.end.x,
+                            it * it * ag.start.y + 2.f * it * t * ag.ctrl.y + t * t * ag.end.y
+                        };
+                        DrawCircleV(cur, isHov ? 3.2f : 2.2f, halo);
+                        DrawCircleV(cur, isHov ? 2.1f : 1.4f, col);
+                    }
+                } else {
+                    constexpr int Segs = 18;
+                    Vector2 prev = ag.start;
+                    for (int s = 1; s <= Segs; ++s) {
+                        const float t = float(s) / float(Segs);
+                        const float it = 1.f - t;
+                        const Vector2 cur{
+                            it * it * ag.start.x + 2.f * it * t * ag.ctrl.x + t * t * ag.end.x,
+                            it * it * ag.start.y + 2.f * it * t * ag.ctrl.y + t * t * ag.end.y
+                        };
+                        if (bloomed || (s & 1) == 1) {
+                            DrawLineEx(prev, cur, haloW, halo);
+                            DrawLineEx(prev, cur, lineW, col);
+                        }
+                        prev = cur;
+                    }
+                }
+                const float headLen = isHov ? 12.f : 9.5f;
+                const float headW   = isHov ? 6.8f : 5.2f;
+                const Vector2 back{ag.end.x - ag.tipDir.x * headLen, ag.end.y - ag.tipDir.y * headLen};
+                const Vector2 wing1{back.x - ag.tipDir.y * headW, back.y + ag.tipDir.x * headW};
+                const Vector2 wing2{back.x + ag.tipDir.y * headW, back.y - ag.tipDir.x * headW};
+                const Color headCol{lc.r, lc.g, lc.b, alpha};
+                DrawTriangle(ag.end, wing2, wing1, headCol);
+                DrawTriangle(ag.end, wing1, wing2, headCol);
+            };
+            for (const auto& ag : geoms) {
+                if (int(ag.evIdx) != hoveredEventIdx) drawArrow(ag, false);
+            }
+            if (hoveredEventIdx >= 0) {
+                for (const auto& ag : geoms) {
+                    if (int(ag.evIdx) == hoveredEventIdx) { drawArrow(ag, true); break; }
+                }
+                const auto& ev = liveEvents[hoveredEventIdx];
+                const auto lc = sim::speciesSpec(ev.species).lifeViewColor;
+                const char* spTitle = ev.extinct()
+                    ? TextFormat("%s (extinct)", sim::speciesSpec(ev.species).name)
+                    : (ev.germinated()
+                        ? sim::speciesSpec(ev.species).name
+                        : TextFormat("%s (dormant)", sim::speciesSpec(ev.species).name));
+                const auto* gFrom = bodyLookup[ev.fromBody];
+                const auto* gTo   = bodyLookup[ev.toBody];
+                const std::string routeStr = gFrom->name + " -> " + gTo->name;
+                const std::string relStr   = "Released:   t=" + std::to_string(ev.releaseTick);
+                const std::string arrStr   = "Arrived:    t=" + std::to_string(ev.arriveTick);
+                const std::string germStr  = ev.germinated()
+                    ? ("Germinated: t=" + std::to_string(ev.germinateTick))
+                    : "Germinated: -- (not bloomed)";
+                const std::string deathStr = ev.extinct()
+                    ? ("Last death: t=" + std::to_string(ev.lastDeathTick))
+                    : "";
+                const std::string causeStr = ev.extinct()
+                    ? ("Cause:      " + ev.lastDeathCause)
+                    : "";
+                int cardW = std::max({width(spTitle, 16), width(routeStr.c_str(), 14),
+                                      width(relStr.c_str(), 13), width(arrStr.c_str(), 13),
+                                      width(germStr.c_str(), 13)}) + 18;
+                if (ev.extinct()) {
+                    cardW = std::max({cardW, width(deathStr.c_str(), 13) + 18, width(causeStr.c_str(), 13) + 18});
+                }
+                const int cardH = ev.extinct() ? 118 : 88;
+                const int cx = std::clamp(int(mouse.x) + 14, Sidebar + 6, screenWidth - cardW - 8);
+                const int cy = std::clamp(int(mouse.y) - cardH - 10, 8, screenHeight - Strip - cardH - 8);
+                DrawRectangle(cx, cy, cardW, cardH, Color{10, 16, 30, 240});
+                DrawRectangleLinesEx({float(cx), float(cy), float(cardW), float(cardH)}, 1.5f, Color{lc.r, lc.g, lc.b, 240});
+                label(spTitle, cx + 9, cy + 5, Color{lc.r, lc.g, lc.b, 255}, 16);
+                label(routeStr.c_str(), cx + 9, cy + 23, TextMain, 14);
+                label(relStr.c_str(), cx + 9, cy + 40, TextMuted, 13);
+                label(arrStr.c_str(), cx + 9, cy + 55, TextMuted, 13);
+                label(germStr.c_str(), cx + 9, cy + 70, ev.germinated() ? Color{130, 232, 152, 255} : Color{232, 188, 112, 255}, 13);
+                if (ev.extinct()) {
+                    label(deathStr.c_str(), cx + 9, cy + 85, Color{245, 138, 126, 255}, 13);
+                    label(causeStr.c_str(), cx + 9, cy + 100, Color{245, 178, 138, 255}, 13);
+                }
+            }
+            // Draw Mutation, Abiogenesis & Player-Dispensed star icons (tracked relative to local planetoids!)
+            const auto& evoEvents = simulation.evolutionEvents();
+            int hoveredStarIdx = -1;
+            float bestStarDist = 14.f;
+            auto starScreenPos = [&](const sim::EvolutionEvent& ev) -> Vector2 {
+                float wx = ev.relX, wy = ev.relY;
+                if (ev.body != 0) {
+                    auto it = bodyLookup.find(ev.body);
+                    if (it != bodyLookup.end()) {
+                        wx = float(it->second->center.x) + ev.relX;
+                        wy = float(it->second->center.y) + ev.relY;
+                    }
+                }
+                return GetWorldToScreen2D({wx, wy}, camera);
+            };
+            auto drawStarIcon = [&](Vector2 pos, float outerR, Color fillCol, Color rimCol, bool solid) {
+                constexpr int Points = 5;
+                const float innerR = outerR * 0.44f;
+                Vector2 verts[Points * 2];
+                for (int k = 0; k < Points * 2; ++k) {
+                    const float a = -1.5707963f + float(k) * (3.14159265f / float(Points));
+                    const float r = (k & 1) ? innerR : outerR;
+                    verts[k] = {pos.x + std::cos(a) * r, pos.y + std::sin(a) * r};
+                }
+                DrawCircleV(pos, outerR + 1.8f, Color{8, 12, 22, 175});
+                if (solid) {
+                    for (int k = 0; k < Points * 2; ++k) {
+                        const Vector2 v1 = verts[k];
+                        const Vector2 v2 = verts[(k + 1) % (Points * 2)];
+                        DrawTriangle(pos, v2, v1, fillCol);
+                        DrawTriangle(pos, v1, v2, fillCol);
+                    }
+                }
+                for (int k = 0; k < Points * 2; ++k) {
+                    DrawLineEx(verts[k], verts[(k + 1) % (Points * 2)], solid ? 1.5f : 1.9f, rimCol);
+                }
+            };
+            if (overWorld) {
+                for (std::size_t ei = 0; ei < evoEvents.size(); ++ei) {
+                    const Vector2 sp = starScreenPos(evoEvents[ei]);
+                    const float d = std::hypot(mouse.x - sp.x, mouse.y - sp.y);
+                    if (d < bestStarDist) { bestStarDist = d; hoveredStarIdx = int(ei); }
+                }
+            }
+            for (std::size_t ei = 0; ei < evoEvents.size(); ++ei) {
+                const auto& ev = evoEvents[ei];
+                const Vector2 sp = starScreenPos(ev);
+                const bool isHov = (int(ei) == hoveredStarIdx);
+                const auto toC = sim::speciesSpec(ev.toSpecies).lifeViewColor;
+                const Color fillCol{toC.r, toC.g, toC.b, isHov ? (unsigned char)255 : (unsigned char)235};
+                Color rimCol{245, 245, 255, 255};
+                if (ev.kind == sim::EvolutionEventKind::Mutation) {
+                    const auto frC = sim::speciesSpec(ev.fromSpecies).lifeViewColor;
+                    rimCol = {frC.r, frC.g, frC.b, 255};
+                } else if (ev.kind == sim::EvolutionEventKind::Abiogenesis) {
+                    rimCol = {120, 248, 255, 255};
+                } else {
+                    rimCol = {255, 226, 118, 255}; // Golden rim for player-dispensed!
+                }
+                drawStarIcon(sp, isHov ? 10.5f : 7.2f, fillCol, rimCol, ev.germinated());
+            }
+            if (hoveredStarIdx >= 0) {
+                const auto& ev = evoEvents[hoveredStarIdx];
+                const auto toC = sim::speciesSpec(ev.toSpecies).lifeViewColor;
+                const char* header = (ev.kind == sim::EvolutionEventKind::Mutation)
+                    ? TextFormat("MUTATION: %s -> %s", sim::speciesSpec(ev.fromSpecies).name, sim::speciesSpec(ev.toSpecies).name)
+                    : (ev.kind == sim::EvolutionEventKind::Abiogenesis)
+                    ? TextFormat("ABIOGENESIS: Plastic -> %s", sim::speciesSpec(ev.toSpecies).name)
+                    : TextFormat("DISPENSED: %s", sim::speciesSpec(ev.toSpecies).name);
+                const std::string bodyStr = (ev.body != 0 && bodyLookup.count(ev.body))
+                    ? ("World: " + bodyLookup[ev.body]->name)
+                    : "World: Open Space";
+                const std::string createdStr = (ev.kind == sim::EvolutionEventKind::PlayerDispensed)
+                    ? ("Placed:     t=" + std::to_string(ev.createdTick))
+                    : ("Created:    t=" + std::to_string(ev.createdTick));
+                const std::string germStr = ev.germinated()
+                    ? ("Germinated: t=" + std::to_string(ev.germinateTick))
+                    : "Germinated: -- (dormant)";
+                const int cardW = std::max({width(header, 15), width(bodyStr.c_str(), 13),
+                                            width(createdStr.c_str(), 13), width(germStr.c_str(), 13)}) + 18;
+                const int cardH = 74;
+                const int cx = std::clamp(int(mouse.x) + 14, Sidebar + 6, screenWidth - cardW - 8);
+                const int cy = std::clamp(int(mouse.y) - cardH - 10, 8, screenHeight - Strip - cardH - 8);
+                DrawRectangle(cx, cy, cardW, cardH, Color{10, 16, 30, 242});
+                DrawRectangleLinesEx({float(cx), float(cy), float(cardW), float(cardH)}, 1.5f, Color{toC.r, toC.g, toC.b, 240});
+                label(header, cx + 9, cy + 6, Color{toC.r, toC.g, toC.b, 255}, 15);
+                label(bodyStr.c_str(), cx + 9, cy + 24, TextMain, 13);
+                label(createdStr.c_str(), cx + 9, cy + 39, TextMuted, 13);
+                label(germStr.c_str(), cx + 9, cy + 54, ev.germinated() ? Color{130, 232, 152, 255} : Color{232, 188, 112, 255}, 13);
+            }
+            EndScissorMode();
+        }
+
+        // Isotherm contour lines + labels (visible in both Normal and Thermal views when enabled).
+        if (showIsotherms) {
+            auto isothermBand = [](float t) -> int {
+                if (t < -100.f) return int(std::floor((t + 100.f) / 50.f));
+                if (t < 100.f)  return int(std::floor((t + 100.f) / 10.f));
+                if (t < 1000.f) return 20 + int(std::floor((t - 100.f) / 50.f));
+                return 38 + int(std::floor((t - 1000.f) / 250.f));
+            };
+            auto isothermBoundaryTemp = [](int b) -> int {
+                if (b <= 0)  return -100 + b * 50;
+                if (b <= 20) return -100 + b * 10;
+                if (b <= 38) return 100 + (b - 20) * 50;
+                return 1000 + (b - 38) * 250;
+            };
+
+            const Vector2 tl = GetScreenToWorld2D({float(Sidebar), 0.f}, camera);
+            const Vector2 br = GetScreenToWorld2D({float(screenWidth), float(screenHeight - Strip)}, camera);
+            const int stepW = std::clamp(int(std::ceil(5.0f / std::max(0.12f, camera.zoom))), 2, 24);
+            const int wx0 = std::max(0, (int(std::floor(tl.x)) / stepW) * stepW);
+            const int wy0 = std::max(0, (int(std::floor(tl.y)) / stepW) * stepW);
+            const int wx1 = std::min(grid.width() - 1, int(std::ceil(br.x)));
+            const int wy1 = std::min(grid.height() - 1, int(std::ceil(br.y)));
+            const int gw = std::max(0, (wx1 - wx0) / stepW + 1);
+            const int gh = std::max(0, (wy1 - wy0) / stepW + 1);
+            if (gw >= 2 && gh >= 2 && gw * gh <= 160000) {
+                static std::vector<float> sumT;
+                static std::vector<int> cntT;
+                static std::vector<float> smoothT;
+                static std::vector<int> bandG;
+                const std::size_t nCells = static_cast<std::size_t>(gw) * static_cast<std::size_t>(gh);
+                sumT.assign(nCells, 0.f);
+                cntT.assign(nCells, 0);
+
+                const auto& pool = simulation.particles();
+                auto accumLayer = [&](const sim::ChunkGrid& layer, sim::Vec2 disp) {
+                    if (!layer.occupiedCount()) return;
+                    layer.regions([&](const sim::ChunkGrid::Region& r) {
+                        if (!r.count || r.gasCount == r.count) return;
+                        const float rx0 = float(r.x + layer.offset.x) + disp.x;
+                        const float ry0 = float(r.y + layer.offset.y) + disp.y;
+                        if (rx0 + 64.f < float(wx0) || rx0 > float(wx1) ||
+                            ry0 + 64.f < float(wy0) || ry0 > float(wy1)) return;
+                        for (int row = 0; row < sim::ChunkGrid::ChunkSize; ++row) {
+                            const float py = ry0 + float(row);
+                            const int gy = int(std::floor((py - float(wy0)) / float(stepW)));
+                            if (gy < 0 || gy >= gh) continue;
+                            for (auto bits = r.rows[row]; bits; bits &= bits - 1) {
+                                const int col = std::countr_zero(bits);
+                                const sim::Material m = r.materials[row * sim::ChunkGrid::ChunkSize + col];
+                                if (sim::isGas(m)) continue;
+                                const float px = rx0 + float(col);
+                                const int gx = int(std::floor((px - float(wx0)) / float(stepW)));
+                                if (gx < 0 || gx >= gw) continue;
+                                if (const auto* p = pool.get(r.cells[row * sim::ChunkGrid::ChunkSize + col])) {
+                                    const std::size_t idx = static_cast<std::size_t>(gy) * gw + gx;
+                                    sumT[idx] += p->temperature;
+                                    ++cntT[idx];
+                                }
+                            }
+                        }
+                    });
+                };
+                accumLayer(grid.free, {});
+                for (const auto& g : simulation.field().grids) {
+                    accumLayer(*g.local, interpolate ? g.displayOffset() : sim::Vec2{});
+                }
+
+                // 1-pass 3x3 smoothing over occupied matter cells for clean contour curves
+                smoothT.assign(nCells, 0.f);
+                bandG.assign(nCells, std::numeric_limits<int>::min());
+                for (int gy = 0; gy < gh; ++gy) {
+                    for (int gx = 0; gx < gw; ++gx) {
+                        const std::size_t idx = static_cast<std::size_t>(gy) * gw + gx;
+                        if (cntT[idx] == 0) continue;
+                        float sVal = (sumT[idx] / float(cntT[idx])) * 4.f;
+                        float wVal = 4.f;
+                        for (int dy = -1; dy <= 1; ++dy) {
+                            const int ny = gy + dy;
+                            if (ny < 0 || ny >= gh) continue;
+                            for (int dx = -1; dx <= 1; ++dx) {
+                                if (dx == 0 && dy == 0) continue;
+                                const int nx = gx + dx;
+                                if (nx < 0 || nx >= gw) continue;
+                                const std::size_t nIdx = static_cast<std::size_t>(ny) * gw + nx;
+                                if (cntT[nIdx] == 0) continue;
+                                const float wt = (dx == 0 || dy == 0) ? 2.f : 1.f;
+                                sVal += (sumT[nIdx] / float(cntT[nIdx])) * wt;
+                                wVal += wt;
+                            }
+                        }
+                        const float tVal = sVal / wVal;
+                        smoothT[idx] = tVal;
+                        bandG[idx] = isothermBand(tVal);
+                    }
+                }
+
+                BeginScissorMode(Sidebar, 0, screenWidth - Sidebar, screenHeight - Strip);
+                struct IsoLabel { float sx, sy; int tempC; };
+                std::vector<IsoLabel> labels;
+                const float thick = std::clamp(camera.zoom * 0.45f, 1.5f, 2.5f);
+                auto emitEdge = [&](float wxA, float wyA, float wxB, float wyB, int b1, int b2, int parity) {
+                    const Vector2 p1 = GetWorldToScreen2D({wxA, wyA}, camera);
+                    const Vector2 p2 = GetWorldToScreen2D({wxB, wyB}, camera);
+                    const Color col = (parity & 1) ? Color{255, 255, 255, 235} : Color{12, 16, 26, 235};
+                    const Color bg  = (parity & 1) ? Color{12, 16, 26, 150}    : Color{255, 255, 255, 130};
+                    DrawLineEx(p1, p2, thick + 1.2f, bg);
+                    DrawLineEx(p1, p2, thick, col);
+                    if (labels.size() < 26) {
+                        const float mx = (p1.x + p2.x) * 0.5f;
+                        const float my = (p1.y + p2.y) * 0.5f;
+                        bool clear = true;
+                        for (const auto& l : labels) {
+                            const float dx = mx - l.sx, dy = my - l.sy;
+                            if (dx * dx + dy * dy < 68.f * 68.f) { clear = false; break; }
+                        }
+                        if (clear) {
+                            labels.push_back({mx, my, isothermBoundaryTemp(std::max(b1, b2))});
+                        }
+                    }
+                };
+                for (int gy = 0; gy < gh; ++gy) {
+                    for (int gx = 0; gx < gw; ++gx) {
+                        const std::size_t idx = static_cast<std::size_t>(gy) * gw + gx;
+                        const int b0 = bandG[idx];
+                        if (b0 == std::numeric_limits<int>::min()) continue;
+                        const float cxW = float(wx0 + gx * stepW);
+                        const float cyW = float(wy0 + gy * stepW);
+                        if (gx + 1 < gw) {
+                            const int bR = bandG[idx + 1];
+                            if (bR != std::numeric_limits<int>::min() && bR != b0) {
+                                emitEdge(cxW + float(stepW), cyW, cxW + float(stepW), cyW + float(stepW), b0, bR, gx + gy);
+                            }
+                        }
+                        if (gy + 1 < gh) {
+                            const int bD = bandG[idx + gw];
+                            if (bD != std::numeric_limits<int>::min() && bD != b0) {
+                                emitEdge(cxW, cyW + float(stepW), cxW + float(stepW), cyW + float(stepW), b0, bD, gx + gy + 1);
+                            }
+                        }
+                    }
+                }
+                for (const auto& l : labels) {
+                    const char* txt = TextFormat("%dC", l.tempC);
+                    const int tw = width(txt, 13);
+                    const int lx = int(l.sx) - tw / 2;
+                    const int ly = int(l.sy) - 7;
+                    DrawRectangle(lx - 3, ly - 1, tw + 6, 15, Color{10, 14, 24, 210});
+                    DrawRectangleLinesEx({float(lx - 3), float(ly - 1), float(tw + 6), 15.f}, 1.f, Color{230, 236, 248, 170});
+                    label(txt, lx, ly, Color{250, 252, 255, 255}, 13);
+                }
+                EndScissorMode();
+            }
+        }
+
         // Chronite field circles and multiplier labels in Temperature view.
         if (temperatureView && simulation.hasChronite()) {
             BeginScissorMode(Sidebar, 0, screenWidth - Sidebar, screenHeight - Strip);
@@ -1312,7 +1762,10 @@ int main() {
                 DrawCircleLinesV(pos, rPx, Fade(pulse, 0.85f));
                 if (rPx > 3.f) DrawCircleLinesV(pos, rPx - 1.f, Fade(pulse, 0.35f));
                 DrawCircleV(pos, std::max(2.5f, camera.zoom * 0.65f), pulse);
-                const char* tag = TextFormat("%.6gx", f.scale);
+                const float gcmNow = simulation.globalChroniteMultiplier();
+                const char* tag = f.useGcm
+                    ? TextFormat("%.4gx (GCM=%.2gx)", f.scale, gcmNow)
+                    : TextFormat("%.6gx", f.scale);
                 const int tw = width(tag, 16);
                 const int lx = int(pos.x) + 8, ly = int(pos.y) - 9;
                 DrawRectangle(lx - 4, ly - 2, tw + 8, 20, Color{10, 14, 28, 205});
@@ -1384,6 +1837,10 @@ int main() {
                 if (allowed && (erasing || (!sign && !palette.pushing() && !palette.stopping() && !palette.planetTool() && !palette.meteorTool() && !palette.cometTool() && !palette.boulderTool() && !palette.crystalTool() && !palette.soapBubbleActive() && !palette.isLifeCategory() && !palette.thermalSign() && !palette.pressureSign() && !palette.windTool() && !shift && painting))) {
                     brush.stroke(simulation, palette.paintMaterial(), erasing, cellX, cellY, brushRadius, palette.mixing(),palette.paintOrigin(),palette.photonTool(),
                                  palette.setTemperatureTool(),palette.targetTemperature(),palette.photonWeight(),palette.fusedSelected(),palette.photonBeam());
+                    if (!erasing && !palette.mixing() && !palette.photonTool() && !palette.setTemperatureTool() &&
+                        sim::isSeedMaterial(palette.paintMaterial())) {
+                        simulation.recordPlayerDispense(cellX, cellY, palette.paintMaterial());
+                    }
                     if(!erasing && paused && palette.setTemperatureTool()) simulation.updatePhases();
                     stroked = true;
                 }
@@ -1458,6 +1915,43 @@ int main() {
         }
         palette.draw(screenWidth, screenHeight, sparkle);
         sidebar(simulation, brushRadius, screenHeight, paused || editing,brush.shape);
+        // Global Chronite Multiplier (GCM) readout above sidebar checkboxes when Chronite exists in the world
+        if (simulation.hasChronite()) {
+            const float gcmNow = simulation.globalChroniteMultiplier();
+            const float gcmY = (views.current == View::Life) ? float(screenHeight - 224) : float(screenHeight - 196);
+            const Rectangle gcmRect{14.f, gcmY, float(Sidebar - 28), 32.f};
+            DrawRectangleRec(gcmRect, Color{16, 22, 38, 240});
+            DrawRectangleLinesEx(gcmRect, 1.f, Color{96, 86, 168, 200});
+            label(TextFormat("GCM: %.2fx", gcmNow), int(gcmRect.x) + 8, int(gcmRect.y) + 4, Color{168, 154, 255, 255}, 15);
+            // Log-scale indicator bar from 0.2x (left) -> 1.0x (center) -> 5.0x (right)
+            const float barX = gcmRect.x + 8.f, barY = gcmRect.y + 22.f, barW = gcmRect.width - 16.f;
+            DrawRectangle(int(barX), int(barY), int(barW), 4, PanelEdge);
+            const float midX = barX + barW * 0.5f;
+            DrawRectangle(int(midX), int(barY) - 1, 1, 6, TextMuted);
+            const float norm = std::clamp(float(std::log(gcmNow) / std::log(5.0)), -1.f, 1.f);
+            const float dotX = barX + barW * (0.5f + 0.5f * norm);
+            DrawCircle(int(dotX), int(barY) + 2, 3.5f, Color{182, 166, 255, 255});
+        }
+        // Show Migrations checkbox (visible in Life View) right above Show Isotherms
+        if (views.current == View::Life) {
+            const Rectangle migRect{14.f, float(screenHeight - 186), float(Sidebar - 28), 24.f};
+            const bool migHover = pointInRect(mouse, migRect);
+            DrawRectangleRec(migRect, (showMigrations || migHover) ? Color{32, 54, 78, 255} : PanelEdge);
+            const Rectangle box{migRect.x + 6.f, migRect.y + 5.f, 14.f, 14.f};
+            DrawRectangleLinesEx(box, 1.5f, showMigrations ? Accent : TextMuted);
+            if (showMigrations) DrawRectangleRec({box.x + 3.f, box.y + 3.f, 8.f, 8.f}, Accent);
+            label("SHOW MIGRATIONS", int(migRect.x) + 26, int(migRect.y) + 4, (showMigrations || migHover) ? Accent : TextMuted, 15);
+        }
+        // Show Isotherms checkbox above Scenarios on the left sidebar
+        {
+            const Rectangle isoRect{14.f, float(screenHeight - 158), float(Sidebar - 28), 24.f};
+            const bool isoHover = pointInRect(mouse, isoRect);
+            DrawRectangleRec(isoRect, (showIsotherms || isoHover) ? Color{32, 54, 78, 255} : PanelEdge);
+            const Rectangle box{isoRect.x + 6.f, isoRect.y + 5.f, 14.f, 14.f};
+            DrawRectangleLinesEx(box, 1.5f, showIsotherms ? Accent : TextMuted);
+            if (showIsotherms) DrawRectangleRec({box.x + 3.f, box.y + 3.f, 8.f, 8.f}, Accent);
+            label("SHOW ISOTHERMS", int(isoRect.x) + 26, int(isoRect.y) + 4, (showIsotherms || isoHover) ? Accent : TextMuted, 15);
+        }
         scenarios.draw(screenWidth,screenHeight);
         views.draw(screenHeight);
         if (showTimings) timings.display(screenWidth - 266);
@@ -1494,10 +1988,14 @@ int main() {
                         label("x", int(closeBtn.x) + 5, int(closeBtn.y), TextMuted, 16);
                         if (leftPress && pointInRect(mouse, closeBtn)) pinnedOrganismId = 0;
                     }
-                    label(info->maxAge > 0
-                              ? TextFormat("Size %d px   Age %d/%dt", info->bodyCount, info->age, info->maxAge)
-                              : TextFormat("Size %d px   Age %dt", info->bodyCount, info->age),
-                          cx + 10, cy + 29, TextMuted, 14);
+                    label(info->mutationChance > 0
+                              ? (info->maxAge > 0
+                                  ? TextFormat("Size %d px  Age %d/%dt  Mut %u%%", info->bodyCount, info->age, info->maxAge, unsigned(info->mutationChance))
+                                  : TextFormat("Size %d px  Age %dt  Mut %u%%", info->bodyCount, info->age, unsigned(info->mutationChance)))
+                              : (info->maxAge > 0
+                                  ? TextFormat("Size %d px   Age %d/%dt", info->bodyCount, info->age, info->maxAge)
+                                  : TextFormat("Size %d px   Age %dt", info->bodyCount, info->age)),
+                          cx + 10, cy + 29, info->mutationChance > 0 ? Color{242, 178, 255, 255} : TextMuted, 14);
                     int ry = cy + 49;
                     for (std::uint8_t ri = 0; ri < spec.requirementCount; ++ri) {
                         const auto& req = spec.requirements[ri];
@@ -1522,6 +2020,33 @@ int main() {
                         ? TextFormat("Metab: %s | Seed %dt", metabLabel, info->reproTimer)
                         : TextFormat("Metab: %s | Mature", metabLabel);
                     label(statusLine, cx + 10, ry + 6, TextMuted, 14);
+                }
+            } else if (lifeView && overWorld && !debugMenuOpen && !wasEditing) {
+                // In Life View, hovering over a seed/spore shows its live germination criteria!
+                const Vector2 cursor = GetScreenToWorld2D(mouse, camera);
+                const int wx = int(std::floor(cursor.x)), wy = int(std::floor(cursor.y));
+                if (const auto sinfo = simulation.inspectSeed(wx, wy)) {
+                    const auto spec = sim::speciesSpec(sinfo->targetSpecies);
+                    const int cardW = 296;
+                    const int cardH = 82 + int(sinfo->criterionCount) * 20;
+                    const int cx = std::clamp(int(mouse.x + 14.f), Sidebar + 8, screenWidth - cardW - 8);
+                    const int cy = std::clamp(int(mouse.y + 14.f), 8, screenHeight - Strip - cardH - 8);
+                    DrawRectangle(cx, cy, cardW, cardH, Color{14, 19, 31, 242});
+                    const Color spCol{spec.lifeViewColor.r, spec.lifeViewColor.g, spec.lifeViewColor.b, 255};
+                    DrawRectangleLinesEx({float(cx), float(cy), float(cardW), float(cardH)}, 1.5f, spCol);
+                    label(TextFormat("%s -> %s", materialName(sinfo->seedMaterial), spec.name), cx + 10, cy + 7, spCol, 17);
+                    label(TextFormat("Germination criteria   (%.1f C)", sinfo->temperature), cx + 10, cy + 28, TextMuted, 13);
+                    int ry = cy + 47;
+                    for (std::uint8_t ci = 0; ci < sinfo->criterionCount; ++ci) {
+                        const auto& cr = sinfo->criteria[ci];
+                        label(cr.label, cx + 10, ry, TextMain, 14);
+                        const char* st = cr.met ? "OK" : "NO";
+                        label(st, cx + cardW - width(st, 14) - 10, ry,
+                              cr.met ? Color{115, 235, 135, 255} : Color{255, 130, 110, 255}, 14);
+                        ry += 20;
+                    }
+                    label(sinfo->allMet ? "Status: Germinating..." : "Status: Dormant (waiting for criteria)",
+                          cx + 10, ry + 4, sinfo->allMet ? Color{115, 235, 135, 255} : TextMuted, 13);
                 }
             }
         }

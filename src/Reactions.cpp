@@ -879,6 +879,40 @@ const std::array<ReactionRule, RxCount>& makeReactionTable() {
                 },
             },
         };
+        t[RxIronRustWater] = ReactionRule{
+            .id = RxIronRustWater,
+            .name = "Iron + Water slow corrosion -> Rust",
+            .primary = Material::Iron,
+            .chancePerMille = 2,
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::Transform,
+                .matA = Material::Rust,
+                .detachFused = false,
+            },
+            .reagent1 = {
+                .match = ReagentMatch::Exact,
+                .material = Material::Water,
+                .radius = 1,
+                .outcome = { .kind = ReactionOutcomeKind::Keep },
+            },
+        };
+        t[RxIronRustChlorine] = ReactionRule{
+            .id = RxIronRustChlorine,
+            .name = "Iron + Chlorine corrosion -> Rust",
+            .primary = Material::Iron,
+            .chancePerMille = 8,
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::Transform,
+                .matA = Material::Rust,
+                .detachFused = false,
+            },
+            .reagent1 = {
+                .match = ReagentMatch::Exact,
+                .material = Material::Chlorine,
+                .radius = 2,
+                .outcome = { .kind = ReactionOutcomeKind::Erase },
+            },
+        };
 
         return t;
     }();
@@ -1387,10 +1421,17 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
         return false;
     }
 
-    // 1c. Non-living Leaf/Fungus decays -> Rot; Rot decomposes -> Soil; Seeds/Spores germinate or rot if crowded!
-    if ((particle.material == Material::Leaf || particle.material == Material::Fungus) && particle.lifeId == 0 && particle.pendingReaction < 0) {
+    // 1c. Non-living Leaf/Petal/Fungus/Wood decays -> Rot; Rot decomposes -> Soil; Seeds/Spores germinate or rot if crowded!
+    if ((particle.material == Material::Leaf || particle.material == Material::Fungus ||
+         particle.material == Material::BlackPetal || particle.material == Material::WhitePetal ||
+         particle.material == Material::FlowerPetal) &&
+        particle.lifeId == 0 && particle.pendingReaction < 0) {
         particle.pendingReaction = RxLeafRot;
         particle.countdown = 600 + int(rng_() % 601U);
+    } else if (particle.material == Material::Wood && particle.lifeId == 0 && particle.pendingReaction < 0) {
+        // Dead wood decays much more slowly than leaves (~3600-6600 ticks) before turning into Rot.
+        particle.pendingReaction = RxLeafRot;
+        particle.countdown = 3600 + int(rng_() % 3001U);
     } else if (particle.material == Material::Rot && particle.pendingReaction < 0) {
         particle.pendingReaction = RxRotToSoil;
         particle.countdown = 900 + int(rng_() % 701U);
@@ -1398,7 +1439,13 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
     } else if ((particle.material == Material::MethanSpore || particle.material == Material::ThermoSpore ||
                 particle.material == Material::SerpSpore   || particle.material == Material::CarbSpore ||
                 particle.material == Material::CryoSpore   || particle.material == Material::BurrowerEgg ||
-                particle.material == Material::VineSeed    || particle.material == Material::CoreSpore) && particle.lifeId == 0) {
+                particle.material == Material::VineSeed    || particle.material == Material::CoreSpore ||
+                particle.material == Material::BlackDaisySeed || particle.material == Material::WhiteDaisySeed ||
+                particle.material == Material::RedFlowerSeed || particle.material == Material::OrangeFlowerSeed ||
+                particle.material == Material::YellowFlowerSeed || particle.material == Material::GreenFlowerSeed ||
+                particle.material == Material::BlueFlowerSeed || particle.material == Material::PurpleFlowerSeed ||
+                particle.material == Material::PodSeed || particle.material == Material::BalloonSpore ||
+                particle.material == Material::PlastSpore) && particle.lifeId == 0) {
         // Check every 8 ticks (< SleepTicks=24) so active spores never sleep mid-germination!
         if (((tickCount_ + static_cast<std::uint64_t>(handle)) & 7U) == 0U) {
             const int px = particle.x(), py = particle.y();
@@ -1413,6 +1460,17 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
             else if (m == Material::BurrowerEgg) { targetSp = SpeciesId::Burrower;      minT = -25.0f; maxT = 70.0f; }
             else if (m == Material::VineSeed)    { targetSp = SpeciesId::DeepVine;      minT = -70.0f; maxT = 90.0f; }
             else if (m == Material::CoreSpore)   { targetSp = SpeciesId::CoreEater;     minT = -40.0f; maxT = 420.0f; }
+            else if (m == Material::BlackDaisySeed)   { targetSp = SpeciesId::BlackDaisy;   minT = -30.0f; maxT = 80.0f; }
+            else if (m == Material::WhiteDaisySeed)   { targetSp = SpeciesId::WhiteDaisy;   minT = -30.0f; maxT = 80.0f; }
+            else if (m == Material::RedFlowerSeed)    { targetSp = SpeciesId::RedFlower;    minT = -20.0f; maxT = 65.0f; }
+            else if (m == Material::OrangeFlowerSeed) { targetSp = SpeciesId::OrangeFlower; minT = -15.0f; maxT = 55.0f; }
+            else if (m == Material::YellowFlowerSeed) { targetSp = SpeciesId::YellowFlower; minT = 10.0f;  maxT = 120.0f; }
+            else if (m == Material::GreenFlowerSeed)  { targetSp = SpeciesId::GreenFlower;  minT = -20.0f; maxT = 65.0f; }
+            else if (m == Material::BlueFlowerSeed)   { targetSp = SpeciesId::BlueFlower;   minT = -20.0f; maxT = 50.0f; }
+            else if (m == Material::PurpleFlowerSeed) { targetSp = SpeciesId::PurpleFlower; minT = -110.0f; maxT = 25.0f; }
+            else if (m == Material::PodSeed)          { targetSp = SpeciesId::PitcherPod;   minT = -15.0f; maxT = 60.0f; }
+            else if (m == Material::BalloonSpore)     { targetSp = SpeciesId::Balloon;      minT = -80.0f; maxT = 120.0f; }
+            else if (m == Material::PlastSpore)       { targetSp = SpeciesId::Plastivore;   minT = -30.0f; maxT = 75.0f; }
 
             const bool tempOk = (particle.temperature >= minT && particle.temperature <= maxT);
             bool groundOk = false, envOk = false;
@@ -1434,7 +1492,7 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
                 if (m == Material::SerpSpore || m == Material::CarbSpore) {
                     groundOk = hasNear(2, [](const Particle& q) { return q.material == Material::Basalt || q.material == Material::Olivine; });
                 } else if (m == Material::ThermoSpore) {
-                    groundOk = hasNear(2, [](const Particle& q) { return q.material == Material::Sulfur || isTreeGround(q.material); });
+                    groundOk = hasNear(4, [](const Particle& q) { return q.material == Material::Sulfur; });
                 } else if (m == Material::CoreSpore) {
                     groundOk = hasNear(2, [](const Particle& q) { return isTreeGround(q.material) || isCoreMetal(q.material); });
                 } else if (m == Material::VineSeed) {
@@ -1442,6 +1500,19 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
                     if (groundOk && hasNear(2, [](const Particle& q) {
                         return q.lifeId != 0 && static_cast<SpeciesId>(q.lifeSpecies) == SpeciesId::DeepVine;
                     })) groundOk = false;
+                } else if (m == Material::PurpleFlowerSeed) {
+                    groundOk = hasNear(2, [](const Particle& q) {
+                        return isTreeGround(q.material) || q.material == Material::Ice || q.material == Material::SolidAmmonia;
+                    });
+                } else if (m == Material::YellowFlowerSeed) {
+                    groundOk = hasNear(2, [](const Particle& q) { return isTreeGround(q.material) || q.material == Material::Sulfur; });
+                } else if (m == Material::OrangeFlowerSeed) {
+                    groundOk = hasNear(2, [](const Particle& q) { return isTreeGround(q.material) || (q.material == Material::Wood && q.lifeId == 0); });
+                } else if (m == Material::PlastSpore) {
+                    groundOk = hasNear(4, [](const Particle& q) {
+                        return q.lifeId == 0 && q.solidGroup == 0 && q.membraneId == 0 &&
+                               (q.material == Material::Plastic || q.material == Material::Soap);
+                    });
                 } else {
                     groundOk = hasNear(2, [](const Particle& q) { return isTreeGround(q.material); });
                 }
@@ -1459,15 +1530,140 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
                     envOk = hasNear(12, [](const Particle& q) { return q.material == Material::Nitrogen || q.material == Material::Ammonia; });
                 } else if (m == Material::VineSeed) {
                     envOk = hasNear(14, [](const Particle& q) { return isFreeGas(q); });
+                } else if (m == Material::BlackDaisySeed || m == Material::WhiteDaisySeed ||
+                           m == Material::RedFlowerSeed || m == Material::OrangeFlowerSeed ||
+                           m == Material::YellowFlowerSeed || m == Material::GreenFlowerSeed ||
+                           m == Material::BlueFlowerSeed || m == Material::PurpleFlowerSeed) {
+                    const bool hasAtmo = hasNear(12, [&](const Particle& q) {
+                        return isFreeGas(q) || (m == Material::PurpleFlowerSeed &&
+                                                (q.material == Material::LiquidAmmonia || q.material == Material::SolidAmmonia));
+                    });
+                    const bool crowded = hasNear(2, [](const Particle& q) {
+                        const auto sp = static_cast<SpeciesId>(q.lifeSpecies);
+                        return q.lifeId != 0 && (sp == SpeciesId::BlackDaisy || sp == SpeciesId::WhiteDaisy || isRainbowFlower(sp));
+                    });
+                    const bool foodOk = (m != Material::OrangeFlowerSeed) || hasNear(14, [](const Particle& q) {
+                        return q.lifeId == 0 && (q.material == Material::Wood || q.material == Material::Rot);
+                    });
+                    envOk = hasAtmo && !crowded && foodOk;
+                } else if (m == Material::PodSeed) {
+                    const bool hasAtmo = hasNear(12, [](const Particle& q) { return isFreeGas(q); });
+                    const bool crowded = hasNear(3, [](const Particle& q) {
+                        return q.lifeId != 0 && static_cast<SpeciesId>(q.lifeSpecies) == SpeciesId::PitcherPod;
+                    });
+                    envOk = hasAtmo && !crowded;
+                } else if (m == Material::BalloonSpore) {
+                    bool exposed = false;
+                    for (int dy = -1; dy <= 1 && !exposed; ++dy) {
+                        for (int dx = -1; dx <= 1 && !exposed; ++dx) {
+                            if (dx == 0 && dy == 0) continue;
+                            const int nx = particle.x() + dx, ny = particle.y() + dy;
+                            if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                            const ParticleHandle nh = planetoid_.grid.at(nx, ny);
+                            if (!nh) { exposed = true; break; }
+                            if (const auto* nq = particles_.get(nh); nq && isGas(nq->material) && nq->membraneId == 0) { exposed = true; break; }
+                        }
+                    }
+                    // Also check 3 px of clear headroom radially upward so balloons don't sprout under overhangs/mushrooms!
+                    bool headroom = exposed;
+                    if (headroom) {
+                        const FieldSample g = gravityAt(float(particle.x()) + 0.5f, float(particle.y()) + 0.5f);
+                        float ux = 0.0f, uy = -1.0f;
+                        if (g.strength > 0.0f) {
+                            const float gm = std::max(1e-4f, std::hypot(g.x, g.y));
+                            ux = -g.x / gm; uy = -g.y / gm;
+                        }
+                        for (int step = 2; step <= 4; ++step) {
+                            const int hx = particle.x() + int(std::lround(ux * float(step)));
+                            const int hy = particle.y() + int(std::lround(uy * float(step)));
+                            if (!planetoid_.grid.inBounds(hx, hy)) { headroom = false; break; }
+                            if (const ParticleHandle hh = planetoid_.grid.at(hx, hy)) {
+                                const auto* hq = particles_.get(hh);
+                                if (!hq || !isGas(hq->material) || hq->membraneId != 0) { headroom = false; break; }
+                            }
+                        }
+                    }
+                    const bool hasNonH2 = headroom && hasNear(14, [](const Particle& q) {
+                        return isGas(q.material) && q.membraneId == 0 && q.material != Material::Hydrogen;
+                    });
+                    const bool crowded = hasNear(10, [](const Particle& q) {
+                        return q.lifeId != 0 && static_cast<SpeciesId>(q.lifeSpecies) == SpeciesId::Balloon;
+                    });
+                    envOk = hasNonH2 && !crowded;
+                } else if (m == Material::PlastSpore) {
+                    bool exposed = false;
+                    for (int dy = -1; dy <= 1 && !exposed; ++dy) {
+                        for (int dx = -1; dx <= 1 && !exposed; ++dx) {
+                            if (dx == 0 && dy == 0) continue;
+                            const int nx = px + dx, ny = py + dy;
+                            if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                            const ParticleHandle nh = planetoid_.grid.at(nx, ny);
+                            if (!nh) { exposed = true; break; }
+                            if (const auto* nq = particles_.get(nh); nq && isGas(nq->material) && nq->membraneId == 0) { exposed = true; break; }
+                        }
+                    }
+                    const bool crowded = hasNear(3, [](const Particle& q) {
+                        return q.lifeId != 0 && static_cast<SpeciesId>(q.lifeSpecies) == SpeciesId::Plastivore;
+                    });
+                    envOk = exposed && !crowded;
                 } else {
                     // BurrowerEgg & CoreSpore wake up anywhere on suitable ground/temp!
                     envOk = true;
                 }
             }
             if (tempOk && groundOk && envOk) {
-                if (particle.aux0 <= 0) particle.aux0 = 4 + int(rng_() % 4U);
-                if (--particle.aux0 <= 0) return sproutFromSeed(handle, targetSp);
-                planetoid_.grid.layer(particle.owner).disturb(particle.local.x, particle.local.y);
+                // 0.29.1 Competitive / overpopulation suppression for the 4 low-requirement generalists
+                // (BlackDaisy, WhiteDaisy, PitcherPod, Balloon): when rarer specialist seeds or specialist
+                // species are present on the same planetoid, suppress generalist germination so diverse
+                // ecosystems (like Eden over 100k ticks) aren't monocultured by generalists — while
+                // leaving Daisyworld (which has no specialists) completely unaffected!
+                const bool isGeneralist = (m == Material::BlackDaisySeed || m == Material::WhiteDaisySeed ||
+                                           m == Material::PodSeed || m == Material::BalloonSpore);
+                bool suppressed = false;
+                if (isGeneralist) {
+                    const bool nearRarerSpore = hasNear(18, [](const Particle& q) {
+                        return isSeedMaterial(q.material) &&
+                               q.material != Material::BlackDaisySeed && q.material != Material::WhiteDaisySeed &&
+                               q.material != Material::PodSeed && q.material != Material::BalloonSpore;
+                    });
+                    const std::uint64_t hereBody = exclusiveBodyAt(particle.x(), particle.y());
+                    int ownCount = 0;
+                    int specialistOrgs = 0;
+                    for (const auto& o : organisms_) {
+                        if (!o.alive || o.body.empty()) continue;
+                        const auto* op = particles_.get(o.body[0]);
+                        if (!op) continue;
+                        const bool sameWorld = (hereBody != 0)
+                            ? (exclusiveBodyAt(op->x(), op->y()) == hereBody)
+                            : ((op->x() - particle.x()) * (op->x() - particle.x()) +
+                               (op->y() - particle.y()) * (op->y() - particle.y()) <= 64 * 64);
+                        if (!sameWorld) continue;
+                        if (o.species == targetSp) {
+                            ++ownCount;
+                        } else if (o.species != SpeciesId::BlackDaisy && o.species != SpeciesId::WhiteDaisy &&
+                                   o.species != SpeciesId::PitcherPod && o.species != SpeciesId::Balloon) {
+                            ++specialistOrgs;
+                        }
+                    }
+                    if (nearRarerSpore || specialistOrgs > 0) {
+                        const int cap = (m == Material::BalloonSpore) ? 7 : 9;
+                        if (nearRarerSpore && ownCount >= 2) {
+                            suppressed = true;
+                        } else if (specialistOrgs > 0 && ownCount >= cap) {
+                            suppressed = true;
+                        } else {
+                            int skipPct = 0;
+                            if (nearRarerSpore) skipPct = std::max(skipPct, 92);
+                            if (ownCount >= 4) skipPct = std::max(skipPct, std::min(97, 72 + (ownCount - 4) * 6));
+                            if (skipPct > 0 && int(rng_() % 100U) < skipPct) suppressed = true;
+                        }
+                    }
+                }
+                if (!suppressed) {
+                    if (particle.aux0 <= 0) particle.aux0 = 4 + int(rng_() % 4U);
+                    if (--particle.aux0 <= 0) return sproutFromSeed(handle, targetSp);
+                    planetoid_.grid.layer(particle.owner).disturb(particle.local.x, particle.local.y);
+                }
             } else if (particle.aux0 > 0) {
                 if (particle.aux0 < 8) ++particle.aux0;
             }
@@ -1567,7 +1763,7 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
                 }
                 if (tooClose) {
                     particle.aux0 = 0;
-                    if (++particle.aux1 >= 18) return rotSeed();
+                    if (++particle.aux1 >= 120) return rotSeed();
                     planetoid_.grid.layer(particle.owner).disturb(particle.local.x, particle.local.y);
                     return false;
                 }

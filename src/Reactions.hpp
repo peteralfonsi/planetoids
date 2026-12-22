@@ -96,6 +96,8 @@ enum ReactionId : std::int16_t {
     RxEthanolAutoIgnite= 75, // Ethanol (>=365 C) + O2 -> Fire(->CO2/Steam)
     RxGasEthanolBurn   = 76, // Fire/Plasma + GaseousEthanol + O2 -> Fire(->CO2/Steam)
     RxYeastSporeBurn   = 77, // Fire/Plasma + YeastSpore -> Carbon/Fire (destroys spore)
+    RxIronRustWater    = 78, // Iron + Water -> Rust (slow corrosion, Water kept)
+    RxIronRustChlorine = 79, // Iron + Chlorine -> Rust (corrosive gas consumed)
     RxCount
 };
 

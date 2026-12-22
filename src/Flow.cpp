@@ -80,7 +80,8 @@ bool Simulation::tryTangentialSearch(ParticleHandle handle, Particle& particle, 
             if (!isLiquid(m) && !isSolid(m) && m != Material::Clay &&
                 properties(m).density < ownDensity && isFloatingSurfacePowder(px, py)) {
                 const auto* p = particles_.get(fastLayer->at(px - fastOx, py - fastOy));
-                return p && p->solidGroup == 0;
+                return p && p->solidGroup == 0 && p->membraneId == 0 &&
+                       !(p->lifeId != 0 && static_cast<SpeciesId>(p->lifeSpecies) == SpeciesId::Balloon);
             }
             return false;
         }
@@ -91,7 +92,9 @@ bool Simulation::tryTangentialSearch(ParticleHandle handle, Particle& particle, 
         if (isFreeGas(*p)) return true;
         if (powder) return isLiquidLike(*p);
         return !isLiquidLike(*p) && !isSolid(p->material) && p->material != Material::Clay &&
-               p->solidGroup == 0 && properties(p->material).density < ownDensity &&
+               p->solidGroup == 0 && p->membraneId == 0 &&
+               !(p->lifeId != 0 && static_cast<SpeciesId>(p->lifeSpecies) == SpeciesId::Balloon) &&
+               properties(p->material).density < ownDensity &&
                isFloatingSurfacePowder(px, py);
     };
     if (mode == SearchMode::Surface && std::none_of(NeighborOffsets.begin(), NeighborOffsets.end(), [&](auto offset) {

@@ -71,6 +71,7 @@ Vec2 Simulation::debrisAcceleration(float x,float y,int* dominant) const {
 }
 
 void Simulation::advanceDebris(ParticleHandle h,Particle& p) {
+    if (p.lifeId != 0 || p.membraneId != 0) return;
     auto a=debrisAcceleration(p.x()+.5f,p.y()+.5f);
     if (repelledByGravity(p.material)) { a.x=-a.x; a.y=-a.y; }
     p.vx+=a.x;

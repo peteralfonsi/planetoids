@@ -63,6 +63,10 @@ void Simulation::popMembrane(Membrane& m) {
             p->membraneShell = false;
             p->blockedTicks = 0;
             if (isShell) {
+                if (m.ephemeral && (rng_() % 100U) < 95U) {
+                    eraseAt(p->x(), p->y());
+                    continue;
+                }
                 const float dx = float(p->x()) - m.cx;
                 const float dy = float(p->y()) - m.cy;
                 const float d = std::max(1.0f, std::hypot(dx, dy));
@@ -632,12 +636,13 @@ void Simulation::tryNucleateMembranes() {
         if (emptyNeighbors == 0) continue;
 
         const auto pr = pressure_.sample(px, py);
-        const float windMag = std::hypot(pr.vx, pr.vy) + std::abs(pr.p) * 0.05f;
+        const float windMag = std::hypot(pr.vx, pr.vy) + std::abs(pr.p) * 0.28f;
         const bool airborne = (p->vx * p->vx + p->vy * p->vy > 0.04f) || (emptyNeighbors >= 3);
-        // Scattered/airborne soap (e.g. blown by wind) forms bubbles MUCH more readily than calm ground pools!
+        // Scattered/airborne soap (e.g. blown by wind or biological seed-puff pressure bursts)
+        // forms bubbles MUCH more readily than calm ground pools!
         const int chance = airborne
-            ? (240 + int(std::min(250.0f, windMag * 100.0f)))
-            : (int(st.spontaneousPerMille) + int(std::min(140.0f, windMag * 45.0f)));
+            ? (260 + int(std::min(300.0f, windMag * 110.0f)))
+            : (int(st.spontaneousPerMille) + int(std::min(220.0f, windMag * 65.0f)));
         if (int(rng_() % 1000U) >= chance) continue;
 
         // Measure local puddle depth inward from the surface along gravity (or opposite openDir)
@@ -718,6 +723,19 @@ void Simulation::tryNucleateMembranes() {
         {
             int o = field().owner(px, py);
             if (o < 0) o = field().owner(cx, cy);
+            if (o < 0) {
+                float bestD2 = 1e18f;
+                for (int gi = 0; gi < int(field().grids.size()); ++gi) {
+                    const auto& gg = field().grids[gi];
+                    const float dx = float(cx) - float(gg.center.x);
+                    const float dy = float(cy) - float(gg.center.y);
+                    const float boxR = std::max(gg.inner(), float(gg.rail.range)) + 16.0f;
+                    if (std::max(std::abs(dx), std::abs(dy)) <= boxR) {
+                        const float d2 = dx * dx + dy * dy;
+                        if (d2 < bestD2) { bestD2 = d2; o = gi; }
+                    }
+                }
+            }
             m.originBody = (o >= 0 && o < int(field().grids.size())) ? field().grids[o].body : 0ULL;
         }
 
@@ -834,6 +852,93 @@ void Simulation::tryNucleateMembranes() {
     }
 }
 
+bool Simulation::launchBioBubble(int cx, int cy, float vx, float vy, std::uint64_t originBody,
+                                 const std::vector<Material>& cargoMats, float tempC) {
+    if (membranes_.size() >= 64) return false;
+    auto& grid = planetoid_.grid;
+    const int r = 4;
+    const auto ring = makeRingOffsets(r);
+    // Verify clear launch volume for the soap ring (allow empty or free gas).
+    for (Cell off : ring) {
+        const int wx = cx + off.x, wy = cy + off.y;
+        if (!grid.inBounds(wx, wy)) return false;
+        if (const ParticleHandle occ = grid.at(wx, wy)) {
+            const auto* q = particles_.get(occ);
+            if (!q || !isFreeGas(*q)) return false;
+        }
+    }
+    Membrane m{};
+    m.id = nextMembraneId_++;
+    if (nextMembraneId_ == 0) nextMembraneId_ = 1;
+    m.material = Material::Soap;
+    m.cx = float(cx);
+    m.cy = float(cy);
+    m.radius = r;
+    m.vx = vx;
+    m.vy = vy;
+    m.squishAngle = std::atan2(vy, vx);
+    m.aspect = 1.14f; // Launch stretch along cannon trajectory!
+    m.wanderAngle = m.squishAngle;
+    m.originBody = originBody;
+    m.ephemeral = true;
+
+    // Spawn the watertight Soap shell ring
+    for (Cell off : ring) {
+        const int wx = cx + off.x, wy = cy + off.y;
+        displaceFreeGasAt(wx, wy, Material::Soap);
+        if (grid.at(wx, wy)) continue;
+        if (!spawn(Material::Soap, wx, wy)) continue;
+        const ParticleHandle sh = grid.at(wx, wy);
+        if (auto* sp = particles_.get(sh)) {
+            if (sp->owner != -1) grid.transfer(*sp, sh, -1);
+            sp->membraneId = m.id;
+            sp->membraneShell = true;
+            sp->temperature = std::clamp(tempC, -5.0f, 80.0f);
+            sp->vx = sp->vy = sp->motionX = sp->motionY = 0.0f;
+            m.shell.push_back(sh);
+        }
+    }
+    if (m.shell.size() < 12) {
+        popMembrane(m);
+        return false;
+    }
+    m.initialShellCount = m.shell.size();
+    m.conservedShellMass = m.shell.size();
+
+    // Load seeds/spores inside the bubble as zero-G cargo (stamped with originBody!)
+    constexpr Cell cargoSlots[5] = {{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+    int slotIdx = 0;
+    for (Material cm : cargoMats) {
+        if (slotIdx >= 5) break;
+        const int wx = cx + cargoSlots[slotIdx].x;
+        const int wy = cy + cargoSlots[slotIdx].y;
+        ++slotIdx;
+        if (!grid.inBounds(wx, wy)) continue;
+        if (const ParticleHandle occ = grid.at(wx, wy)) {
+            const auto* q = particles_.get(occ);
+            if (!q || !isFreeGas(*q)) continue;
+            displaceFreeGasAt(wx, wy, cm);
+            if (grid.at(wx, wy)) continue;
+        }
+        if (spawn(cm, wx, wy)) {
+            const ParticleHandle ch = grid.at(wx, wy);
+            if (auto* cp = particles_.get(ch)) {
+                if (cp->owner != -1) grid.transfer(*cp, ch, -1);
+                cp->membraneId = m.id;
+                cp->membraneShell = false;
+                cp->temperature = tempC;
+                cp->vx = cp->vy = cp->motionX = cp->motionY = 0.0f;
+                if (isSeedMaterial(cm) && originBody != 0) seedOrigins_[ch] = {originBody, tickCount_, 0, 0};
+                m.cargo.push_back(ch);
+            }
+        }
+    }
+    hasMembraneLiquid_ = true;
+    membranes_.push_back(std::move(m));
+    ++visualRevision_;
+    return true;
+}
+
 void Simulation::updateMembranes() {
     if (hasMembraneLiquid_ && (tickCount_ % 16ULL) == 0ULL) {
         tryNucleateMembranes();
@@ -938,19 +1043,39 @@ void Simulation::updateMembranes() {
         if (st.buoyant) {
             const FieldSample g = gravityAt(m.cx, m.cy);
             if (g.strength > 0.0f) {
-                const int o = field().owner(cx, cy);
+                // Find the body whose gravity well contains this bubble using Chebyshev box distance
+                // matching GravityGrid::rail.range (a square, so diagonal corners reach sqrt(2)*range!).
+                int o = field().owner(cx, cy);
+                if (o < 0 || o >= int(field().grids.size())) {
+                    float bestD2 = 1e18f;
+                    for (int gi = 0; gi < int(field().grids.size()); ++gi) {
+                        const auto& gg = field().grids[gi];
+                        const float dx = m.cx - float(gg.center.x);
+                        const float dy = m.cy - float(gg.center.y);
+                        const float boxR = std::max(gg.inner(), float(gg.rail.range)) + 16.0f;
+                        if (std::max(std::abs(dx), std::abs(dy)) <= boxR) {
+                            const float d2 = dx * dx + dy * dy;
+                            if (d2 < bestD2) { bestD2 = d2; o = gi; }
+                        }
+                    }
+                }
                 const std::uint64_t currentBody =
                     (o >= 0 && o < int(field().grids.size())) ? field().grids[o].body : 0ULL;
-                foreignPlanet =
-                    (currentBody != 0ULL && m.originBody != 0ULL && currentBody != m.originBody);
+                // Any bubble entering a planetoid other than its origin (including open-space bubbles
+                // with originBody == 0) settles downward and lands cleanly instead of bouncing!
+                foreignPlanet = (currentBody != 0ULL && currentBody != m.originBody);
                 const float gm = std::max(1e-4f, std::hypot(g.x, g.y));
                 const float gx = g.x / gm, gy = g.y / gm;
                 const float sway = 0.012f * std::sin(float(m.age + int(m.id * 17U)) * 0.07f);
                 if (foreignPlanet) {
                     // On a planetoid OTHER than its planet of origin: no longer buoyant —
-                    // gently drift downward to land and deliver its cargo!
-                    m.vx += gx * 0.015f - gy * sway;
-                    m.vy += gy * 0.015f + gx * sway;
+                    // match a fraction of the foreign body's orbital motion and settle firmly
+                    // downward so cargo bubbles reliably land and pop on orbiting moons!
+                    const auto& fg = field().grids[o];
+                    const float bodyVx = fg.velocity.x * 0.001f;
+                    const float bodyVy = fg.velocity.y * 0.001f;
+                    m.vx += gx * 0.042f - gy * sway + (bodyVx - m.vx) * 0.14f;
+                    m.vy += gy * 0.042f + gx * sway + (bodyVy - m.vy) * 0.14f;
                 } else {
                     // On its home planetoid (or open-space bubble): buoyant upward float with playful sway!
                     m.vx += -gx * 0.016f + gy * sway;
@@ -983,15 +1108,27 @@ void Simulation::updateMembranes() {
                     }
                 }
 
-                // Subtle steering pull toward the nearest foreign planetoid.
+                // Subtle steering pull toward the nearest foreign planetoid, plus a gentle
+                // outward push while still inside our home planetoid's outer gravity shell
+                // so bubbles cleanly escape instead of oscillating at the inner() boundary!
                 float bestScore = 0.0f;
                 float pullX = 0.0f, pullY = 0.0f;
+                bool nearHomeOuter = false;
                 for (const auto& gg : field().grids) {
-                    if (gg.body == 0ULL || gg.body == m.originBody) continue;
+                    if (gg.body == 0ULL) continue;
                     const Vec2 pos = gg.origin();
                     const float dx = pos.x - m.cx;
                     const float dy = pos.y - m.cy;
                     const float dist = std::max(16.0f, std::hypot(dx, dy));
+                    if (gg.body == m.originBody) {
+                        if (dist < gg.outer()) {
+                            nearHomeOuter = true;
+                            const float esc = 0.010f * (1.0f - dist / std::max(1.0f, gg.outer()));
+                            m.vx -= (dx / dist) * (0.005f + esc);
+                            m.vy -= (dy / dist) * (0.005f + esc);
+                        }
+                        continue;
+                    }
                     const float score = (gg.mass() + 1500.0f) / (dist * dist);
                     if (score > bestScore) {
                         bestScore = score;
@@ -1004,9 +1141,13 @@ void Simulation::updateMembranes() {
                     m.vy += pullY * 0.007f;
                 }
 
-                const Vec2 acc = debrisAcceleration(m.cx, m.cy);
-                m.vx += acc.x * 0.16f;
-                m.vy += acc.y * 0.16f;
+                // Only apply outer-shell gravitational pull when clear of home planetoid's outer shell,
+                // so home gravity never pulls an escaping bubble back into the inner() boundary!
+                if (!nearHomeOuter) {
+                    const Vec2 acc = debrisAcceleration(m.cx, m.cy);
+                    m.vx += acc.x * 0.16f;
+                    m.vy += acc.y * 0.16f;
+                }
                 m.vx *= 0.986f;
                 m.vy *= 0.986f;
                 const float spd = std::hypot(m.vx, m.vy);
@@ -1039,6 +1180,12 @@ void Simulation::updateMembranes() {
                 m.carryX -= float(stepX);
                 m.carryY -= float(stepY);
             } else {
+                // On a foreign planetoid, pop cleanly on first contact with ground/life instead of
+                // bouncing/scraping across organisms or blocking moving planets!
+                if (foreignPlanet && m.age > 25) {
+                    popMembrane(m);
+                    continue;
+                }
                 // Try sliding along X or Y individually before bouncing.
                 bool slid = false;
                 if (stepX != 0 && tryShiftMembrane(m, stepX, 0)) {
@@ -1052,8 +1199,7 @@ void Simulation::updateMembranes() {
                 }
                 if (!slid) {
                     const float impactSpd = std::hypot(m.vx, m.vy);
-                    if (impactSpd > 1.35f * st.strength ||
-                        (foreignPlanet && m.age > 40 && (impactSpd > 0.45f || (rng_() % 5U) == 0U))) {
+                    if (impactSpd > 1.35f * st.strength) {
                         popMembrane(m);
                         continue;
                     }

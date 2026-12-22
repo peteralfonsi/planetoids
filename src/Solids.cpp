@@ -287,7 +287,7 @@ bool Simulation::tryShiftSolidCluster(SolidCluster& cluster, int dx, int dy, flo
             if (!q) return false;
             if (groupIds.count(q->solidGroup)) continue;
             if (q->solidGroup != 0) {
-                if (groupIdx.size() >= 16) return false;
+                if (groupIdx.size() >= 128) return false;
                 bool foundOther = false;
                 for (std::size_t oi = 0; oi < solidClusters_.size(); ++oi) {
                     if (solidClusters_[oi].id == q->solidGroup) {
@@ -300,7 +300,7 @@ bool Simulation::tryShiftSolidCluster(SolidCluster& cluster, int dx, int dy, flo
                 if (!foundOther) return false;
                 continue;
             }
-            const bool displaceable = isFreeGas(*q) ||
+            const bool displaceable = (isGas(q->material) && q->membraneId == 0) ||
                 (isLiquidLike(*q) && properties(q->material).density < meanDensity);
             if (!displaceable) return false;
         }
@@ -786,11 +786,11 @@ void Simulation::updateSolids() {
             if (++c.quietTicks >= 10) { c.asleep = true; c.sleepRevision = planetoid_.grid.revision(); }
             continue;
         }
-        // Damp 1-pixel back-and-forth oscillation between mutually touching chunks.
+        // Damp 1-pixel back-and-forth oscillation between mutually touching chunks (without sleeping in mid-air!).
         if (c.oscCount >= 2 && dx == -c.lastShiftX && dy == -c.lastShiftY) {
             c.motionX *= 0.25f;
             c.motionY *= 0.25f;
-            if (++c.quietTicks >= 8) { c.asleep = true; c.sleepRevision = planetoid_.grid.revision(); }
+            c.oscCount = 0;
             continue;
         }
 
@@ -845,7 +845,7 @@ void Simulation::updateSolids() {
                 const ParticleHandle th = planetoid_.grid.at(nx, ny);
                 if (th) {
                     const auto* q = particles_.get(th);
-                    if (q && q->solidGroup != c.id && !isFreeGas(*q) &&
+                    if (q && q->solidGroup != c.id && !(isGas(q->material) && q->membraneId == 0) &&
                         !(isLiquidLike(*q) && properties(q->material).density < meanDensity)) {
                         supported = true;
                     }

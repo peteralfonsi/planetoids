@@ -277,7 +277,8 @@ void Simulation::emitRadiation() {
                     if (p->material == Material::Bremsstrahlite && p->countdown == 0) continue;
                     if (p->temperature > 150.0f || p->material == Material::Bremsstrahlite) sawHot = true;
                     const double ts = chunkInChronite ? double(timeScaleAt(p->x(), p->y())) : 1.0;
-                    const double localScale = chunkScale * ts;
+                    const double petalRadBoost = (p->material == Material::WhitePetal) ? 6.0 : 1.0;
+                    const double localScale = chunkScale * ts * petalRadBoost;
                     // Keep cool-to-warm objects at full photon frequency up to 500x so cooling/freezing
                     // is smooth; above 500x (multipliers in the thousands), gently consolidate into
                     // slightly higher-weight packets to avoid photon floods on large atmospheres.
@@ -423,7 +424,8 @@ void Simulation::emitRadiation() {
                     if (p->material == Material::Bremsstrahlite && p->countdown == 0) continue;
                     if (p->temperature > 150.0f || p->material == Material::Bremsstrahlite) sawHot = true;
                     const double ts = chunkInChronite ? double(timeScaleAt(p->x(), p->y())) : 1.0;
-                    const double localScale = chunkScale * ts;
+                    const double petalRadBoost = (p->material == Material::WhitePetal) ? 6.0 : 1.0;
+                    const double localScale = chunkScale * ts * petalRadBoost;
                     const double chanceMult = (ts <= 500.0) ? ts : 500.0 * std::sqrt(ts / 500.0);
                     const double chanceLocalScale = chunkScale * chanceMult;
                     double chance = 0.0;
@@ -809,11 +811,32 @@ void Simulation::advanceRadiation() {
             // Cryolite absorbs photons without warming, just as it discards
             // conductive and impact heat.
             if(matter->material==Material::Cryolite) { removed=true; break; }
+            // High-energy photon (above IR: wavelength < 700 nm) striking free Plastic has a 33%
+            // chance to photolyze it into a BalloonSpore instead of heating up!
+            if (matter->material == Material::Plastic && matter->lifeId == 0 && p.wavelength < 700.0f &&
+                (radiationRng_() % 3U) == 0U) {
+                matter->material = Material::BalloonSpore;
+                matter->mass = defaultParticleMass(Material::BalloonSpore);
+                planetoid_.grid.layer(matter->owner).replace(matter->local.x, matter->local.y, mh, Material::BalloonSpore);
+                planetoid_.grid.disturb(x, y, matter->owner);
+                const std::uint64_t bodyId = exclusiveBodyAt(x, y);
+                const int evIdx = recordEvolutionEvent(EvolutionEventKind::Abiogenesis, x, y,
+                                                       SpeciesId::None, SpeciesId::Balloon, false);
+                seedOrigins_[mh] = {bodyId, tickCount_, 0, 0, evIdx};
+                ++visualRevision_;
+                removed = true;
+                break;
+            }
             const double heatCapacity=capacity(*matter);
             const double initialEnergy=p.energy();
+            // Black Daisy petals act as selective solar collectors: amplify short-wavelength
+            // starlight/visible/UV (< 2500 nm) while absorbing ambient planetary thermal IR
+            // (>= 2500 nm) at exact 1.0x so they never self-heat in darkness!
+            const double effectiveEnergy=(matter->material==Material::BlackPetal && p.wavelength < 2500.0f)
+                ? (initialEnergy * 3.5) : initialEnergy;
             const float before=matter->temperature;
             const double room=heatCapacity*(MaxTemperature-before);
-            const double requested=std::min(initialEnergy,std::max(0.,room));
+            const double requested=std::min(effectiveEnergy,std::max(0.,room));
             float after=float(double(before)+requested/heatCapacity);
             // Temperature is stored as float: round down if necessary so the
             // actual increase never exceeds the energy carried by the photon.
@@ -828,6 +851,9 @@ void Simulation::advanceRadiation() {
                 if (after > 150.0f) {
                     auto& l = planetoid_.grid.layer(matter->owner);
                     l.setHotThermal(matter->local.x, matter->local.y, true);
+                }
+                if (!organisms_.empty()) {
+                    creditPlastivorePhoton(x, y, float(absorbed));
                 }
             }
             const double remaining=std::max(0.,initialEnergy-absorbed);

@@ -16,6 +16,7 @@ struct ToolEditor {
     bool bubbleModeDraft=false;
     bool photonBeamDraft=false;
     bool photosynthDraft=false;
+    bool chroniteGcmDraft=false;
     int sizeDraft=3;
     int worldCellX=0, worldCellY=0;
     Vector2 origin{};
@@ -60,7 +61,7 @@ struct ToolEditor {
 
     void open(int which,const Palette& palette,const sim::Simulation& world,Vector2 mouse) {
         kind=which; focus=0; selectAll=true; invalid=false; draggingSlider=false;
-        const float h = which==2 ? 236.f : (which==5 || which==6 || which==7 || which==9) ? 192.f : 142.f;
+        const float h = which==2 ? 236.f : (which==5 || which==6 || which==7 || which==9 || which==13) ? 192.f : 142.f;
         origin={std::clamp(mouse.x,Sidebar+8.f,GetScreenWidth()-368.f),
                 std::clamp(mouse.y-h,8.f,GetScreenHeight()-Strip-(h-2.f))};
         if(kind==1) draft[0]=TextFormat("%.2f",palette.targetTemperature());
@@ -84,6 +85,7 @@ struct ToolEditor {
             photosynthDraft=world.photosynthesisEnabled(plantSpecies());
         } else if(kind==13) {
             draft[0]=TextFormat("%.6g",world.chroniteDefaultScale());
+            chroniteGcmDraft=world.chroniteDefaultUseGcm();
         } else {
             draft[0]=TextFormat("%.12g",world.settings().photonWavelength);
             draft[1]=TextFormat("%.6g",palette.photonWeight());
@@ -93,13 +95,15 @@ struct ToolEditor {
     void openChroniteWorld(int wx,int wy,const sim::Simulation& world,Vector2 mouse) {
         kind=14; focus=0; selectAll=true; invalid=false; draggingSlider=false;
         worldCellX=wx; worldCellY=wy;
-        const float h = 142.f;
+        const float h = 192.f;
         origin={std::clamp(mouse.x,Sidebar+8.f,GetScreenWidth()-368.f),
                 std::clamp(mouse.y-h,8.f,GetScreenHeight()-Strip-(h-2.f))};
         const auto hCell = world.planetoid().grid.at(wx, wy);
         const auto* p = world.particles().get(hCell);
         const float cur = (p && p->material == sim::Material::Chronite)
             ? world.chroniteScaleOf(hCell) : world.chroniteDefaultScale();
+        chroniteGcmDraft = (p && p->material == sim::Material::Chronite)
+            ? world.chroniteUseGcmOf(hCell) : world.chroniteDefaultUseGcm();
         draft[0]=TextFormat("%.6g",cur);
     }
     bool parse(int i,double& value) const {
@@ -142,8 +146,8 @@ struct ToolEditor {
         else if(kind==3) world.setBremsstrahliteWeight(a);
         else if(kind==4) palette.setMeteorCount(int(a));
         else if(kind==9) { world.setPhosphorWavelength(a); world.setPhosphorWeight(b); }
-        else if(kind==13) world.setChroniteDefaultScale(float(a));
-        else if(kind==14) world.setChroniteScaleAt(worldCellX, worldCellY, float(a));
+        else if(kind==13) { world.setChroniteDefaultScale(float(a)); world.setChroniteDefaultUseGcm(chroniteGcmDraft); }
+        else if(kind==14) { world.setChroniteScaleAt(worldCellX, worldCellY, float(a)); world.setChroniteUseGcmAt(worldCellX, worldCellY, chroniteGcmDraft); }
         else { world.setPhotonWavelength(a); palette.setPhotonWeight(b); palette.setPhotonBeam(photonBeamDraft); }
         kind=0; return true;
     }
@@ -180,6 +184,9 @@ struct ToolEditor {
             if(click && CheckCollisionPointRec(mouse, rect(18, 144, 152, 28))) photonBeamDraft = false;
             if(click && CheckCollisionPointRec(mouse, rect(182, 144, 152, 28))) photonBeamDraft = true;
         }
+        if(kind==13 || kind==14) {
+            if(click && CheckCollisionPointRec(mouse, rect(18, 92, 316, 28))) chroniteGcmDraft = !chroniteGcmDraft;
+        }
         if(click && CheckCollisionPointRec(mouse,rect(18,48+focus*48,316,28))) { selectAll=true; }
         else if(click) for(int i=0;i<fields();++i)
             if(CheckCollisionPointRec(mouse,rect(18,48+i*48,316,28))) { focus=i; selectAll=true; invalid=false; }
@@ -200,12 +207,12 @@ struct ToolEditor {
             else if(!draft[focus].empty()) draft[focus].pop_back();
             selectAll=false; invalid=false;
         }
-        const int buttonY = kind==2 ? 195 : (fields()==2 || isShapeTool()) ? 151 : 103;
+        const int buttonY = kind==2 ? 195 : (fields()==2 || isShapeTool() || kind==13 || kind==14) ? 151 : 103;
         if(IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER) ||
            (click && CheckCollisionPointRec(mouse,rect(244,float(buttonY),90,27)))) apply(palette,world);
     }
     void draw() const {
-        const int height = kind==2 ? 232 : (fields()==2 || isShapeTool() || isSoapTool()) ? 188 : 140;
+        const int height = kind==2 ? 232 : (fields()==2 || isShapeTool() || isSoapTool() || kind==13 || kind==14) ? 188 : 140;
         DrawRectangleRec(rect(0,0,360,float(height)),Panel);
         DrawRectangleLinesEx(rect(0,0,360,float(height)),1,Accent);
         const char* title = kind==1?"SET TEMPERATURE":kind==3?"BREMSSTRAHLITE":kind==4?"METEOR SHOWER":kind==5?"BOULDER TOOL":kind==6?"CRYSTAL TOOL":kind==7?"SOAP DISPENSER":kind==8?"SPONGE CAPACITY":kind==9?"PHOSPHOR":kind==10?"GRASS OPTIONS":kind==11?"TREE OPTIONS":kind==12?"MOSS OPTIONS":kind==13?"CHRONITE":kind==14?"CHRONITE FIELD":"PHOTON";
@@ -286,8 +293,17 @@ struct ToolEditor {
                 label("ISOTROPIC", int(isoBtn.x)+28, int(isoBtn.y)+4, !photonBeamDraft ? Accent : TextMuted, 18);
                 label("BEAM 10 deg", int(beamBtn.x)+22, int(beamBtn.y)+4, photonBeamDraft ? Accent : TextMuted, 18);
             }
+            if(kind==13 || kind==14) {
+                const auto cb = rect(18, 92, 316, 28);
+                DrawRectangleRec(cb, PanelEdge);
+                if(chroniteGcmDraft) DrawRectangleLinesEx(cb, 1.5f, Accent);
+                const auto box = rect(26, 98, 16, 16);
+                DrawRectangleLinesEx(box, 1.5f, chroniteGcmDraft ? Accent : TextMuted);
+                if(chroniteGcmDraft) DrawRectangle(int(box.x)+3, int(box.y)+3, 10, 10, Accent);
+                label("Multiply by GCM (global cycle)", int(cb.x)+32, int(cb.y)+5, chroniteGcmDraft ? TextMain : TextMuted, 16);
+            }
         }
-        const int buttonY = kind==2 ? 195 : (fields()==2 || isShapeTool() || isSoapTool()) ? 151 : 103;
+        const int buttonY = kind==2 ? 195 : (fields()==2 || isShapeTool() || isSoapTool() || kind==13 || kind==14) ? 151 : 103;
         DrawRectangleRec(rect(244,float(buttonY),90,27),PanelEdge);
         label("APPLY",int(origin.x)+255,int(origin.y)+buttonY+4,Accent,18);
         label(invalid?"Invalid value":"Enter to apply",int(origin.x)+18,int(origin.y)+buttonY+5,invalid?Color{255,140,140,255}:TextMuted,16);

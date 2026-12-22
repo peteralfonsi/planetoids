@@ -88,6 +88,9 @@ struct FeatureSpec {
     bool caves = false;
     bool boulders = false;
     bool quartzCrystals = false;
+    bool soapLakes = false;
+    bool ethanolPools = false;
+    bool sulfurDeposits = false;
     Material ringMaterial = Material::Sand;
 };
 
@@ -533,6 +536,9 @@ PlanetRecipe makePlanetRecipe(std::mt19937& rng, bool isMoon, float maxMass = 10
     rec.features.caves             = !isOcean && rec.tempRegime != TempRegime::Molten && (rng() % 100U < 30U);
     rec.features.boulders          = !isOcean && rec.tempRegime != TempRegime::Molten && (rng() % 100U < 50U);
     rec.features.quartzCrystals    = !isOcean && rec.tempRegime != TempRegime::Molten && (rng() % 100U < 13U);
+    rec.features.soapLakes         = rec.tempRegime == TempRegime::Standard && (rng() % 100U < 32U);
+    rec.features.ethanolPools      = rec.tempRegime == TempRegime::Standard && !isOcean && (rng() % 100U < 14U);
+    rec.features.sulfurDeposits    = !isOcean && (rng() % 100U < 22U);
     rec.features.dustRing          = allowRings && !isMoon && (rng() % 100U < 15U);
     if (rec.features.dustRing) {
         constexpr Material ringMats[] = {
@@ -1047,6 +1053,98 @@ void buildPlanetInto(Simulation& world, const PlanetRecipe& rec, Cell c, std::mt
                 }
                 crystalBases.push_back(base);
                 break;
+            }
+        }
+    }
+
+    // 3b. Soap Lakes (~32% of temperate worlds): shallow surface basins filled with Soap liquid.
+    if (rec.features.soapLakes && radius >= 18) {
+        const int lakeCount = 2 + int(rng() % 3U); // 2..4 soap lakes
+        for (int li = 0; li < lakeCount; ++li) {
+            const float ang0 = randRange(rng, 0.f, 2.f * std::numbers::pi_v<float>);
+            const float arcHalf = randRange(rng, 0.16f, 0.30f);
+            const float depth = randRange(rng, 4.5f, 7.0f);
+            for (int dy = -radius - 4; dy <= radius + 4; ++dy) {
+                for (int dx = -radius - 4; dx <= radius + 4; ++dx) {
+                    const float dist = std::hypot(float(dx), float(dy));
+                    if (dist < coreOuter + 3.0f) continue;
+                    const float a = std::atan2(float(dy), float(dx));
+                    float da = std::fmod(a - ang0 + 3.f * std::numbers::pi_v<float>, 2.f * std::numbers::pi_v<float>) - std::numbers::pi_v<float>;
+                    if (std::abs(da) > arcHalf) continue;
+                    const float landR = rockRadius * (1.0f + evalRelief(a));
+                    const float profile = std::cos((da / arcHalf) * (std::numbers::pi_v<float> * 0.5f));
+                    const float floorR = landR - depth * profile;
+                    if (dist >= floorR && dist <= landR + 0.5f) {
+                        const int wx = c.x + dx, wy = c.y + dy;
+                        if (!grid.inBounds(wx, wy)) continue;
+                        world.eraseAt(wx, wy);
+                        if (world.spawn(Material::Soap, wx, wy)) {
+                            if (std::abs(rec.temperature - AmbientTemperature) > 0.5f)
+                                world.setTemperature(wx, wy, rec.temperature);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3b2. Ethanol Pools (~14% of temperate rocky worlds, rarer than Soap Lakes):
+    //      compact shallow surface basins filled with Ethanol liquid.
+    if (rec.features.ethanolPools && radius >= 18) {
+        const int poolCount = 1 + int(rng() % 2U); // 1..2 ethanol pools
+        for (int li = 0; li < poolCount; ++li) {
+            const float ang0 = randRange(rng, 0.f, 2.f * std::numbers::pi_v<float>);
+            const float arcHalf = randRange(rng, 0.11f, 0.20f);
+            const float depth = randRange(rng, 3.2f, 5.2f);
+            for (int dy = -radius - 4; dy <= radius + 4; ++dy) {
+                for (int dx = -radius - 4; dx <= radius + 4; ++dx) {
+                    const float dist = std::hypot(float(dx), float(dy));
+                    if (dist < coreOuter + 3.0f) continue;
+                    const float a = std::atan2(float(dy), float(dx));
+                    float da = std::fmod(a - ang0 + 3.f * std::numbers::pi_v<float>, 2.f * std::numbers::pi_v<float>) - std::numbers::pi_v<float>;
+                    if (std::abs(da) > arcHalf) continue;
+                    const float landR = rockRadius * (1.0f + evalRelief(a));
+                    const float profile = std::cos((da / arcHalf) * (std::numbers::pi_v<float> * 0.5f));
+                    const float floorR = landR - depth * profile;
+                    if (dist >= floorR && dist <= landR + 0.3f) {
+                        const int wx = c.x + dx, wy = c.y + dy;
+                        if (!grid.inBounds(wx, wy)) continue;
+                        world.eraseAt(wx, wy);
+                        if (world.spawn(Material::Ethanol, wx, wy)) {
+                            if (std::abs(rec.temperature - AmbientTemperature) > 0.5f)
+                                world.setTemperature(wx, wy, rec.temperature);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3c. Surface Sulfur Deposits (~20% of rocky worlds): bright yellow crustal patches at the surface.
+    if (rec.features.sulfurDeposits && radius >= 16) {
+        const int patchCount = 2 + int(rng() % 4U); // 2..5 surface sulfur patches
+        for (int si = 0; si < patchCount; ++si) {
+            const float ang = randRange(rng, 0.f, 2.f * std::numbers::pi_v<float>);
+            const float landR = rockRadius * (1.0f + evalRelief(ang));
+            const int px = c.x + int(std::lround(std::cos(ang) * (landR - 1.5f)));
+            const int py = c.y + int(std::lround(std::sin(ang) * (landR - 1.5f)));
+            const float pRad = randRange(rng, 3.0f, 5.5f);
+            const int rInt = int(std::ceil(pRad));
+            for (int dy = -rInt; dy <= rInt; ++dy) {
+                for (int dx = -rInt; dx <= rInt; ++dx) {
+                    if (float(dx * dx + dy * dy) > pRad * pRad) continue;
+                    const int wx = px + dx, wy = py + dy;
+                    if (!grid.inBounds(wx, wy)) continue;
+                    const auto h = grid.at(wx, wy);
+                    if (!h) continue;
+                    const auto* q = pool.get(h);
+                    if (!q || isFreeGas(*q) || q->solidGroup != 0) continue;
+                    world.eraseAt(wx, wy);
+                    if (world.spawn(Material::Sulfur, wx, wy)) {
+                        if (std::abs(rec.temperature - AmbientTemperature) > 0.5f)
+                            world.setTemperature(wx, wy, rec.temperature);
+                    }
+                }
             }
         }
     }
@@ -1805,6 +1903,1719 @@ void Simulation::seedGasGiant(std::uint32_t seed) {
                     break;
                 }
             }
+        }
+    }
+}
+
+void Simulation::seedLivingPlanetoids(std::uint32_t seed) {
+    clearSpace();
+    if (!seed) seed = rng_();
+    std::cout << "Living Planetoids scenario seed: " << seed << '\n';
+    rng_.seed(seed);
+    std::mt19937 gen(seed ^ 0x51a7b3U);
+    nameRng_.seed(seed ^ 0xc91e4U);
+    setPhotosynthesisEnabled(SpeciesId::Tree, true);
+    setPhotosynthesisEnabled(SpeciesId::Grass, true);
+    setChroniteDefaultScale(150.0f);
+
+    const int w = planetoid_.grid.width(), h = planetoid_.grid.height();
+    const bool wide = std::min(w, h) >= 6000;
+    const int count = std::min(w, h) >= 1000 ? 10 : 3;
+
+    // Build life-friendly recipes: higher fraction of temperate/mild worlds with atmospheres,
+    // soil crusts, water oceans, soap lakes, and surface sulfur deposits.
+    std::vector<PlanetRecipe> recipes;
+    recipes.reserve(static_cast<std::size_t>(count));
+    for (int i = 0; i < count; ++i) {
+        PlanetRecipe rec = makePlanetRecipe(gen, false, wide ? 90000.f : 6000.f, wide);
+        if (rec.isGasGiant && (gen() % 100U) < 70U) {
+            rec = makePlanetRecipe(gen, false, wide ? 55000.f : 6000.f, false);
+            rec.isGasGiant = false;
+        }
+        if (!rec.isGasGiant) {
+            const unsigned clim = gen() % 100U;
+            if (clim < 62U) {
+                rec.tempRegime = TempRegime::Standard;
+                rec.temperature = randRange(gen, 6.f, 34.f);
+            } else if (clim < 82U) {
+                rec.tempRegime = TempRegime::Iceball;
+                rec.temperature = randRange(gen, -42.f, 2.f);
+            } else {
+                rec.tempRegime = TempRegime::Hot;
+                rec.temperature = randRange(gen, 42.f, 110.f);
+            }
+            if ((gen() % 100U) < 85U) {
+                rec.atmo.enabled = true;
+                const unsigned aRoll = gen() % 100U;
+                if (aRoll < 55U) {
+                    rec.atmo.primaries = {Material::Oxygen, Material::CO2, Material::Nitrogen};
+                    rec.atmo.weights = {0.40f, 0.35f, 0.25f};
+                } else if (aRoll < 80U) {
+                    rec.atmo.primaries = {Material::CO2, Material::Hydrogen, Material::Nitrogen};
+                    rec.atmo.weights = {0.45f, 0.30f, 0.25f};
+                } else {
+                    rec.atmo.primaries = {Material::Nitrogen, Material::Oxygen, Material::CO2};
+                    rec.atmo.weights = {0.45f, 0.30f, 0.25f};
+                }
+            }
+            if (rec.tempRegime == TempRegime::Standard && (gen() % 100U) < 68U) {
+                rec.crust.enabled = true;
+                rec.crust.land = Material::Soil;
+                rec.crust.thickness = std::max(rec.crust.thickness, 0.095f);
+            }
+            if (rec.tempRegime == TempRegime::Standard && (gen() % 100U) < 42U) {
+                rec.ocean.enabled = true;
+                rec.ocean.material = ((gen() % 100U) < 15U) ? Material::Brine : Material::Water;
+            }
+            rec.features.soapLakes = (rec.tempRegime == TempRegime::Standard && (gen() % 100U) < 45U);
+            rec.features.sulfurDeposits = (!rec.ocean.enabled && (gen() % 100U) < 35U);
+        }
+        if (!wide) {
+            rec.moonCount = 0;
+            rec.radius = std::min(rec.radius, 24);
+            rec.atmo.enabled = true;
+            if (rec.atmo.primaries.empty()) {
+                rec.atmo.primaries = {Material::Oxygen, Material::CO2, Material::Nitrogen};
+                rec.atmo.weights = {0.40f, 0.35f, 0.25f};
+            }
+        }
+        recipes.push_back(std::move(rec));
+    }
+
+    // Reserve slot 0 on wide systems for a Goldilocks Mini-Star + orbiting Chronite Daisyworld!
+    const bool spawnStarSystem = wide && count >= 4;
+    std::mt19937 positions(seed ^ 0x8431efU);
+    std::vector<Cell> sites;
+    std::vector<Cell> candidate;
+    for (int attempt = 0; attempt < 64 && int(sites.size()) < count; ++attempt) {
+        candidate.clear();
+        const int extra = std::min(2200, attempt * 110);
+        if (spawnStarSystem) candidate.push_back({w / 2, h / 2});
+        for (int trial = 0; trial < 1200 && int(candidate.size()) < count; ++trial) {
+            const std::size_t idx = candidate.size();
+            const bool host = recipes[idx].moonCount > 0;
+            const int margin = wide ? (host ? 680 : 240) : 32;
+            const int dx = std::min(w / 2 - margin, (host ? 2450 : 2900) + extra);
+            const int dy = std::min(h / 2 - margin, (host ? 1450 : 1850) + extra);
+            if (dx < 0 || dy < 0) break;
+            Cell c{w / 2 + std::uniform_int_distribution<int>(-dx, dx)(positions),
+                   h / 2 + std::uniform_int_distribution<int>(-dy, dy)(positions)};
+            bool clear = true;
+            for (std::size_t j = 0; j < candidate.size(); ++j) {
+                const bool otherHost = (j == 0 && spawnStarSystem) || recipes[j].moonCount > 0;
+                const int gap = wide
+                    ? (host && otherHost ? 1900 : (host || otherHost ? 1650 : 1220))
+                    : std::clamp(std::min(w, h) / 4, 72, 240);
+                if (std::hypot(float(c.x - candidate[j].x), float(c.y - candidate[j].y)) < float(gap)) {
+                    clear = false;
+                    break;
+                }
+            }
+            if (clear) candidate.push_back(c);
+        }
+        if (candidate.size() > sites.size()) sites = candidate;
+    }
+
+    struct SeedTarget {
+        Cell center;
+        int radius;
+        float temp;
+        bool hasOcean;
+        bool hasSulfur;
+        bool hasMetalCore;
+        bool hasChronite;
+        bool forceDaisy;
+        bool hasSoil;
+        bool hasMaficRock;
+        bool hasAtmo;
+    };
+    std::vector<SeedTarget> targets;
+    struct MoonPlacement { Cell primary; Cell moon; };
+    std::vector<MoonPlacement> moonPairs;
+
+    // Stage 1: Build Goldilocks Mini-Star at sites[0] (if wide) + all other primary worlds.
+    for (std::size_t i = 0; i < sites.size(); ++i) {
+        const Cell c = sites[i];
+        if (i == 0 && spawnStarSystem) {
+            // Compact Goldilocks Mini-Star: heavy Osmium core (r=14) + 4 Calorite photosphere lamps + Chronite 150x
+            for (int dy = -15; dy <= 15; ++dy) {
+                for (int dx = -15; dx <= 15; ++dx) {
+                    const int d2 = dx * dx + dy * dy;
+                    if (d2 > 15 * 15) continue;
+                    const Material m = (d2 <= 12 * 12) ? Material::Osmium : Material::Basalt;
+                    if (spawn(m, c.x + dx, c.y + dy)) setTemperature(c.x + dx, c.y + dy, 650.f);
+                }
+            }
+            for (int k = 0; k < 4; ++k) {
+                const float ang = (2.f * std::numbers::pi_v<float> * float(k)) / 4.f;
+                const int lx = c.x + int(std::lround(std::cos(ang) * 14.5f));
+                const int ly = c.y + int(std::lround(std::sin(ang) * 14.5f));
+                eraseAt(lx, ly);
+                if (spawn(Material::Calorite, lx, ly)) setTemperature(lx, ly, 1600.f);
+            }
+            eraseAt(c.x, c.y);
+            spawn(Material::Chronite, c.x, c.y);
+            continue;
+        }
+        const auto& rec = recipes[i];
+        buildPlanetInto(*this, rec, c, gen);
+        bool addChron = !rec.isGasGiant && (gen() % 100U) < 24U;
+        if (addChron) {
+            eraseAt(c.x, c.y);
+            spawn(Material::Chronite, c.x, c.y);
+        }
+        if (!rec.isGasGiant) {
+            const bool hasSoil = rec.crust.enabled && rec.crust.land == Material::Soil;
+            const bool hasMafic = (rec.crust.land == Material::Basalt || rec.crust.land == Material::Olivine ||
+                                   rec.baseRock == Material::Basalt || rec.baseRock == Material::Olivine);
+            targets.push_back({c, rec.radius, rec.temperature, rec.ocean.enabled,
+                               rec.features.sulfurDeposits, rec.core.style != CoreSpec::Style::None,
+                               addChron, false, hasSoil, hasMafic, rec.atmo.enabled});
+        }
+    }
+
+    updateSources();
+    std::vector<Cell> placedMoons;
+    if (wide) {
+        // Place 1 stable orbiting Chronite Daisyworld around the Goldilocks Mini-Star (well outside starInner, zero sibling perturbation!)
+        if (spawnStarSystem && !sites.empty()) {
+            const Cell starC = sites[0];
+            float starInner = 240.f;
+            for (const auto& g : planetoid_.field.grids) {
+                if (std::hypot(float(g.center.x - starC.x), float(g.center.y - starC.y)) < 60.f) {
+                    starInner = g.inner();
+                    break;
+                }
+            }
+            const float orbitDist = std::max(380.f, starInner + 150.f);
+            const float ang = randRange(gen, 0.f, 2.f * std::numbers::pi_v<float>);
+            const Cell pc{
+                std::clamp(starC.x + int(std::lround(std::cos(ang) * orbitDist)), 160, w - 160),
+                std::clamp(starC.y + int(std::lround(std::sin(ang) * orbitDist)), 160, h - 160)
+            };
+            PlanetRecipe orbRec = makePlanetRecipe(gen, true, 5200.f, false);
+            orbRec.isGasGiant = false;
+            orbRec.tempRegime = TempRegime::Standard;
+            orbRec.temperature = 16.f;
+            orbRec.crust.enabled = true;
+            orbRec.crust.land = Material::Soil;
+            orbRec.crust.thickness = 0.11f;
+            orbRec.atmo.enabled = true;
+            orbRec.atmo.primaries = {Material::Nitrogen, Material::Oxygen, Material::CO2};
+            orbRec.atmo.weights = {0.45f, 0.30f, 0.25f};
+            orbRec.ocean.enabled = false;
+            orbRec.features.soapLakes = true;
+            buildPlanetInto(*this, orbRec, pc, gen);
+            eraseAt(pc.x, pc.y);
+            spawn(Material::Chronite, pc.x, pc.y);
+            placedMoons.push_back(pc);
+            moonPairs.push_back({starC, pc});
+            targets.push_back({pc, orbRec.radius, orbRec.temperature, false, false, true, true, true, true, true, true});
+        }
+        // Standard moons for remaining primaries
+        for (std::size_t i = (spawnStarSystem ? 1 : 0); i < sites.size(); ++i) {
+            const auto& rec = recipes[i];
+            if (rec.moonCount <= 0) continue;
+            const Cell c = sites[i];
+            float hostMass = rec.targetMass, hostInner = float(rec.radius) * 2.2f + 100.f;
+            for (const auto& g : planetoid_.field.grids) {
+                if (std::hypot(float(g.center.x - c.x), float(g.center.y - c.y)) < 60.f) {
+                    hostMass = g.mass(); hostInner = g.inner(); break;
+                }
+            }
+            const float baseAngle = randRange(gen, 0.f, 2.f * std::numbers::pi_v<float>);
+            float orbitR = hostInner + 210.f;
+            for (int m = 0; m < rec.moonCount; ++m) {
+                const float maxMoonMass = std::min(9000.f, hostMass * 0.65f);
+                if (maxMoonMass < 1200.f) break;
+                PlanetRecipe moonRec = makePlanetRecipe(gen, true, maxMoonMass, false);
+                moonRec.tempRegime = TempRegime::Standard;
+                moonRec.temperature = randRange(gen, 8.f, 28.f);
+                moonRec.atmo.enabled = true;
+                moonRec.atmo.primaries = {Material::Oxygen, Material::CO2, Material::Nitrogen};
+                moonRec.atmo.weights = {0.40f, 0.35f, 0.25f};
+                moonRec.crust.enabled = true;
+                moonRec.crust.land = Material::Soil;
+                const float estMoonInner = std::max(120.f, 2.1f * std::sqrt(moonRec.targetMass) + 40.f);
+                orbitR = std::max(orbitR, hostInner + estMoonInner + 45.f);
+                if (orbitR > GravityGrid::outerRadius(hostInner) * 0.78f) break;
+                const float angle = baseAngle + (2.f * std::numbers::pi_v<float> * float(m)) / float(std::max(1, rec.moonCount));
+                const Cell mc{
+                    std::clamp(c.x + int(std::lround(std::cos(angle) * orbitR)), 160, w - 160),
+                    std::clamp(c.y + int(std::lround(std::sin(angle) * orbitR)), 160, h - 160)
+                };
+                bool clear = true;
+                for (std::size_t j = 0; j < sites.size(); ++j)
+                    if (j != i && std::hypot(float(mc.x - sites[j].x), float(mc.y - sites[j].y)) < 750.f) { clear = false; break; }
+                for (const Cell& pm : placedMoons)
+                    if (std::hypot(float(mc.x - pm.x), float(mc.y - pm.y)) < 420.f) { clear = false; break; }
+                if (!clear) continue;
+                buildPlanetInto(*this, moonRec, mc, gen);
+                placedMoons.push_back(mc);
+                moonPairs.push_back({c, mc});
+                orbitR += 180.f;
+            }
+        }
+    }
+
+    if (!moonPairs.empty()) updateSources();
+    for (const auto& mp : moonPairs) {
+        GravityGrid *host = nullptr, *sat = nullptr;
+        for (auto& g : planetoid_.field.grids) {
+            if (std::hypot(float(g.center.x - mp.primary.x), float(g.center.y - mp.primary.y)) < 50.f) host = &g;
+            if (std::hypot(float(g.center.x - mp.moon.x), float(g.center.y - mp.moon.y)) < 50.f) sat = &g;
+        }
+        if (host && sat && host != sat && sat->mass() < host->mass()) orbit(*sat, *host);
+    }
+
+    // Helper: scatter seeds cleanly onto the surface of a planetoid by scanning inward from outside!
+    auto seedSurface = [&](Cell center, int approxR, Material mat, int countSeeds, float phase, bool intoWater = false) {
+        for (int k = 0; k < countSeeds; ++k) {
+            const float ang = phase + (2.f * std::numbers::pi_v<float> * float(k)) / float(std::max(1, countSeeds));
+            const float ux = std::cos(ang), uy = std::sin(ang);
+            for (int r = approxR + 18; r >= std::max(4, approxR - 14); --r) {
+                const int wx = center.x + int(std::lround(ux * float(r)));
+                const int wy = center.y + int(std::lround(uy * float(r)));
+                if (!planetoid_.grid.inBounds(wx, wy)) continue;
+                const auto hCell = planetoid_.grid.at(wx, wy);
+                if (!hCell) continue;
+                const auto* q = particles_.get(hCell);
+                if (!q || isFreeGas(*q)) continue;
+                if (intoWater && (q->material == Material::Water || q->material == Material::Brine)) {
+                    eraseAt(wx, wy);
+                    spawn(mat, wx, wy);
+                    break;
+                }
+                if (!intoWater && !isLiquid(q->material)) {
+                    const int sx = center.x + int(std::lround(ux * float(r + 1)));
+                    const int sy = center.y + int(std::lround(uy * float(r + 1)));
+                    if (planetoid_.grid.inBounds(sx, sy)) {
+                        displaceFreeGasAt(sx, sy, mat);
+                        if (!planetoid_.grid.at(sx, sy)) spawn(mat, sx, sy);
+                    }
+                    break;
+                }
+            }
+        }
+    };
+
+    // Helper: top up a planetoid's atmosphere with guild-matched gases after life is selected!
+    auto topUpAtmo = [&](Cell center, int approxR, float temp, Material g1, Material g2, Material g3, int countGas) {
+        for (int i = 0; i < countGas; ++i) {
+            const float ang = (2.f * std::numbers::pi_v<float> * float(i)) / float(std::max(1, countGas));
+            const int ring = approxR + 4 + (i % 6) * 3;
+            const int gx = center.x + int(std::lround(std::cos(ang) * float(ring)));
+            const int gy = center.y + int(std::lround(std::sin(ang) * float(ring)));
+            if (!planetoid_.grid.inBounds(gx, gy) || planetoid_.grid.at(gx, gy)) continue;
+            const Material gm = (i % 3 == 0) ? g1 : ((i % 3 == 1) ? g2 : g3);
+            if (spawn(gm, gx, gy)) setTemperature(gx, gy, temp);
+        }
+    };
+
+    // Helper: sprinkle a few small surface pockets of a trace powder (Sulfur or Rust) on selected worlds.
+    auto sprinkleSurfaceMat = [&](Cell center, int approxR, float temp, Material mat, int pockets) {
+        for (int k = 0; k < pockets; ++k) {
+            const float ang = (2.f * std::numbers::pi_v<float> * float(k)) / float(std::max(1, pockets)) + 0.17f;
+            const float ux = std::cos(ang), uy = std::sin(ang);
+            for (int r = approxR + 12; r >= std::max(4, approxR - 10); --r) {
+                const int wx = center.x + int(std::lround(ux * float(r)));
+                const int wy = center.y + int(std::lround(uy * float(r)));
+                if (!planetoid_.grid.inBounds(wx, wy)) continue;
+                const auto hCell = planetoid_.grid.at(wx, wy);
+                if (!hCell) continue;
+                const auto* q = particles_.get(hCell);
+                if (!q || isFreeGas(*q) || isLiquid(q->material)) continue;
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const int sx = wx + dx, sy = wy + dy;
+                        if (!planetoid_.grid.inBounds(sx, sy)) continue;
+                        const auto* sq = particles_.get(planetoid_.grid.at(sx, sy));
+                        if (sq && !isFreeGas(*sq) && !isLiquid(sq->material)) {
+                            eraseAt(sx, sy);
+                            if (spawn(mat, sx, sy)) setTemperature(sx, sy, temp);
+                        }
+                    }
+                }
+                break;
+            }
+        }
+    };
+
+    // Helper: carve 1-2 compact shallow basins on the rim filled with a starter liquid (e.g. Ethanol, LiquidAmmonia).
+    auto carveStarterPool = [&](Cell center, int approxR, float temp, Material mat, int poolCount) {
+        for (int pi = 0; pi < poolCount; ++pi) {
+            const float ang0 = randRange(gen, 0.f, 2.f * std::numbers::pi_v<float>);
+            const float ux = std::cos(ang0), uy = std::sin(ang0);
+            int surfR = -1;
+            for (int r = approxR + 12; r >= std::max(6, approxR - 10); --r) {
+                const int wx = center.x + int(std::lround(ux * float(r)));
+                const int wy = center.y + int(std::lround(uy * float(r)));
+                if (!planetoid_.grid.inBounds(wx, wy)) continue;
+                const auto* q = particles_.get(planetoid_.grid.at(wx, wy));
+                if (q && !isFreeGas(*q) && !isLiquid(q->material)) { surfR = r; break; }
+            }
+            if (surfR < 8) continue;
+            const float arcHalf = std::clamp(3.8f / float(surfR), 0.08f, 0.22f);
+            const float depth = 3.5f;
+            for (int dy = -surfR - 2; dy <= surfR + 2; ++dy) {
+                for (int dx = -surfR - 2; dx <= surfR + 2; ++dx) {
+                    const float dist = std::hypot(float(dx), float(dy));
+                    if (dist < float(surfR) - depth - 1.f || dist > float(surfR) + 0.5f) continue;
+                    const float a = std::atan2(float(dy), float(dx));
+                    float da = std::fmod(a - ang0 + 3.f * std::numbers::pi_v<float>, 2.f * std::numbers::pi_v<float>) - std::numbers::pi_v<float>;
+                    if (std::abs(da) > arcHalf) continue;
+                    const float profile = std::cos((da / arcHalf) * (std::numbers::pi_v<float> * 0.5f));
+                    if (dist >= float(surfR) - depth * profile && dist <= float(surfR) + 0.2f) {
+                        const int wx = center.x + dx, wy = center.y + dy;
+                        if (!planetoid_.grid.inBounds(wx, wy)) continue;
+                        const auto* sq = particles_.get(planetoid_.grid.at(wx, wy));
+                        if (sq && !isFreeGas(*sq) && !isLiquid(sq->material)) {
+                            eraseAt(wx, wy);
+                            if (spawn(mat, wx, wy)) setTemperature(wx, wy, temp);
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    // Stage 2: Seed ~66% of planetoids (minimum 2 on small maps, 4 on wide maps) with environment-matched guilds,
+    //          ensuring each selected world has the exact atmosphere gases & substrates its guild needs to thrive!
+    int seededWorlds = 0;
+    const int minSeeded = wide ? 4 : 2;
+    for (std::size_t ti = 0; ti < targets.size(); ++ti) {
+        const auto& t = targets[ti];
+        const bool pick = t.forceDaisy || (seededWorlds < minSeeded && ti + static_cast<std::size_t>(minSeeded - seededWorlds) >= targets.size())
+            || ((gen() % 100U) < 66U);
+        if (!pick) continue;
+        ++seededWorlds;
+        const int gasTopUp = std::clamp(t.radius * 5, 110, 260);
+        if (t.forceDaisy || (t.hasChronite && t.temp >= -20.f && t.temp <= 42.f && (gen() % 100U) < 55U)) {
+            // Daisyworld Guild (needs any atmo + Soil/Rock + -30..80 C)
+            topUpAtmo(t.center, t.radius, t.temp, Material::Nitrogen, Material::Oxygen, Material::CO2, gasTopUp);
+            seedSurface(t.center, t.radius, Material::BlackDaisySeed, 14, 0.0f);
+            seedSurface(t.center, t.radius, Material::WhiteDaisySeed, 14, 0.22f);
+            seedSurface(t.center, t.radius, Material::BalloonSpore, 5, 0.32f);
+            if (t.temp >= -5.f && t.temp <= 45.f) {
+                seedSurface(t.center, t.radius, Material::MossSeed, 8, 0.4f);
+            }
+            seedSurface(t.center, t.radius, Material::MoldSpore, 8, 0.6f);
+        } else if (t.hasOcean && t.temp >= 2.f && t.temp <= 36.f) {
+            // Oceanic Kelp + Serpentinizer + Methanogen Guild
+            topUpAtmo(t.center, t.radius, t.temp, Material::CO2, Material::Hydrogen, Material::Oxygen, gasTopUp);
+            seedSurface(t.center, t.radius, Material::KelpSeed, 14, 0.0f, true);
+            if (t.hasMaficRock && !t.hasSoil) {
+                seedSurface(t.center, t.radius, Material::SerpSpore, 10, 0.3f);
+            } else {
+                seedSurface(t.center, t.radius, Material::GrassSeed, 12, 0.3f);
+            }
+            seedSurface(t.center, t.radius, Material::MethanSpore, 10, 0.6f);
+        } else if (t.temp > 38.f || (t.hasSulfur && t.temp >= 26.f)) {
+            // Volcanic / Geothermal Guild (Thermophiles & Yellow Flowers need Sulfur; DeepVine <= 80 C; CoreEater needs metal core)
+            topUpAtmo(t.center, t.radius, t.temp, Material::Oxygen, Material::Hydrogen, Material::CO2, gasTopUp);
+            if (!t.hasSulfur && (gen() % 100U) < 90U) sprinkleSurfaceMat(t.center, t.radius, t.temp, Material::Sulfur, 8);
+            seedSurface(t.center, t.radius, Material::ThermoSpore, 12, 0.17f);
+            seedSurface(t.center, t.radius, Material::YellowFlowerSeed, 10, 0.25f);
+            if (t.temp <= 80.f) seedSurface(t.center, t.radius, Material::VineSeed, 8, 0.45f);
+            if (t.hasMetalCore) seedSurface(t.center, t.radius, Material::CoreSpore, 8, 0.65f);
+        } else if (t.temp < 4.f) {
+            // Cryo-Thaw Guild (Purple Flowers consume Ammonia; Methanogens need CO2+H2; CryoLichen needs N2/NH3)
+            topUpAtmo(t.center, t.radius, t.temp, Material::CO2, Material::Hydrogen, Material::Ammonia, gasTopUp);
+            if ((gen() % 100U) < 90U) {
+                if (t.temp < -75.f) sprinkleSurfaceMat(t.center, t.radius, t.temp, Material::SolidAmmonia, 7);
+                else if (t.temp <= -34.f) carveStarterPool(t.center, t.radius, t.temp, Material::LiquidAmmonia, 1);
+            }
+            seedSurface(t.center, t.radius, Material::PurpleFlowerSeed, 12, 0.1f);
+            seedSurface(t.center, t.radius, Material::MethanSpore, 12, 0.3f);
+            seedSurface(t.center, t.radius, Material::CryoSpore, 8, 0.5f);
+            seedSurface(t.center, t.radius, Material::VineSeed, 8, 0.7f);
+            if (t.temp >= -28.f) seedSurface(t.center, t.radius, Material::BlackDaisySeed, 8, 0.85f);
+        } else {
+            // Temperate Forest + Closed Carbon-Oxygen-Soil Loop + Rainbow Flowers!
+            if (t.hasSoil) {
+                topUpAtmo(t.center, t.radius, t.temp, Material::Oxygen, Material::CO2, Material::Nitrogen, gasTopUp);
+                if ((gen() % 100U) < 90U) carveStarterPool(t.center, t.radius, t.temp, Material::Ethanol, 1);
+                seedSurface(t.center, t.radius, Material::TreeSeed, 10, 0.0f);
+                seedSurface(t.center, t.radius, Material::GrassSeed, 16, 0.15f);
+                seedSurface(t.center, t.radius, Material::YeastSpore, 14, 0.35f);
+                seedSurface(t.center, t.radius, Material::BlueFlowerSeed, 8, 0.45f);
+                seedSurface(t.center, t.radius, Material::OrangeFlowerSeed, 8, 0.65f);
+                seedSurface(t.center, t.radius, Material::PodSeed, 6, 0.80f);
+                seedSurface(t.center, t.radius, Material::BalloonSpore, 6, 0.86f);
+                seedSurface(t.center, t.radius, Material::Spore, 8, 0.9f);
+            } else if ((gen() % 2U) == 0U) {
+                // Toxic Chlorine-Detoxification Meadow (Green Flower + Mold + Burrowers)
+                topUpAtmo(t.center, t.radius, t.temp, Material::Chlorine, Material::Nitrogen, Material::CO2, gasTopUp);
+                seedSurface(t.center, t.radius, Material::GreenFlowerSeed, 14, 0.0f);
+                seedSurface(t.center, t.radius, Material::MossSeed, 10, 0.3f);
+            } else {
+                // Rusty Iron-Oxide Meadow (Red Flower + Daisies + Carbonate/Core-Eater!)
+                topUpAtmo(t.center, t.radius, t.temp, Material::Oxygen, Material::CO2, Material::Nitrogen, gasTopUp);
+                if ((gen() % 100U) < 90U) sprinkleSurfaceMat(t.center, t.radius, t.temp, Material::Rust, 8);
+                seedSurface(t.center, t.radius, Material::RedFlowerSeed, 14, 0.0f);
+                seedSurface(t.center, t.radius, Material::MossSeed, 10, 0.25f);
+                if (t.hasMaficRock) seedSurface(t.center, t.radius, Material::CarbSpore, 10, 0.65f);
+            }
+            seedSurface(t.center, t.radius, Material::BurrowerEgg, 6, 0.55f);
+            seedSurface(t.center, t.radius, Material::MoldSpore, 10, 0.75f);
+        }
+    }
+    refreshChroniteFields();
+}
+
+void Simulation::seedEden(std::uint32_t seed) {
+    clearSpace();
+    if (!seed) seed = rng_();
+    std::cout << "Eden scenario seed: " << seed << '\n';
+    rng_.seed(seed);
+    std::mt19937 gen(seed ^ 0xede401U);
+    nameRng_.seed(seed ^ 0x77b1a9U);
+    setPhotosynthesisEnabled(SpeciesId::Tree, true);
+    setPhotosynthesisEnabled(SpeciesId::Grass, true);
+
+    const int w = planetoid_.grid.width(), h = planetoid_.grid.height();
+    const bool wide = std::min(w, h) >= 3200;
+    const int count = wide ? 22 : (std::min(w, h) >= 1000 ? 11 : 4);
+
+    // Build procedural recipes using makePlanetRecipe() so every planetoid has organic terrain:
+    //   slot 0: Central "Eden" — lush temperate soil+ocean paradise with rich atmosphere & soap lakes
+    //   slots 1..count-1: Diverse, mostly habitable BARREN frontier worlds (temperate, frozen ammonia,
+    //                     volcanic sulfur, rusty iron-oxide, chlorine, soap-lake wildcards) awaiting panspermia!
+    enum class FrontierKind : std::uint8_t { Eden, Temperate, FrozenAmmonia, VolcanicSulfur, RustyIron, Chlorine, Wildcard };
+    std::vector<FrontierKind> kinds;
+    kinds.reserve(static_cast<std::size_t>(count));
+    kinds.push_back(FrontierKind::Eden);
+    const FrontierKind pool[] = {
+        FrontierKind::Temperate,
+        FrontierKind::FrozenAmmonia,
+        FrontierKind::VolcanicSulfur,
+        FrontierKind::RustyIron,
+        FrontierKind::Temperate,
+        FrontierKind::FrozenAmmonia,
+        FrontierKind::Chlorine,
+        FrontierKind::Wildcard,
+        FrontierKind::VolcanicSulfur,
+        FrontierKind::Wildcard,
+    };
+    for (int i = 1; i < count; ++i) {
+        kinds.push_back(pool[(i - 1) % int(std::size(pool))]);
+    }
+    if (kinds.size() > 2) {
+        std::shuffle(kinds.begin() + 1, kinds.end(), gen);
+    }
+
+    std::vector<PlanetRecipe> recipes;
+    recipes.reserve(static_cast<std::size_t>(count));
+    for (int i = 0; i < count; ++i) {
+        const FrontierKind fk = kinds[i];
+        PlanetRecipe rec = makePlanetRecipe(gen, false, wide ? (fk == FrontierKind::Eden ? 38000.f : 22000.f) : 4500.f, false);
+        rec.isGasGiant = false;
+        rec.moonCount = (fk == FrontierKind::Eden && wide) ? 1 : ((wide && i > 0 && (gen() % 100U) < 18U) ? 1 : 0);
+        if (!wide) {
+            rec.radius = std::min(rec.radius, fk == FrontierKind::Eden ? 26 : 20);
+        } else if (fk == FrontierKind::Eden) {
+            rec.radius = std::clamp(rec.radius, 52, 60);
+        } else {
+            rec.radius = std::clamp(rec.radius, 24, 38);
+        }
+
+        if (fk == FrontierKind::Eden) {
+            rec.terrain = TerrainType::TerrestrialDry;
+            rec.tempRegime = TempRegime::Standard;
+            rec.temperature = randRange(gen, 18.f, 23.f);
+            rec.crust.enabled = true;
+            rec.crust.land = Material::Soil;
+            rec.crust.thickness = std::max(rec.crust.thickness, 0.12f);
+            rec.ocean.enabled = true;
+            rec.ocean.deep = false;
+            rec.ocean.material = Material::Water;
+            rec.ocean.rockRadiusFraction = 1.0f;
+            rec.ocean.seaFraction = randRange(gen, 0.86f, 0.91f); // Small scenic oceans, large terrestrial continents!
+            rec.atmo.enabled = true;
+            rec.atmo.primaries = {Material::Oxygen, Material::CO2, Material::Nitrogen};
+            rec.atmo.weights = {0.42f, 0.33f, 0.25f};
+            rec.features.soapLakes = false;
+            rec.features.ethanolPools = (gen() % 100U) < 90U; // ~90% starter Ethanol pool for Eden's Blue Flowers!
+            rec.features.sulfurDeposits = false;
+        } else if (fk == FrontierKind::Temperate) {
+            rec.tempRegime = TempRegime::Standard;
+            rec.temperature = randRange(gen, 12.f, 26.f);
+            rec.crust.enabled = true;
+            rec.crust.land = Material::Soil;
+            rec.crust.thickness = std::max(rec.crust.thickness, 0.09f);
+            rec.ocean.enabled = (gen() % 100U) < 55U;
+            rec.ocean.material = Material::Water;
+            rec.atmo.enabled = true;
+            rec.atmo.primaries = {Material::Oxygen, Material::CO2, Material::Nitrogen};
+            rec.atmo.weights = {0.38f, 0.34f, 0.28f};
+            rec.features.soapLakes = (gen() % 100U) < 35U;
+        } else if (fk == FrontierKind::FrozenAmmonia) {
+            rec.tempRegime = TempRegime::Iceball;
+            rec.temperature = randRange(gen, -42.f, -14.f);
+            rec.crust.enabled = true;
+            rec.crust.land = (gen() % 2U == 0U) ? Material::Soil : Material::Ice;
+            rec.ocean.enabled = false;
+            rec.atmo.enabled = true;
+            rec.atmo.primaries = {Material::Ammonia, Material::CO2, Material::Hydrogen};
+            rec.atmo.weights = {0.40f, 0.32f, 0.28f};
+        } else if (fk == FrontierKind::VolcanicSulfur) {
+            rec.tempRegime = TempRegime::Hot;
+            rec.temperature = randRange(gen, 34.f, 54.f); // Warm volcanic, still habitable for Pitcher Pods & Yellow Flowers!
+            rec.crust.enabled = true;
+            rec.crust.land = Material::Basalt;
+            rec.ocean.enabled = false;
+            rec.atmo.enabled = true;
+            rec.atmo.primaries = {Material::Oxygen, Material::Hydrogen, Material::CO2};
+            rec.atmo.weights = {0.40f, 0.30f, 0.30f};
+            rec.features.sulfurDeposits = true;
+        } else if (fk == FrontierKind::RustyIron) {
+            rec.tempRegime = TempRegime::Standard;
+            rec.temperature = randRange(gen, 14.f, 30.f);
+            rec.crust.enabled = true;
+            rec.crust.land = Material::Basalt;
+            rec.ocean.enabled = false;
+            rec.atmo.enabled = true;
+            rec.atmo.primaries = {Material::Oxygen, Material::CO2, Material::Nitrogen};
+            rec.atmo.weights = {0.40f, 0.30f, 0.30f};
+        } else if (fk == FrontierKind::Chlorine) {
+            rec.tempRegime = TempRegime::Standard;
+            rec.temperature = randRange(gen, 14.f, 28.f);
+            rec.crust.enabled = true;
+            rec.crust.land = Material::Soil;
+            rec.ocean.enabled = false;
+            rec.atmo.enabled = true;
+            rec.atmo.primaries = {Material::Chlorine, Material::Nitrogen, Material::CO2};
+            rec.atmo.weights = {0.50f, 0.25f, 0.25f};
+        } else {
+            // Wildcard habitable world
+            rec.tempRegime = TempRegime::Standard;
+            rec.temperature = randRange(gen, 6.f, 32.f);
+            rec.atmo.enabled = true;
+            rec.atmo.primaries = {Material::Nitrogen, Material::Oxygen, Material::CO2};
+            rec.atmo.weights = {0.42f, 0.32f, 0.26f};
+            rec.features.soapLakes = (gen() % 100U) < 40U;
+        }
+        recipes.push_back(std::move(rec));
+    }
+
+    // Place Eden dead-center and sprinkle barren frontier worlds well clear of Eden's outer radius.
+    std::mt19937 positions(seed ^ 0x62f19aU);
+    std::vector<Cell> sites;
+    std::vector<Cell> candidate;
+    for (int attempt = 0; attempt < 64 && int(sites.size()) < count; ++attempt) {
+        candidate.clear();
+        candidate.push_back({w / 2, h / 2});
+        const int extra = std::min(1600, attempt * 100);
+        for (int trial = 0; trial < 4000 && int(candidate.size()) < count; ++trial) {
+            const std::size_t idx = candidate.size();
+            const bool host = recipes[idx].moonCount > 0;
+            const int margin = wide ? (host ? 640 : 380) : 40;
+            const int dx = std::min(w / 2 - margin, (wide ? 4500 : (w / 2 - margin)) + extra);
+            const int dy = std::min(h / 2 - margin, (wide ? 4500 : (h / 2 - margin)) + extra);
+            if (dx <= 0 || dy <= 0) break;
+            Cell c{w / 2 + std::uniform_int_distribution<int>(-dx, dx)(positions),
+                   h / 2 + std::uniform_int_distribution<int>(-dy, dy)(positions)};
+            bool clear = true;
+            for (std::size_t j = 0; j < candidate.size(); ++j) {
+                // Keep non-orbiting planetoids strictly outside each other's outer gravity radii
+                // (4 * inner() = 3 * rail.range, ~750-1050 px, plus moon orbit clearance) so they
+                // never drift together and collide into molten debris over long runs!
+                const int gap = wide
+                    ? ((j == 0) ? 1920 : (host || recipes[j].moonCount > 0 ? 1760 : 1480))
+                    : std::clamp(std::min(w, h) / 3, 180, 560);
+                if (std::hypot(float(c.x - candidate[j].x), float(c.y - candidate[j].y)) < float(gap)) {
+                    clear = false;
+                    break;
+                }
+            }
+            if (clear) candidate.push_back(c);
+        }
+        if (candidate.size() > sites.size()) sites = candidate;
+    }
+
+    auto sprinkleSurfaceMat = [&](Cell center, int approxR, float temp, Material mat, int pockets) {
+        for (int k = 0; k < pockets; ++k) {
+            const float ang = (2.f * std::numbers::pi_v<float> * float(k)) / float(std::max(1, pockets)) + 0.21f;
+            const float ux = std::cos(ang), uy = std::sin(ang);
+            for (int r = approxR + 12; r >= std::max(4, approxR - 10); --r) {
+                const int wx = center.x + int(std::lround(ux * float(r)));
+                const int wy = center.y + int(std::lround(uy * float(r)));
+                if (!planetoid_.grid.inBounds(wx, wy)) continue;
+                const auto hCell = planetoid_.grid.at(wx, wy);
+                if (!hCell) continue;
+                const auto* q = particles_.get(hCell);
+                if (!q || isFreeGas(*q) || isLiquid(q->material)) continue;
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const int sx = wx + dx, sy = wy + dy;
+                        if (!planetoid_.grid.inBounds(sx, sy)) continue;
+                        const auto* sq = particles_.get(planetoid_.grid.at(sx, sy));
+                        if (sq && !isFreeGas(*sq) && !isLiquid(sq->material)) {
+                            eraseAt(sx, sy);
+                            if (spawn(mat, sx, sy)) setTemperature(sx, sy, temp);
+                        }
+                    }
+                }
+                break;
+            }
+        }
+    };
+
+    struct MoonPlacement { Cell primary; Cell moon; };
+    std::vector<MoonPlacement> moonPairs;
+    for (std::size_t i = 0; i < sites.size(); ++i) {
+        buildPlanetInto(*this, recipes[i], sites[i], gen);
+        if (kinds[i] == FrontierKind::RustyIron) {
+            sprinkleSurfaceMat(sites[i], recipes[i].radius, recipes[i].temperature, Material::Rust, 9);
+        } else if (kinds[i] == FrontierKind::FrozenAmmonia) {
+            sprinkleSurfaceMat(sites[i], recipes[i].radius, recipes[i].temperature, Material::SolidAmmonia, 8);
+        } else if (kinds[i] == FrontierKind::VolcanicSulfur) {
+            sprinkleSurfaceMat(sites[i], recipes[i].radius, recipes[i].temperature, Material::Sulfur, 8);
+        }
+    }
+
+    updateSources();
+    // Always name the central planetoid "Eden"
+    if (!sites.empty()) {
+        for (auto& g : planetoid_.field.grids) {
+            if (std::hypot(float(g.center.x - sites[0].x), float(g.center.y - sites[0].y)) < 60.f) {
+                g.name = "Eden";
+                g.alternateName = "Eden";
+                g.renamed = true;
+                break;
+            }
+        }
+    }
+    // Place Eden's barren stepping-stone moon (and any optional moons on wide maps) in clean circular orbits!
+    std::vector<Cell> placedMoons;
+    for (std::size_t i = 0; i < sites.size(); ++i) {
+        if (recipes[i].moonCount <= 0) continue;
+        const Cell c = sites[i];
+        float hostMass = recipes[i].targetMass, hostInner = float(recipes[i].radius) * 2.2f + 100.f;
+        for (const auto& g : planetoid_.field.grids) {
+            if (std::hypot(float(g.center.x - c.x), float(g.center.y - c.y)) < 60.f) {
+                hostMass = g.mass(); hostInner = g.inner(); break;
+            }
+        }
+        const float maxMoonMass = std::min(5500.f, hostMass * 0.25f);
+        if (maxMoonMass < 1200.f) continue;
+        PlanetRecipe moonRec = makePlanetRecipe(gen, true, maxMoonMass, false);
+        moonRec.isGasGiant = false;
+        moonRec.tempRegime = TempRegime::Standard;
+        moonRec.temperature = randRange(gen, 12.f, 24.f);
+        moonRec.crust.enabled = true;
+        moonRec.crust.land = Material::Soil;
+        moonRec.atmo.enabled = true;
+        moonRec.atmo.primaries = {Material::Oxygen, Material::CO2, Material::Nitrogen};
+        moonRec.atmo.weights = {0.40f, 0.35f, 0.25f};
+        const float orbitR = std::min(GravityGrid::outerRadius(hostInner) * 0.65f, std::max(hostInner + 150.f, float(recipes[i].radius) + 210.f));
+        const float ang = randRange(gen, 0.f, 2.f * std::numbers::pi_v<float>);
+        const Cell mc{
+            std::clamp(c.x + int(std::lround(std::cos(ang) * orbitR)), 160, w - 160),
+            std::clamp(c.y + int(std::lround(std::sin(ang) * orbitR)), 160, h - 160)
+        };
+        bool clear = true;
+        for (const auto& og : planetoid_.field.grids) {
+            if (std::hypot(float(og.center.x - c.x), float(og.center.y - c.y)) < 60.f) continue;
+            // Ensure the moon's orbit never enters any non-host planetoid's outer gravity radius!
+            const float minDist = og.outer() + 180.f;
+            if (std::hypot(float(mc.x - og.center.x), float(mc.y - og.center.y)) < minDist) { clear = false; break; }
+        }
+        for (const Cell& pm : placedMoons)
+            if (std::hypot(float(mc.x - pm.x), float(mc.y - pm.y)) < 680.f) { clear = false; break; }
+        if (!clear) continue;
+        buildPlanetInto(*this, moonRec, mc, gen);
+        placedMoons.push_back(mc);
+        moonPairs.push_back({c, mc});
+    }
+    if (!moonPairs.empty()) {
+        updateSources();
+        for (const auto& mp : moonPairs) {
+            GravityGrid *host = nullptr, *sat = nullptr;
+            for (auto& g : planetoid_.field.grids) {
+                if (std::hypot(float(g.center.x - mp.primary.x), float(g.center.y - mp.primary.y)) < 60.f) host = &g;
+                if (std::hypot(float(g.center.x - mp.moon.x), float(g.center.y - mp.moon.y)) < 60.f) sat = &g;
+            }
+            if (host && sat && host != sat && sat->mass() < host->mass()) orbit(*sat, *host);
+        }
+    }
+
+    // Seed ONLY central Eden (sites[0]) with a rich, stable, self-sustaining biosphere
+    // (always including Pitcher Pods to launch seeds + hitchhikers toward the barren frontier worlds!).
+    if (!sites.empty()) {
+        const Cell ec = sites[0];
+        const int er = recipes[0].radius;
+        const float et = recipes[0].temperature;
+        // Top up Eden's lush O2/CO2/N2 atmosphere so photosynthesis + yeast + flowers stay rock-solid.
+        const int gasTopUp = std::clamp(er * 6, 160, 340);
+        for (int i = 0; i < gasTopUp; ++i) {
+            const float ang = (2.f * std::numbers::pi_v<float> * float(i)) / float(gasTopUp);
+            const int ring = er + 4 + (i % 6) * 3;
+            const int gx = ec.x + int(std::lround(std::cos(ang) * float(ring)));
+            const int gy = ec.y + int(std::lround(std::sin(ang) * float(ring)));
+            if (!planetoid_.grid.inBounds(gx, gy) || planetoid_.grid.at(gx, gy)) continue;
+            const Material gm = (i % 3 == 0) ? Material::Oxygen : ((i % 3 == 1) ? Material::CO2 : Material::Nitrogen);
+            if (spawn(gm, gx, gy)) setTemperature(gx, gy, et);
+        }
+        auto seedEdenSurface = [&](Material mat, int countSeeds, float phase, bool intoWater = false) {
+            for (int k = 0; k < countSeeds; ++k) {
+                const float ang = phase + (2.f * std::numbers::pi_v<float> * float(k)) / float(std::max(1, countSeeds));
+                const float ux = std::cos(ang), uy = std::sin(ang);
+                for (int r = er + 18; r >= std::max(4, er - 14); --r) {
+                    const int wx = ec.x + int(std::lround(ux * float(r)));
+                    const int wy = ec.y + int(std::lround(uy * float(r)));
+                    if (!planetoid_.grid.inBounds(wx, wy)) continue;
+                    const auto hCell = planetoid_.grid.at(wx, wy);
+                    if (!hCell) continue;
+                    const auto* q = particles_.get(hCell);
+                    if (!q || isFreeGas(*q)) continue;
+                    if (intoWater && (q->material == Material::Water || q->material == Material::Brine)) {
+                        eraseAt(wx, wy);
+                        if (spawn(mat, wx, wy)) setTemperature(wx, wy, et);
+                        break;
+                    }
+                    if (!intoWater && !isLiquid(q->material)) {
+                        const int sx = ec.x + int(std::lround(ux * float(r + 1)));
+                        const int sy = ec.y + int(std::lround(uy * float(r + 1)));
+                        if (planetoid_.grid.inBounds(sx, sy)) {
+                            displaceFreeGasAt(sx, sy, mat);
+                            if (!planetoid_.grid.at(sx, sy) && spawn(mat, sx, sy)) setTemperature(sx, sy, et);
+                        }
+                        break;
+                    }
+                }
+            }
+        };
+        // Always include Pitcher Pods + rich closed-loop temperate + rainbow biosphere!
+        seedEdenSurface(Material::PodSeed,          12, 0.05f);
+        seedEdenSurface(Material::BalloonSpore,      8, 0.09f);
+        seedEdenSurface(Material::TreeSeed,         12, 0.14f);
+        seedEdenSurface(Material::GrassSeed,        20, 0.24f);
+        seedEdenSurface(Material::YeastSpore,       16, 0.33f);
+        seedEdenSurface(Material::BlueFlowerSeed,   10, 0.42f);
+        seedEdenSurface(Material::OrangeFlowerSeed, 10, 0.51f);
+        seedEdenSurface(Material::BlackDaisySeed,    8, 0.60f);
+        seedEdenSurface(Material::WhiteDaisySeed,    8, 0.69f);
+        seedEdenSurface(Material::MossSeed,         10, 0.78f);
+        seedEdenSurface(Material::MoldSpore,        10, 0.85f);
+        seedEdenSurface(Material::Spore,             8, 0.92f);
+        seedEdenSurface(Material::BurrowerEgg,       6, 0.97f);
+        seedEdenSurface(Material::KelpSeed,         12, 0.10f, true);
+    }
+    refreshChroniteFields();
+}
+
+namespace {
+void buildGeocentricSunSystem(Simulation& world, std::uint32_t seed, bool withDaisies) {
+    world.clearSpace();
+    if (!seed) seed = 4242U;
+    std::cout << (withDaisies ? "Daisyworld" : "Sun + Chronite") << " scenario seed: " << seed << '\n';
+    std::mt19937 gen(seed ^ (withDaisies ? 0xd4157U : 0x504c1U));
+    world.setRadiationEnabled(true);
+    world.setChroniteDefaultScale(300.0f);
+
+    const int w = world.planetoid().grid.width();
+    const int h = world.planetoid().grid.height();
+    const int cx = w / 2, cy = h / 2;
+    const int rPlanet = std::min(56, std::max(26, std::min(w, h) / 14));
+    const int rCore = std::max(10, int(std::lround(float(rPlanet) * 0.40f)));
+    const int rMantle = std::max(rCore + 4, rPlanet - 7);
+
+    // 1. Central heavy planet (Osmium core so sun orbits cleanly with minimal planetary wobble!)
+    const float initT = withDaisies ? 16.0f : 20.0f;
+    for (int dy = -rPlanet; dy <= rPlanet; ++dy) {
+        for (int dx = -rPlanet; dx <= rPlanet; ++dx) {
+            const int d2 = dx * dx + dy * dy;
+            if (d2 > rPlanet * rPlanet) continue;
+            Material m = Material::Soil;
+            if (d2 <= rCore * rCore) m = Material::Osmium;
+            else if (d2 <= rMantle * rMantle) m = ((dx * dx + dy * dy) % 7 == 0) ? Material::Olivine : Material::Basalt;
+            if (world.spawn(m, cx + dx, cy + dy)) world.setTemperature(cx + dx, cy + dy, initT);
+        }
+    }
+    // In Sun + Chronite mode, carve a scenic water ocean on the top hemisphere.
+    if (!withDaisies) {
+        for (int dy = -rPlanet; dy <= -4; ++dy) {
+            for (int dx = -rPlanet; dx <= rPlanet; ++dx) {
+                const float r = std::hypot(float(dx), float(dy));
+                if (r > float(rPlanet - 6) && r <= float(rPlanet)) {
+                    const float ang = std::atan2(float(dy), float(dx));
+                    if (ang > -2.5f && ang < -0.64f) {
+                        world.eraseAt(cx + dx, cy + dy);
+                        if (world.spawn(Material::Water, cx + dx, cy + dy))
+                            world.setTemperature(cx + dx, cy + dy, initT);
+                    }
+                }
+            }
+        }
+    }
+    // Chronite core at planet center so radiative climate plays out briskly!
+    world.eraseAt(cx, cy);
+    world.spawn(Material::Chronite, cx, cy);
+
+    // Temperate atmosphere around central planet
+    const int gasTotal = std::clamp(rPlanet * 9, 240, 540);
+    for (int i = 0; i < gasTotal; ++i) {
+        const float ang = (2.f * std::numbers::pi_v<float> * float(i)) / float(gasTotal);
+        const int ring = rPlanet + 4 + (i % 7) * 3;
+        const int gx = cx + int(std::lround(std::cos(ang) * float(ring)));
+        const int gy = cy + int(std::lround(std::sin(ang) * float(ring)));
+        if (!world.planetoid().grid.inBounds(gx, gy) || world.planetoid().grid.at(gx, gy)) continue;
+        const Material gm = (i % 3 == 0) ? Material::Oxygen : ((i % 3 == 1) ? Material::CO2 : Material::Nitrogen);
+        if (world.spawn(gm, gx, gy)) world.setTemperature(gx, gy, initT);
+    }
+
+    // Resolve central planet's exact inner radius so the orbiting sun sits cleanly inside [inner, outer]
+    world.step();
+    float pInner = 220.0f;
+    for (const auto& g : world.planetoid().field.grids) {
+        if (std::hypot(float(g.center.x - cx), float(g.center.y - cy)) < 60.f) {
+            pInner = g.inner();
+            break;
+        }
+    }
+    const float maxSafeR = float(std::min(w, h)) * 0.44f;
+    const float rOrbit = std::min(maxSafeR, std::max(pInner + 95.0f, float(rPlanet) + 245.0f));
+    const int sx = std::clamp(cx + int(std::lround(rOrbit)), 48, w - 48);
+    const int sy = cy;
+
+    // 2. Compact Orbiting Sun (Iron interior so mass ~1800 > formationMass=1000, still << planet mass ~30000,
+    //    with 4 Calorite photosphere lamps tuned for Goldilocks ~15-35 C equilibrium + Chronite 300x!)
+    const int rSun = 10;
+    for (int dy = -rSun; dy <= rSun; ++dy) {
+        for (int dx = -rSun; dx <= rSun; ++dx) {
+            if (dx * dx + dy * dy > rSun * rSun) continue;
+            if (world.spawn(Material::Iron, sx + dx, sy + dy))
+                world.setTemperature(sx + dx, sy + dy, 600.0f);
+        }
+    }
+    for (int k = 0; k < 4; ++k) {
+        const float ang = (2.f * std::numbers::pi_v<float> * float(k)) / 4.f;
+        const int lx = sx + int(std::lround(std::cos(ang) * float(rSun)));
+        const int ly = sy + int(std::lround(std::sin(ang) * float(rSun)));
+        world.eraseAt(lx, ly);
+        if (world.spawn(Material::Calorite, lx, ly))
+            world.setTemperature(lx, ly, 1600.0f);
+    }
+    world.eraseAt(sx, sy);
+    world.spawn(Material::Chronite, sx, sy);
+
+    // Put the lightweight sun in circular orbit around the central planet!
+    world.step();
+    GravityGrid *planetG = nullptr, *sunG = nullptr;
+    for (auto& g : world.planetoid().field.grids) {
+        if (std::hypot(float(g.center.x - cx), float(g.center.y - cy)) < 60.f) planetG = &g;
+        else if (std::hypot(float(g.center.x - sx), float(g.center.y - sy)) < 60.f) sunG = &g;
+    }
+    if (planetG && sunG && sunG->mass() < planetG->mass()) {
+        world.orbit(*sunG, *planetG);
+    }
+
+    // 3. In Daisyworld mode, distribute Black & White Daisy seeds randomly (with gentle spatial clumping
+    //    so distinct Black/White patches naturally create visible hot & cold spots!).
+    if (withDaisies) {
+        const int nSeeds = 32;
+        const float patchPhase = randRange(gen, 0.f, 6.283185f);
+        for (int i = 0; i < nSeeds; ++i) {
+            const float ang = randRange(gen, 0.f, 2.f * std::numbers::pi_v<float>);
+            const int px = cx + int(std::lround(std::cos(ang) * float(rPlanet + 2)));
+            const int py = cy + int(std::lround(std::sin(ang) * float(rPlanet + 2)));
+            const float whiteProb = 0.5f + 0.32f * std::sin(ang * 2.f + patchPhase);
+            const Material mat = (randUnit(gen) < whiteProb) ? Material::WhiteDaisySeed : Material::BlackDaisySeed;
+            world.displaceFreeGasAt(px, py, mat);
+            if (world.spawn(mat, px, py)) world.setTemperature(px, py, initT);
+        }
+    }
+    (void)gen;
+}
+} // namespace
+
+void Simulation::seedDaisyworld(std::uint32_t seed) {
+    clearSpace();
+    if (!seed) seed = rng_();
+    std::cout << "Daisyworld scenario seed: " << seed << '\n';
+    setSeed(seed);
+    std::mt19937 gen(seed ^ 0xd4157U);
+    setRadiationEnabled(true);
+
+    const int w = planetoid_.grid.width();
+    const int h = planetoid_.grid.height();
+    const int cx = w / 2, cy = h / 2;
+    const bool wide = std::min(w, h) >= 2400;
+    const int rPlanet = wide ? 50 : std::min(42, std::max(24, std::min(w, h) / 18));
+    const int rCore = std::max(8, int(std::lround(float(rPlanet) * 0.28f)));
+    const int rMantle = std::max(rCore + 4, rPlanet - 7);
+    const float planetChron = 500.0f;
+    const float initT = 20.0f;
+
+    // 1. Central Daisyworld planet (Chronite 500x, NOT modulated by GCM -> steady radiative cooling!)
+    //    Iron core (instead of Osmium) keeps pOuter comfortably inside the world so all 4 suns
+    //    sit strictly outside both planetOuter and moonOuter with zero gravitational tugging.
+    setChroniteDefaultScale(planetChron);
+    setChroniteDefaultUseGcm(false);
+    for (int dy = -rPlanet; dy <= rPlanet; ++dy) {
+        for (int dx = -rPlanet; dx <= rPlanet; ++dx) {
+            const int d2 = dx * dx + dy * dy;
+            if (d2 > rPlanet * rPlanet) continue;
+            Material m = Material::Soil;
+            if (d2 <= rCore * rCore) m = Material::Iron;
+            else if (d2 <= rMantle * rMantle) m = ((dx * dx + dy * dy) % 7 == 0) ? Material::Olivine : Material::Basalt;
+            if (spawn(m, cx + dx, cy + dy)) setTemperature(cx + dx, cy + dy, initT);
+        }
+    }
+    // Fun extra: a small polar Soap Lake on the south rim so whimsical bubbles occasionally drift toward the moons!
+    if (rPlanet >= 36) {
+        for (int dy = rPlanet - 7; dy <= rPlanet; ++dy) {
+            for (int dx = -10; dx <= 10; ++dx) {
+                const float dist = std::hypot(float(dx), float(dy));
+                const float profile = std::cos((float(dx) / 11.f) * 1.570796f);
+                if (dist >= float(rPlanet) - 5.5f * profile && dist <= float(rPlanet) + 0.4f) {
+                    eraseAt(cx + dx, cy + dy);
+                    if (spawn(Material::Soap, cx + dx, cy + dy)) setTemperature(cx + dx, cy + dy, initT);
+                }
+            }
+        }
+    }
+    eraseAt(cx, cy);
+    spawn(Material::Chronite, cx, cy);
+
+    const int gasTotal = std::clamp(rPlanet * 9, 240, 520);
+    for (int i = 0; i < gasTotal; ++i) {
+        const float ang = (2.f * std::numbers::pi_v<float> * float(i)) / float(gasTotal);
+        const int ring = rPlanet + 4 + (i % 7) * 3;
+        const int gx = cx + int(std::lround(std::cos(ang) * float(ring)));
+        const int gy = cy + int(std::lround(std::sin(ang) * float(ring)));
+        if (!planetoid_.grid.inBounds(gx, gy) || planetoid_.grid.at(gx, gy)) continue;
+        const Material gm = (i % 3 == 0) ? Material::Oxygen : ((i % 3 == 1) ? Material::CO2 : Material::Nitrogen);
+        if (spawn(gm, gx, gy)) setTemperature(gx, gy, initT);
+    }
+
+    // Resolve exact central planet inner & outer gravity radii
+    updateSources();
+    float pInner = 240.0f, pOuter = 960.0f;
+    for (const auto& g : planetoid_.field.grids) {
+        if (std::hypot(float(g.center.x - cx), float(g.center.y - cy)) < 60.f) {
+            pInner = g.inner();
+            pOuter = g.outer();
+            break;
+        }
+    }
+
+    // 2. Two cute identical moons 180 degrees apart in the SAME circular orbit (slightly lighter
+    //    so daisy biomass growth causes minimal recoil asymmetry):
+    //    Moon 1 (+X) gets Black & White Daisies; Moon 2 (-X) is a sterile control twin!
+    const float maxSafeR = float(std::min(w, h)) * 0.46f;
+    const float rMoonOrbit = std::min(maxSafeR * 0.44f, std::max(pInner + 145.f, float(rPlanet) + 220.f));
+    const int rMoon = wide ? 16 : std::min(15, std::max(12, rPlanet / 3));
+    const Cell moonPos[2] = {
+        {std::clamp(cx + int(std::lround(rMoonOrbit)), 48, w - 48), cy},
+        {std::clamp(cx - int(std::lround(rMoonOrbit)), 48, w - 48), cy}
+    };
+    for (int mi = 0; mi < 2; ++mi) {
+        const Cell mc = moonPos[mi];
+        for (int dy = -rMoon; dy <= rMoon; ++dy) {
+            for (int dx = -rMoon; dx <= rMoon; ++dx) {
+                const int d2 = dx * dx + dy * dy;
+                if (d2 > rMoon * rMoon) continue;
+                Material m = Material::Soil;
+                if (d2 <= (rMoon / 3) * (rMoon / 3)) m = Material::Iron;
+                else if (d2 <= (rMoon - 4) * (rMoon - 4)) m = Material::Basalt;
+                if (spawn(m, mc.x + dx, mc.y + dy)) setTemperature(mc.x + dx, mc.y + dy, initT);
+            }
+        }
+        eraseAt(mc.x, mc.y);
+        spawn(Material::Chronite, mc.x, mc.y);
+        for (int i = 0; i < 120; ++i) {
+            const float ang = (2.f * std::numbers::pi_v<float> * float(i)) / 120.f;
+            const int ring = rMoon + 3 + (i % 4) * 3;
+            const int gx = mc.x + int(std::lround(std::cos(ang) * float(ring)));
+            const int gy = mc.y + int(std::lround(std::sin(ang) * float(ring)));
+            if (!planetoid_.grid.inBounds(gx, gy) || planetoid_.grid.at(gx, gy)) continue;
+            const Material gm = (i & 1) ? Material::Nitrogen : Material::Oxygen;
+            if (spawn(gm, gx, gy)) setTemperature(gx, gy, initT);
+        }
+    }
+
+    // 3. Four equally spaced distant stationary suns (E, W, N, S) placed strictly outside
+    //    BOTH planetOuter AND moon + moonOuter + sunOuter so they remain naturally stationary with zero Grail!
+    const float dSun = std::min(maxSafeR, std::max(pOuter + 420.f, rMoonOrbit + 880.f));
+    // Calibrated so GCM=1.0x yields ~20 C bare equilibrium on the planet & sterile control moon!
+    const float sunChronBase = std::clamp(planetChron * 0.11f * (dSun / 1450.f), 10.0f, 1500.0f);
+    setChroniteDefaultScale(sunChronBase);
+    setChroniteDefaultUseGcm(true);
+    const int rSun = 10;
+    const Cell sunDirs[4] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+    for (int si = 0; si < 4; ++si) {
+        const int sx = std::clamp(cx + int(std::lround(float(sunDirs[si].x) * dSun)), 32, w - 32);
+        const int sy = std::clamp(cy + int(std::lround(float(sunDirs[si].y) * dSun)), 32, h - 32);
+        for (int dy = -rSun; dy <= rSun; ++dy) {
+            for (int dx = -rSun; dx <= rSun; ++dx) {
+                if (dx * dx + dy * dy > rSun * rSun) continue;
+                if (spawn(Material::Iron, sx + dx, sy + dy)) setTemperature(sx + dx, sy + dy, 950.0f);
+            }
+        }
+        for (int k = 0; k < 8; ++k) {
+            const float ang = (2.f * std::numbers::pi_v<float> * float(k)) / 8.f;
+            const int lx = sx + int(std::lround(std::cos(ang) * float(rSun)));
+            const int ly = sy + int(std::lround(std::sin(ang) * float(rSun)));
+            eraseAt(lx, ly);
+            if (spawn(Material::Calorite, lx, ly)) setTemperature(lx, ly, 1600.0f);
+        }
+        eraseAt(sx, sy);
+        spawn(Material::Chronite, sx, sy);
+    }
+    // Restore default dispenser Chronite settings cleanly
+    setChroniteDefaultScale(250.0f);
+    setChroniteDefaultUseGcm(false);
+
+    // Put both opposite moons into circular orbit around the stationary central planet!
+    // Because the two identical moons sit 180 degrees opposite, their recoils cancel identically;
+    // scaling moon impulse by 1/sqrt(1-frac) gives exact v = sqrt(k*M/r) around the stationary primary.
+    updateSources();
+    GravityGrid* planetG = nullptr;
+    for (auto& g : planetoid_.field.grids) {
+        if (std::hypot(float(g.center.x - cx), float(g.center.y - cy)) < 60.f) { planetG = &g; break; }
+    }
+    if (planetG) {
+        for (int mi = 0; mi < 2; ++mi) {
+            for (auto& g : planetoid_.field.grids) {
+                if (&g == planetG) continue;
+                if (std::hypot(float(g.center.x - moonPos[mi].x), float(g.center.y - moonPos[mi].y)) < 50.f) {
+                    if (g.mass() < planetG->mass() && orbit(g, *planetG)) {
+                        const float frac = g.mass() / (planetG->mass() + g.mass());
+                        const float scale = 1.f / std::sqrt(std::max(0.1f, 1.f - frac));
+                        g.impulse.x *= scale;
+                        g.impulse.y *= scale;
+                    }
+                    break;
+                }
+            }
+        }
+        planetG->impulse = {0.f, 0.f};
+    }
+
+    // 4. Seed randomized clumped Black & White Daisies on the central planet AND Living Moon 1!
+    //    (Moon 2 stays completely sterile as a real-time control!)
+    auto seedDaisies = [&](Cell center, int rad, int nSeeds) {
+        const float patchPhase = randRange(gen, 0.f, 6.283185f);
+        for (int i = 0; i < nSeeds; ++i) {
+            const float ang = randRange(gen, 0.f, 2.f * std::numbers::pi_v<float>);
+            const int px = center.x + int(std::lround(std::cos(ang) * float(rad + 2)));
+            const int py = center.y + int(std::lround(std::sin(ang) * float(rad + 2)));
+            const float whiteProb = 0.5f + 0.34f * std::sin(ang * 2.f + patchPhase);
+            const Material mat = (randUnit(gen) < whiteProb) ? Material::WhiteDaisySeed : Material::BlackDaisySeed;
+            displaceFreeGasAt(px, py, mat);
+            if (spawn(mat, px, py)) setTemperature(px, py, initT);
+        }
+    };
+    seedDaisies({cx, cy}, rPlanet, 36);
+    seedDaisies(moonPos[0], rMoon, 16);
+    refreshChroniteFields();
+}
+
+void Simulation::seedSunChronite(std::uint32_t seed) {
+    buildGeocentricSunSystem(*this, seed, false);
+}
+
+void Simulation::spawnEcosystemPlanetoid(EcosystemArchetype kind, Cell center, std::uint32_t seed, bool wide, bool seedLife) {
+    std::mt19937 gen(seed ^ (static_cast<std::uint32_t>(kind) * 0x9e3779b9U + 0x51a3f21U));
+    setPhotosynthesisEnabled(SpeciesId::Tree, true);
+    setPhotosynthesisEnabled(SpeciesId::Grass, true);
+
+    PlanetRecipe rec = makePlanetRecipe(gen, false, wide ? randRange(gen, 18000.f, 34000.f) : 4500.f, false);
+    rec.isGasGiant = false;
+    rec.moonCount = 0;
+    rec.radius = wide ? std::clamp(rec.radius, 34, 50) : std::clamp(rec.radius, 20, 26);
+    rec.baseRock = (gen() % 3U == 0U) ? Material::Sandstone : ((gen() % 2U == 0U) ? Material::Basalt : Material::Granite);
+    if (rec.core.style == CoreSpec::Style::HollowAnar) rec.core.style = CoreSpec::Style::Metallic;
+    rec.ocean.rockRadiusFraction = 1.0f;
+    rec.ocean.seaFraction = 0.0f;
+    rec.flecks.clear();
+    rec.postFeature = nullptr;
+    rec.features.cryoliteDeposits = false;
+    rec.features.caloriteDeposits = false;
+    rec.features.soapLakes = false;
+    rec.features.ethanolPools = false;
+    rec.features.sulfurDeposits = false;
+
+    // 1. Configure archetype-specific planetoid geology, oceans, atmosphere & temperature
+    //    (each with healthy procedural variation per seed!)
+    float coreTempOverride = -9999.f;
+    Material surfaceDepositMat{};
+    int surfaceDepositPockets = 0;
+
+    switch (kind) {
+        case EcosystemArchetype::TemperateForest:
+            rec.terrain = TerrainType::TerrestrialDry;
+            rec.tempRegime = TempRegime::Standard;
+            rec.temperature = randRange(gen, 16.f, 24.f);
+            rec.crust.enabled = true;
+            rec.crust.land = Material::Soil;
+            rec.crust.thickness = randRange(gen, 0.14f, 0.22f);
+            rec.ocean.enabled = true;
+            rec.ocean.deep = false;
+            rec.ocean.material = Material::Water;
+            rec.ocean.rockRadiusFraction = 1.0f;
+            rec.ocean.seaFraction = randRange(gen, 0.86f, 0.92f);
+            rec.atmo.enabled = true;
+            rec.atmo.primaries = {Material::Oxygen, Material::CO2, Material::Nitrogen};
+            rec.atmo.weights = {randRange(gen, 0.34f, 0.44f), randRange(gen, 0.30f, 0.40f), 0.24f};
+            break;
+
+        case EcosystemArchetype::OceanicKelpReef:
+            rec.terrain = TerrainType::Ocean;
+            rec.tempRegime = TempRegime::Standard;
+            rec.temperature = randRange(gen, 11.f, 21.f);
+            rec.crust.enabled = true;
+            rec.crust.land = (gen() % 2U == 0U) ? Material::Soil : Material::Sandstone;
+            rec.crust.thickness = randRange(gen, 0.10f, 0.16f);
+            rec.ocean.enabled = true;
+            rec.ocean.deep = true;
+            rec.ocean.material = (gen() % 3U == 0U) ? Material::Brine : Material::Water;
+            rec.ocean.rockRadiusFraction = randRange(gen, 0.72f, 0.80f);
+            rec.ocean.seaFraction = randRange(gen, 0.96f, 1.02f);
+            rec.atmo.enabled = true;
+            rec.atmo.primaries = {Material::Oxygen, Material::CO2, Material::Nitrogen};
+            rec.atmo.weights = {0.38f, 0.36f, 0.26f};
+            break;
+
+        case EcosystemArchetype::FermentationBog:
+            rec.terrain = TerrainType::TerrestrialDry;
+            rec.tempRegime = TempRegime::Standard;
+            rec.temperature = randRange(gen, 18.f, 27.f);
+            rec.crust.enabled = true;
+            rec.crust.land = Material::Soil;
+            rec.crust.thickness = randRange(gen, 0.16f, 0.24f);
+            rec.ocean.enabled = (gen() % 2U == 0U);
+            rec.ocean.deep = false;
+            rec.ocean.material = Material::Water;
+            rec.ocean.seaFraction = randRange(gen, 0.84f, 0.89f);
+            rec.atmo.enabled = true;
+            rec.atmo.primaries = {Material::CO2, Material::Nitrogen, Material::Oxygen};
+            rec.atmo.weights = {0.50f, 0.38f, 0.12f}; // Low O2 encourages anaerobic Yeast -> Ethanol -> BlueFlower!
+            rec.features.ethanolPools = true;
+            break;
+
+        case EcosystemArchetype::RustCoreForge:
+            rec.terrain = TerrainType::TerrestrialDry;
+            rec.tempRegime = TempRegime::Standard;
+            rec.temperature = randRange(gen, 2.f, 14.f); // Starts cool so Core-Eaters' geothermal warmth keeps it in RedFlower range!
+            rec.core.style = CoreSpec::Style::Single;
+            rec.core.outer = (gen() % 3U == 0U) ? Material::Gold : Material::Iron;
+            rec.core.outerRadiusFrac = randRange(gen, 0.56f, 0.68f); // Large metal core for CoreEaters!
+            rec.crust.enabled = true;
+            rec.crust.land = (gen() % 2U == 0U) ? Material::Basalt : Material::Soil;
+            rec.crust.thickness = randRange(gen, 0.10f, 0.16f);
+            rec.ocean.enabled = false;
+            rec.atmo.enabled = true;
+            rec.atmo.primaries = {Material::Oxygen, Material::CO2, Material::Nitrogen};
+            rec.atmo.weights = {0.42f, 0.30f, 0.28f};
+            surfaceDepositMat = Material::Rust;
+            surfaceDepositPockets = 14;
+            break;
+
+        case EcosystemArchetype::SulfurCaldera:
+            rec.terrain = TerrainType::TerrestrialDry;
+            rec.tempRegime = TempRegime::Hot;
+            rec.temperature = randRange(gen, 36.f, 46.f);
+            rec.crust.enabled = true;
+            rec.crust.land = Material::Basalt;
+            rec.crust.thickness = randRange(gen, 0.10f, 0.16f);
+            rec.ocean.enabled = false;
+            rec.atmo.enabled = true;
+            rec.atmo.primaries = {Material::Oxygen, Material::Hydrogen, Material::CO2};
+            rec.atmo.weights = {0.42f, 0.34f, 0.24f};
+            rec.features.sulfurDeposits = true;
+            surfaceDepositMat = Material::Sulfur;
+            surfaceDepositPockets = 16;
+            break;
+
+        case EcosystemArchetype::CryoAmmoniaTundra:
+            rec.terrain = TerrainType::TerrestrialDry;
+            rec.tempRegime = TempRegime::Iceball;
+            rec.temperature = randRange(gen, -64.f, -38.f);
+            rec.crust.enabled = true;
+            rec.crust.land = (gen() % 2U == 0U) ? Material::Ice : Material::Soil;
+            rec.crust.thickness = randRange(gen, 0.12f, 0.20f);
+            rec.ocean.enabled = false;
+            rec.atmo.enabled = true;
+            rec.atmo.primaries = {Material::Ammonia, Material::Nitrogen, Material::Hydrogen};
+            rec.atmo.weights = {0.44f, 0.32f, 0.24f};
+            surfaceDepositMat = Material::SolidAmmonia;
+            surfaceDepositPockets = 12;
+            break;
+
+        case EcosystemArchetype::MethanogenGreenhouse:
+            rec.terrain = TerrainType::TerrestrialDry;
+            rec.tempRegime = TempRegime::Standard;
+            rec.temperature = randRange(gen, -8.f, 16.f);
+            rec.crust.enabled = true;
+            rec.crust.land = (gen() % 2U == 0U) ? Material::Soil : Material::Basalt;
+            rec.crust.thickness = randRange(gen, 0.12f, 0.18f);
+            rec.ocean.enabled = true;
+            rec.ocean.deep = false;
+            rec.ocean.material = Material::Water;
+            rec.ocean.rockRadiusFraction = 1.0f;
+            rec.ocean.seaFraction = randRange(gen, 0.84f, 0.89f);
+            rec.atmo.enabled = true;
+            rec.atmo.primaries = {Material::CO2, Material::Hydrogen, Material::Methane};
+            rec.atmo.weights = {0.46f, 0.42f, 0.12f};
+            break;
+
+        case EcosystemArchetype::ChlorineEmeraldGarden:
+            rec.terrain = TerrainType::TerrestrialDry;
+            rec.tempRegime = TempRegime::Standard;
+            rec.temperature = randRange(gen, 12.f, 28.f);
+            rec.crust.enabled = true;
+            rec.crust.land = Material::Soil;
+            rec.crust.thickness = randRange(gen, 0.14f, 0.22f);
+            rec.ocean.enabled = false;
+            rec.atmo.enabled = true;
+            rec.atmo.primaries = {Material::Chlorine, Material::Nitrogen, Material::CO2};
+            rec.atmo.weights = {0.52f, 0.26f, 0.22f};
+            break;
+
+        case EcosystemArchetype::GeothermalDeepVine:
+            rec.terrain = TerrainType::TerrestrialDry;
+            rec.tempRegime = TempRegime::Iceball;
+            rec.temperature = randRange(gen, -36.f, -14.f); // Cold exterior
+            coreTempOverride = randRange(gen, 150.f, 230.f); // Hot geothermal interior for DeepVine!
+            rec.crust.enabled = true;
+            rec.crust.land = Material::Soil;
+            rec.crust.thickness = randRange(gen, 0.12f, 0.18f);
+            rec.ocean.enabled = false;
+            rec.atmo.enabled = true;
+            rec.atmo.primaries = {Material::Nitrogen, Material::CO2, Material::Oxygen};
+            rec.atmo.weights = {0.40f, 0.32f, 0.28f};
+            break;
+
+        case EcosystemArchetype::DaisyClimateWorld:
+            rec.terrain = TerrainType::TerrestrialDry;
+            rec.tempRegime = TempRegime::Standard;
+            rec.temperature = randRange(gen, 14.f, 26.f);
+            rec.crust.enabled = true;
+            rec.crust.land = Material::Soil;
+            rec.crust.thickness = randRange(gen, 0.14f, 0.22f);
+            rec.ocean.enabled = false;
+            rec.atmo.enabled = true;
+            rec.atmo.primaries = {Material::Oxygen, Material::Nitrogen, Material::CO2};
+            rec.atmo.weights = {0.40f, 0.35f, 0.25f};
+            break;
+
+        case EcosystemArchetype::SoapyMoldMarsh:
+            rec.terrain = TerrainType::TerrestrialDry;
+            rec.tempRegime = TempRegime::Standard;
+            rec.temperature = randRange(gen, 14.f, 24.f);
+            rec.crust.enabled = true;
+            rec.crust.land = Material::Soil;
+            rec.crust.thickness = randRange(gen, 0.16f, 0.24f);
+            rec.ocean.enabled = true;
+            rec.ocean.deep = false;
+            rec.ocean.material = Material::Water;
+            rec.ocean.seaFraction = randRange(gen, 0.85f, 0.91f);
+            rec.atmo.enabled = true;
+            rec.atmo.primaries = {Material::Oxygen, Material::CO2, Material::Nitrogen};
+            rec.atmo.weights = {0.38f, 0.36f, 0.26f};
+            rec.features.soapLakes = true;
+            break;
+
+        case EcosystemArchetype::FungalWoodland:
+            rec.terrain = TerrainType::TerrestrialDry;
+            rec.tempRegime = TempRegime::Standard;
+            rec.temperature = randRange(gen, 14.f, 24.f);
+            rec.crust.enabled = true;
+            rec.crust.land = Material::Soil;
+            rec.crust.thickness = randRange(gen, 0.16f, 0.24f);
+            rec.ocean.enabled = (gen() % 2U == 0U);
+            rec.ocean.deep = false;
+            rec.ocean.material = Material::Water;
+            rec.ocean.seaFraction = randRange(gen, 0.84f, 0.88f);
+            rec.atmo.enabled = true;
+            rec.atmo.primaries = {Material::CO2, Material::Oxygen, Material::Nitrogen};
+            rec.atmo.weights = {0.40f, 0.36f, 0.24f};
+            surfaceDepositMat = Material::Rot;
+            surfaceDepositPockets = 8;
+            break;
+
+        case EcosystemArchetype::BurrowerKarst:
+            rec.terrain = TerrainType::TerrestrialDry;
+            rec.tempRegime = TempRegime::Standard;
+            rec.temperature = randRange(gen, 12.f, 26.f);
+            rec.crust.enabled = true;
+            rec.crust.land = (gen() % 2U == 0U) ? Material::Sandstone : Material::Soil;
+            rec.crust.thickness = randRange(gen, 0.14f, 0.22f);
+            rec.ocean.enabled = (gen() % 2U == 0U);
+            rec.ocean.deep = false;
+            rec.ocean.material = Material::Water;
+            rec.ocean.seaFraction = randRange(gen, 0.83f, 0.88f);
+            rec.atmo.enabled = true;
+            rec.atmo.primaries = {Material::Oxygen, Material::CO2, Material::Nitrogen};
+            rec.atmo.weights = {0.40f, 0.35f, 0.25f};
+            break;
+
+        case EcosystemArchetype::CarbonateAlkalineSea:
+        default:
+            rec.terrain = TerrainType::TerrestrialDry;
+            rec.tempRegime = TempRegime::Standard;
+            rec.temperature = randRange(gen, 14.f, 26.f);
+            rec.crust.enabled = true;
+            rec.crust.land = Material::Soil;
+            rec.crust.thickness = randRange(gen, 0.12f, 0.18f);
+            rec.ocean.enabled = true;
+            rec.ocean.deep = false;
+            rec.ocean.material = Material::Water;
+            rec.ocean.rockRadiusFraction = 1.0f;
+            rec.ocean.seaFraction = randRange(gen, 0.90f, 0.95f); // Archipelagos + seas for Kelp + land plants!
+            rec.atmo.enabled = true;
+            rec.atmo.primaries = {Material::CO2, Material::Oxygen, Material::Nitrogen};
+            rec.atmo.weights = {0.48f, 0.28f, 0.24f};
+            break;
+    }
+
+    buildPlanetInto(*this, rec, center, gen);
+
+    // Optional hot geothermal core heating (for GeothermalDeepVine)
+    if (coreTempOverride > -9000.f) {
+        const int coreR = std::max(6, int(std::lround(float(rec.radius) * 0.45f)));
+        for (int dy = -coreR; dy <= coreR; ++dy) {
+            for (int dx = -coreR; dx <= coreR; ++dx) {
+                if (dx * dx + dy * dy > coreR * coreR) continue;
+                const int wx = center.x + dx, wy = center.y + dy;
+                if (!planetoid_.grid.inBounds(wx, wy)) continue;
+                if (planetoid_.grid.at(wx, wy)) setTemperature(wx, wy, coreTempOverride);
+            }
+        }
+    }
+
+    // Optional surface mineral/organic deposit pockets
+    if (surfaceDepositMat != Material{} && surfaceDepositPockets > 0) {
+        for (int k = 0; k < surfaceDepositPockets; ++k) {
+            const float ang = (2.f * std::numbers::pi_v<float> * float(k)) / float(surfaceDepositPockets) + randRange(gen, -0.18f, 0.18f);
+            const float ux = std::cos(ang), uy = std::sin(ang);
+            for (int r = rec.radius + 12; r >= std::max(4, rec.radius - 10); --r) {
+                const int wx = center.x + int(std::lround(ux * float(r)));
+                const int wy = center.y + int(std::lround(uy * float(r)));
+                if (!planetoid_.grid.inBounds(wx, wy)) continue;
+                const auto* q = particles_.get(planetoid_.grid.at(wx, wy));
+                if (!q || isFreeGas(*q) || isLiquid(q->material)) continue;
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const int sx = wx + dx, sy = wy + dy;
+                        if (!planetoid_.grid.inBounds(sx, sy)) continue;
+                        const auto* sq = particles_.get(planetoid_.grid.at(sx, sy));
+                        if (sq && !isFreeGas(*sq) && !isLiquid(sq->material)) {
+                            eraseAt(sx, sy);
+                            if (spawn(surfaceDepositMat, sx, sy)) setTemperature(sx, sy, rec.temperature);
+                        }
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    if (!seedLife) return;
+
+    // 2. Seed archetype-matched species around the surface / seafloor / interior (NO Balloons or PitcherPods!)
+    auto seedSurface = [&](Material seedMat, int count, float phaseOffset, bool underwaterOnly = false, bool subsurface = false) {
+        for (int k = 0; k < count; ++k) {
+            const float ang = (2.f * std::numbers::pi_v<float> * (float(k) + phaseOffset)) / float(std::max(1, count)) + randRange(gen, -0.12f, 0.12f);
+            const float ux = std::cos(ang), uy = std::sin(ang);
+            for (int r = rec.radius + 16; r >= 4; --r) {
+                const int wx = center.x + int(std::lround(ux * float(r)));
+                const int wy = center.y + int(std::lround(uy * float(r)));
+                if (!planetoid_.grid.inBounds(wx, wy)) continue;
+                const auto* q = particles_.get(planetoid_.grid.at(wx, wy));
+                if (!q || isFreeGas(*q)) continue;
+                if (underwaterOnly) {
+                    if (isLiquid(q->material)) continue; // keep stepping inward to seafloor beneath liquid!
+                    const int ox = center.x + int(std::lround(ux * float(r + 1)));
+                    const int oy = center.y + int(std::lround(uy * float(r + 1)));
+                    if (!planetoid_.grid.inBounds(ox, oy)) break;
+                    const auto* above = particles_.get(planetoid_.grid.at(ox, oy));
+                    if (!above || !isLiquid(above->material)) break;
+                    eraseAt(ox, oy);
+                    if (spawn(seedMat, ox, oy)) setTemperature(ox, oy, rec.temperature);
+                    break;
+                }
+                if (isLiquid(q->material)) break; // skip liquid for land seeds
+                const int ox = subsurface
+                    ? (center.x + int(std::lround(ux * float(std::max(4, r - 3)))))
+                    : (center.x + int(std::lround(ux * float(r + 1))));
+                const int oy = subsurface
+                    ? (center.y + int(std::lround(uy * float(std::max(4, r - 3)))))
+                    : (center.y + int(std::lround(uy * float(r + 1))));
+                if (!planetoid_.grid.inBounds(ox, oy)) break;
+                if (subsurface) {
+                    eraseAt(ox, oy);
+                } else {
+                    displaceFreeGasAt(ox, oy, seedMat);
+                    if (planetoid_.grid.at(ox, oy)) break;
+                }
+                if (spawn(seedMat, ox, oy)) setTemperature(ox, oy, rec.temperature);
+                break;
+            }
+        }
+    };
+
+    switch (kind) {
+        case EcosystemArchetype::TemperateForest:
+            seedSurface(Material::TreeSeed,         10, 0.05f);
+            seedSurface(Material::GrassSeed,        14, 0.22f);
+            seedSurface(Material::Spore,             8, 0.44f);
+            seedSurface(Material::OrangeFlowerSeed,  8, 0.63f);
+            seedSurface(Material::YeastSpore,       10, 0.81f);
+            break;
+        case EcosystemArchetype::OceanicKelpReef:
+            seedSurface(Material::KelpSeed,         14, 0.08f, true);
+            seedSurface(Material::SerpSpore,        10, 0.33f, true);
+            seedSurface(Material::CarbSpore,        10, 0.58f, true);
+            seedSurface(Material::MossSeed,         10, 0.79f, false);
+            break;
+        case EcosystemArchetype::FermentationBog:
+            seedSurface(Material::YeastSpore,       16, 0.07f);
+            seedSurface(Material::BlueFlowerSeed,   14, 0.36f);
+            seedSurface(Material::MoldSpore,         8, 0.71f);
+            break;
+        case EcosystemArchetype::RustCoreForge:
+            seedSurface(Material::CoreSpore,         4, 0.11f, false, true);
+            seedSurface(Material::RedFlowerSeed,    14, 0.37f);
+            seedSurface(Material::BurrowerEgg,       5, 0.68f);
+            break;
+        case EcosystemArchetype::SulfurCaldera:
+            seedSurface(Material::ThermoSpore,      12, 0.13f);
+            seedSurface(Material::YellowFlowerSeed, 12, 0.55f);
+            break;
+        case EcosystemArchetype::CryoAmmoniaTundra:
+            seedSurface(Material::CryoSpore,        12, 0.09f);
+            seedSurface(Material::PurpleFlowerSeed, 12, 0.41f);
+            seedSurface(Material::MethanSpore,      10, 0.73f);
+            break;
+        case EcosystemArchetype::MethanogenGreenhouse:
+            seedSurface(Material::MethanSpore,      14, 0.08f);
+            seedSurface(Material::SerpSpore,        10, 0.31f);
+            seedSurface(Material::GrassSeed,        12, 0.54f);
+            seedSurface(Material::YeastSpore,       10, 0.76f);
+            seedSurface(Material::MossSeed,          8, 0.91f);
+            break;
+        case EcosystemArchetype::ChlorineEmeraldGarden:
+            seedSurface(Material::GreenFlowerSeed,  14, 0.14f);
+            seedSurface(Material::MoldSpore,        10, 0.49f);
+            seedSurface(Material::BurrowerEgg,       8, 0.81f);
+            break;
+        case EcosystemArchetype::GeothermalDeepVine:
+            seedSurface(Material::VineSeed,         12, 0.10f);
+            seedSurface(Material::CryoSpore,        10, 0.45f);
+            seedSurface(Material::MossSeed,          8, 0.77f);
+            break;
+        case EcosystemArchetype::DaisyClimateWorld:
+            seedSurface(Material::BlackDaisySeed,   14, 0.08f);
+            seedSurface(Material::WhiteDaisySeed,   14, 0.42f);
+            seedSurface(Material::BurrowerEgg,       6, 0.76f);
+            break;
+        case EcosystemArchetype::SoapyMoldMarsh:
+            seedSurface(Material::MoldSpore,        12, 0.06f);
+            seedSurface(Material::MossSeed,         12, 0.31f);
+            seedSurface(Material::Spore,             8, 0.56f);
+            seedSurface(Material::GrassSeed,        12, 0.81f);
+            break;
+        case EcosystemArchetype::FungalWoodland:
+            seedSurface(Material::TreeSeed,         10, 0.09f);
+            seedSurface(Material::Spore,            12, 0.34f);
+            seedSurface(Material::OrangeFlowerSeed, 12, 0.61f);
+            seedSurface(Material::MoldSpore,         8, 0.85f);
+            break;
+        case EcosystemArchetype::BurrowerKarst:
+            seedSurface(Material::BurrowerEgg,      10, 0.11f);
+            seedSurface(Material::GrassSeed,        12, 0.38f);
+            seedSurface(Material::MossSeed,         10, 0.65f);
+            seedSurface(Material::CoreSpore,         6, 0.88f, false, true);
+            break;
+        case EcosystemArchetype::CarbonateAlkalineSea:
+        default:
+            seedSurface(Material::CarbSpore,        12, 0.07f, true);
+            seedSurface(Material::KelpSeed,         12, 0.32f, true);
+            seedSurface(Material::GrassSeed,        10, 0.59f, false);
+            seedSurface(Material::YeastSpore,       10, 0.84f, false);
+            break;
+    }
+}
+
+void Simulation::seedEcosystems(std::uint32_t seed) {
+    clear();
+    if (!seed) seed = 293U;
+    std::cout << "Ecosystems scenario seed: " << seed << '\n';
+    rng_.seed(seed);
+    std::mt19937 gen(seed ^ 0xec0515U);
+    nameRng_.seed(seed ^ 0x4b91d3U);
+    setPhotosynthesisEnabled(SpeciesId::Tree, true);
+    setPhotosynthesisEnabled(SpeciesId::Grass, true);
+
+    const int w = planetoid_.grid.width(), h = planetoid_.grid.height();
+    const bool wide = std::min(w, h) >= 3200;
+    const int count = wide ? 22 : (std::min(w, h) >= 1000 ? 11 : 4);
+    const int livingCount = wide ? (10 + int(gen() % 3U)) : std::max(2, count / 2);
+
+    // Shuffle all 14 verified EcosystemArchetypes so each run picks a rich, varied subset!
+    constexpr int NumArch = static_cast<int>(EcosystemArchetype::Count);
+    std::vector<EcosystemArchetype> pool;
+    pool.reserve(NumArch);
+    for (int i = 0; i < NumArch; ++i) pool.push_back(static_cast<EcosystemArchetype>(i));
+    std::shuffle(pool.begin(), pool.end(), gen);
+
+    struct Slot {
+        EcosystemArchetype arch;
+        bool hasLife = false;
+        bool hasMoon = false;
+    };
+    std::vector<Slot> slots;
+    slots.reserve(static_cast<std::size_t>(count));
+    for (int i = 0; i < count; ++i) {
+        Slot sl{};
+        sl.arch = pool[static_cast<std::size_t>(i % NumArch)];
+        sl.hasLife = (i < livingCount);
+        sl.hasMoon = (wide && (gen() % 100U) < 15U);
+        slots.push_back(sl);
+    }
+    std::shuffle(slots.begin(), slots.end(), gen);
+
+    // Place all planetoids strictly outside each other's outer gravity radii (same spacing as Eden!)
+    std::mt19937 positions(seed ^ 0x91e4a7U);
+    std::vector<Cell> sites;
+    std::vector<Cell> candidate;
+    for (int attempt = 0; attempt < 64 && int(sites.size()) < count; ++attempt) {
+        candidate.clear();
+        const int extra = std::min(1200, attempt * 100);
+        for (int trial = 0; trial < 4500 && int(candidate.size()) < count; ++trial) {
+            const std::size_t idx = candidate.size();
+            const bool host = slots[idx].hasMoon;
+            const int margin = wide ? (host ? 640 : 380) : 40;
+            const int dx = std::min(w / 2 - margin, (wide ? 4500 : (w / 2 - margin)) + extra);
+            const int dy = std::min(h / 2 - margin, (wide ? 4500 : (h / 2 - margin)) + extra);
+            if (dx <= 0 || dy <= 0) break;
+            Cell c{w / 2 + std::uniform_int_distribution<int>(-dx, dx)(positions),
+                   h / 2 + std::uniform_int_distribution<int>(-dy, dy)(positions)};
+            bool clear = true;
+            for (std::size_t j = 0; j < candidate.size(); ++j) {
+                const int gap = wide
+                    ? ((host || slots[j].hasMoon) ? 1760 : 1480)
+                    : std::clamp(std::min(w, h) / 3, 180, 560);
+                if (std::hypot(float(c.x - candidate[j].x), float(c.y - candidate[j].y)) < float(gap)) {
+                    clear = false;
+                    break;
+                }
+            }
+            if (clear) candidate.push_back(c);
+        }
+        if (candidate.size() > sites.size()) sites = candidate;
+    }
+
+    // Build each ecosystem planetoid (living or barren habitable)
+    for (std::size_t i = 0; i < sites.size(); ++i) {
+        const std::uint32_t subSeed = seed ^ (static_cast<std::uint32_t>(i + 1) * 0x2c1b3c6dU);
+        spawnEcosystemPlanetoid(slots[i].arch, sites[i], subSeed, wide, slots[i].hasLife);
+    }
+
+    // Pick 2 distinct living (land-accessible) worlds at random: 1 gets Pitcher Pods, 1 gets Balloons!
+    auto sprinkleCarrier = [&](Cell center, Material mat, int nSeeds) {
+        const int maxR = wide ? 64 : 34;
+        for (int k = 0; k < nSeeds; ++k) {
+            const float ang = (2.f * std::numbers::pi_v<float> * (float(k) + 0.17f)) / float(std::max(1, nSeeds));
+            const float ux = std::cos(ang), uy = std::sin(ang);
+            for (int r = maxR; r >= 6; --r) {
+                const int wx = center.x + int(std::lround(ux * float(r)));
+                const int wy = center.y + int(std::lround(uy * float(r)));
+                if (!planetoid_.grid.inBounds(wx, wy)) continue;
+                const auto* q = particles_.get(planetoid_.grid.at(wx, wy));
+                if (!q || isFreeGas(*q)) continue;
+                if (isLiquid(q->material)) break;
+                const int ox = center.x + int(std::lround(ux * float(r + 1)));
+                const int oy = center.y + int(std::lround(uy * float(r + 1)));
+                if (!planetoid_.grid.inBounds(ox, oy)) break;
+                displaceFreeGasAt(ox, oy, mat);
+                if (!planetoid_.grid.at(ox, oy) && spawn(mat, ox, oy)) {
+                    setTemperature(ox, oy, q->temperature);
+                }
+                break;
+            }
+        }
+    };
+
+    std::vector<std::size_t> carrierCandidates;
+    for (std::size_t i = 0; i < sites.size(); ++i) {
+        if (!slots[i].hasLife) continue;
+        // Prefer worlds with accessible land and moderate temps so Pitcher Pods & Balloons thrive!
+        if (slots[i].arch == EcosystemArchetype::OceanicKelpReef ||
+            slots[i].arch == EcosystemArchetype::CryoAmmoniaTundra) continue;
+        carrierCandidates.push_back(i);
+    }
+    if (carrierCandidates.size() < 2) {
+        carrierCandidates.clear();
+        for (std::size_t i = 0; i < sites.size(); ++i) carrierCandidates.push_back(i);
+    }
+    std::shuffle(carrierCandidates.begin(), carrierCandidates.end(), gen);
+    if (!carrierCandidates.empty()) {
+        sprinkleCarrier(sites[carrierCandidates[0]], Material::PodSeed, 8);
+    }
+    if (carrierCandidates.size() >= 2) {
+        sprinkleCarrier(sites[carrierCandidates[1]], Material::BalloonSpore, 8);
+    }
+
+    updateSources();
+
+    // Place optional barren stepping-stone moons strictly outside all non-host outer gravity radii!
+    struct MoonPlacement { Cell primary; Cell moon; };
+    std::vector<MoonPlacement> moonPairs;
+    std::vector<Cell> placedMoons;
+    for (std::size_t i = 0; i < sites.size(); ++i) {
+        if (!slots[i].hasMoon) continue;
+        const Cell c = sites[i];
+        float hostMass = 18000.f, hostInner = 190.f;
+        for (const auto& g : planetoid_.field.grids) {
+            if (std::hypot(float(g.center.x - c.x), float(g.center.y - c.y)) < 60.f) {
+                hostMass = g.mass(); hostInner = g.inner(); break;
+            }
+        }
+        const float maxMoonMass = std::min(5000.f, hostMass * 0.24f);
+        if (maxMoonMass < 1200.f) continue;
+        PlanetRecipe moonRec = makePlanetRecipe(gen, true, maxMoonMass, false);
+        moonRec.isGasGiant = false;
+        moonRec.tempRegime = TempRegime::Standard;
+        moonRec.temperature = randRange(gen, 12.f, 24.f);
+        moonRec.crust.enabled = true;
+        moonRec.crust.land = Material::Soil;
+        moonRec.ocean.rockRadiusFraction = 1.0f;
+        moonRec.ocean.enabled = false;
+        moonRec.atmo.enabled = true;
+        moonRec.atmo.primaries = {Material::Oxygen, Material::CO2, Material::Nitrogen};
+        moonRec.atmo.weights = {0.40f, 0.35f, 0.25f};
+        const float orbitR = std::min(GravityGrid::outerRadius(hostInner) * 0.65f, std::max(hostInner + 150.f, 250.f));
+        const float ang = randRange(gen, 0.f, 2.f * std::numbers::pi_v<float>);
+        const Cell mc{
+            std::clamp(c.x + int(std::lround(std::cos(ang) * orbitR)), 160, w - 160),
+            std::clamp(c.y + int(std::lround(std::sin(ang) * orbitR)), 160, h - 160)
+        };
+        bool clear = true;
+        for (const auto& og : planetoid_.field.grids) {
+            if (std::hypot(float(og.center.x - c.x), float(og.center.y - c.y)) < 60.f) continue;
+            if (std::hypot(float(mc.x - og.center.x), float(mc.y - og.center.y)) < og.outer() + 180.f) { clear = false; break; }
+        }
+        for (const Cell& pm : placedMoons)
+            if (std::hypot(float(mc.x - pm.x), float(mc.y - pm.y)) < 680.f) { clear = false; break; }
+        if (!clear) continue;
+        buildPlanetInto(*this, moonRec, mc, gen);
+        placedMoons.push_back(mc);
+        moonPairs.push_back({c, mc});
+    }
+    if (!moonPairs.empty()) {
+        updateSources();
+        for (const auto& mp : moonPairs) {
+            GravityGrid *host = nullptr, *sat = nullptr;
+            for (auto& g : planetoid_.field.grids) {
+                if (std::hypot(float(g.center.x - mp.primary.x), float(g.center.y - mp.primary.y)) < 60.f) host = &g;
+                if (std::hypot(float(g.center.x - mp.moon.x), float(g.center.y - mp.moon.y)) < 60.f) sat = &g;
+            }
+            if (host && sat && host != sat && sat->mass() < host->mass()) orbit(*sat, *host);
         }
     }
 }

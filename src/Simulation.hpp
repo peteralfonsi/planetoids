@@ -131,12 +131,19 @@ public:
         int x = 0, y = 0;
         int radius = ChroniteFieldRadius;
         float scale = 50.0f;
+        float baseScale = 50.0f;
+        bool useGcm = false;
         ParticleHandle handle = 0;
     };
     float chroniteDefaultScale() const { return chroniteDefaultScale_; }
     void setChroniteDefaultScale(float s) { chroniteDefaultScale_ = std::clamp(s, 0.01f, 10000.0f); }
+    bool chroniteDefaultUseGcm() const { return chroniteDefaultUseGcm_; }
+    void setChroniteDefaultUseGcm(bool v) { chroniteDefaultUseGcm_ = v; }
     float chroniteScaleOf(ParticleHandle h) const;
+    bool chroniteUseGcmOf(ParticleHandle h) const;
     bool setChroniteScaleAt(int x, int y, float s);
+    bool setChroniteUseGcmAt(int x, int y, bool useGcm);
+    float globalChroniteMultiplier() const;
     bool hasChronite() const { return !chroniteFields_.empty(); }
     const std::vector<ChroniteField>& chroniteFields() const { return chroniteFields_; }
     float timeScaleAt(int x, int y) const {
@@ -174,6 +181,16 @@ public:
         if (idx < speciesPhotosynth_.size()) speciesPhotosynth_[idx] = enabled;
     }
     std::optional<OrganismInspectInfo> inspectOrganism(std::uint32_t id) const;
+    std::optional<SeedInspectInfo> inspectSeed(int x, int y) const;
+    static constexpr std::uint64_t BodyLifeSampleInterval = 120;
+    const std::vector<BodyLifeSample>* bodyLifeHistory(std::uint64_t bodyId) const {
+        const auto it = bodyLifeHistory_.find(bodyId);
+        return it != bodyLifeHistory_.end() ? &it->second : nullptr;
+    }
+    const std::vector<MigrationEvent>& migrations() const { return migrations_; }
+    const std::vector<EvolutionEvent>& evolutionEvents() const { return evolutionEvents_; }
+    void recordPlayerDispense(int wx, int wy, Material mat, SpeciesId directSpecies = SpeciesId::None);
+    std::uint64_t exclusiveBodyAt(int x, int y) const;
     struct MembraneRenderInfo {
         float cx, cy, rx, ry, angle;
         int age;
@@ -208,7 +225,7 @@ public:
     std::size_t particleCount() const { return particles_.liveCount(); }
     std::size_t allocatedChunkCount() const { return planetoid_.grid.allocatedChunkCount(); }
     std::uint64_t tickCount() const { return tickCount_; }
-    void setSeed(std::uint32_t seed) { rng_.seed(seed); radiationRng_.seed(seed ^ 0x5835a1U); }
+    void setSeed(std::uint32_t seed) { rng_.seed(seed); radiationRng_.seed(seed ^ 0x5835a1U); gcmSeed_ = seed; }
     bool randomNames() const { return randomNames_; }
     void setRandomNames(bool enabled) {
         if(enabled==randomNames_) return;
@@ -221,7 +238,40 @@ public:
     bool spawnComet(Vec2 start, Vec2 direction);
     bool spawnBoulder(int x, int y, Material material = {}, int size = 3);
     bool spawnCrystal(int x, int y, Material material = {}, int size = 9);
+    enum class EcosystemArchetype : std::uint8_t {
+        TemperateForest = 0,
+        OceanicKelpReef,
+        FermentationBog,
+        RustCoreForge,
+        SulfurCaldera,
+        CryoAmmoniaTundra,
+        MethanogenGreenhouse,
+        ChlorineEmeraldGarden,
+        GeothermalDeepVine,
+        DaisyClimateWorld,
+        SoapyMoldMarsh,
+        FungalWoodland,
+        BurrowerKarst,
+        CarbonateAlkalineSea,
+        Count
+    };
+    static const char* ecosystemArchetypeName(EcosystemArchetype kind) {
+        static constexpr const char* Names[] = {
+            "Temperate Forest", "Oceanic Kelp Reef", "Fermentation Bog", "Rust Core Forge",
+            "Sulfur Caldera", "Cryo-Ammonia Tundra", "Methanogen Greenhouse", "Chlorine Emerald Garden",
+            "Geothermal Deep-Vine", "Daisy Climate World", "Soapy Mold Marsh", "Fungal Woodland",
+            "Burrower Karst", "Carbonate Alkaline Sea"
+        };
+        const auto idx = static_cast<std::size_t>(kind);
+        return (idx < std::size(Names)) ? Names[idx] : "Unknown";
+    }
+    void spawnEcosystemPlanetoid(EcosystemArchetype kind, Cell center, std::uint32_t seed, bool wide = true, bool seedLife = true);
     void seedPlanetoids(std::uint32_t seed=0);
+    void seedLivingPlanetoids(std::uint32_t seed=0);
+    void seedEden(std::uint32_t seed=0);
+    void seedEcosystems(std::uint32_t seed=0);
+    void seedDaisyworld(std::uint32_t seed=0);
+    void seedSunChronite(std::uint32_t seed=0);
     void seedGasGiant(std::uint32_t seed=0);
 
 private:
@@ -233,6 +283,8 @@ private:
     std::vector<ParticleHandle> chroniteHandles_;
     std::vector<ChroniteField> chroniteFields_;
     float chroniteDefaultScale_ = 250.0f;
+    bool chroniteDefaultUseGcm_ = false;
+    std::uint32_t gcmSeed_ = 1337U;
     void refreshChroniteFields();
     double bremsstrahliteWeight_=1.;
     int spongeCapacity_ = 15;
@@ -324,6 +376,7 @@ private:
         std::size_t initialShellCount = 0;
         std::size_t conservedShellMass = 0;
         int age = 0;
+        bool ephemeral = false; // Bio-launched Pitcher-Pod bubbles mostly evaporate on pop (no soap flood!)
     };
     std::vector<Membrane> membranes_;
     std::vector<ParticleHandle> membraneLiquidPool_;
@@ -333,6 +386,8 @@ private:
     bool tryShiftMembrane(Membrane& m, int dx, int dy);
     void reshapeMembrane(Membrane& m);
     void tryNucleateMembranes();
+    bool launchBioBubble(int cx, int cy, float vx, float vy, std::uint64_t originBody,
+                         const std::vector<Material>& cargoMats, float tempC);
     void updateMembranes();
 
     // Modular Life system (0.24.0+): organisms made of physical particles.
@@ -345,6 +400,7 @@ private:
         std::array<int, 4> reqTimers{};
         std::array<bool, 4> reqMet{};
         int hungerTimer = 0;
+        bool hasFed = false;        // True once this organism has actually consumed food at least once (prevents zombie reproduction!)
         int excreteTimer = 0;
         int excreteCredits = 0;     // Queued O2 molecules to excrete (1:1 with consumed CO2)
         int sugarFuel = 0;          // Microbe sugar reserve (1 Soil -> 20 units; aerobic costs 1, anaerobic costs 6)
@@ -369,17 +425,56 @@ private:
         int age = 0;
         int maxAge = 0;             // Senescence lifespan (0 = immortal)
         bool alive = true;
+        std::uint64_t originBody = 0; // Persistent GravityGrid::body ID where this organism originated
+        std::uint8_t mutationChance = 0; // 0..50% from consuming mutagenic Glitter (starts at 0% for all organisms)
+        float photonEnergyBank = 0.0f;   // Absorbed photon energy (IR+) for Plastivore plastic digestion
+        // Balloon species (0.29.0) state: tethered buoyant oblong body + string + cargo + BTD multi-layer lives
+        std::vector<ParticleHandle> balloonString;
+        std::vector<Material> balloonCargo;
+        bool balloonTethered = true;
+        bool balloonBulbBuilt = false;
+        int balloonBodyExpected = 0;
+        float balloonVx = 0.0f, balloonVy = 0.0f;
+        float balloonCarryX = 0.0f, balloonCarryY = 0.0f;
+        float balloonWander = 0.0f;
+        int balloonSwayOffset = 0, balloonBobOffset = 0;
+        int balloonPopCooldown = 0;
     };
     std::vector<Organism> organisms_;
     std::array<bool, static_cast<std::size_t>(SpeciesId::Count)> speciesPhotosynth_{};
+    std::unordered_map<std::uint64_t, std::vector<BodyLifeSample>> bodyLifeHistory_;
+    struct SeedOriginInfo {
+        std::uint64_t originBody = 0;
+        std::uint64_t releaseTick = 0;
+        std::uint64_t arrivedBody = 0;
+        std::uint64_t arriveTick = 0;
+        int evolutionEventIdx = -1;
+    };
+    std::unordered_map<ParticleHandle, SeedOriginInfo> seedOrigins_;
+    std::vector<MigrationEvent> migrations_;
+    std::vector<EvolutionEvent> evolutionEvents_;
+    struct LastDeathInfo {
+        std::uint64_t tick = 0;
+        std::string cause;
+    };
+    std::unordered_map<std::uint64_t, LastDeathInfo> lastDeaths_; // key = (body << 8) | species
+    int recordEvolutionEvent(EvolutionEventKind kind, int wx, int wy, SpeciesId fromSp, SpeciesId toSp, bool alreadyGerminated = false);
+    bool tryConsumeNearbyGlitter(Organism& org, int radius = 7);
+    void creditPlastivorePhoton(int wx, int wy, float energy);
+    void checkSeedArrivals();
+    void recordBodyLifeHistory();
     std::uint32_t nextOrganismId_ = 1;
     Organism* findOrganism(std::uint32_t id);
     const Organism* findOrganism(std::uint32_t id) const;
-    void killOrganism(Organism& org, bool stressDeath = false);
+    void killOrganism(Organism& org, bool stressDeath = false, const char* cause = nullptr);
     void waveKelpStep(Organism& org);
     void stepMicrobeMovement(Organism& org);
     void stepYeastMetabolism(Organism& org);
     void stepTerraformMicrobe(Organism& org);
+    void stepRainbowFlowerMetabolism(Organism& org);
+    void stepBalloon(Organism& org);
+    void popBalloonLayer(Organism& org);
+    bool tryShiftBalloon(Organism& org, int dx, int dy);
     void stepBurrower(Organism& org);
     void stepDeepVineHeatPipe(Organism& org);
     void stepCoreEater(Organism& org);

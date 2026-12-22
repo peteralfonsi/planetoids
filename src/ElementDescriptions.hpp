@@ -93,6 +93,40 @@ inline const char* elementDescription(sim::Material m) {
             return "Vine Seed: sprouts into a deep-root vine that tunnels toward heat and warms the surface.";
         case sim::Material::CoreSpore:
             return "Core-Eater Spore: wakes into a downward-drilling extremophile that digests metal cores.";
+        case sim::Material::BlackPetal:
+            return "Black Petal: dark flower petal that absorbs radiation and conducts heat.";
+        case sim::Material::WhitePetal:
+            return "White Petal: bright flower petal that reflects most incoming radiation.";
+        case sim::Material::BlackDaisySeed:
+            return "Black Daisy Seed: sprouts into a heat-absorbing black daisy.";
+        case sim::Material::WhiteDaisySeed:
+            return "White Daisy Seed: sprouts into a light-reflecting white daisy.";
+        case sim::Material::Rust:
+            return "Rust: oxidized iron powder formed by corrosion or Core-Eater digestion.";
+        case sim::Material::FlowerPetal:
+            return "Flower Petal: delicate colorful blossom petal that decays into rot after death.";
+        case sim::Material::RedFlowerSeed:
+            return "Red Flower Seed: sprouts into a rust-eating flower that releases oxygen and rare thermite.";
+        case sim::Material::OrangeFlowerSeed:
+            return "Orange Flower Seed: sprouts into a wood/rot decomposer that releases methane and rare glue.";
+        case sim::Material::YellowFlowerSeed:
+            return "Yellow Flower Seed: sprouts into a sulfur-eating bloom that yields phosphor and rare gold.";
+        case sim::Material::GreenFlowerSeed:
+            return "Green Flower Seed: sprouts into a chlorine-detoxifying flower that yields salt, oxygen, and rare soap.";
+        case sim::Material::BlueFlowerSeed:
+            return "Blue Flower Seed: sprouts into an ethanol-drinking flower that exhales oxygen and rare gallium.";
+        case sim::Material::PurpleFlowerSeed:
+            return "Purple Flower Seed: sprouts into a cryo-frontier bloom consuming ammonia for warmth and rare anar.";
+        case sim::Material::PodSeed:
+            return "Pod Seed: sprouts into a Pitcher Pod that launches seed-filled soap bubbles (and nearby hitchhikers) into space.";
+        case sim::Material::Plastic:
+            return "Plastic: glossy bluish-white powder; high-energy photons can convert it into Balloon Spores.";
+        case sim::Material::Glitter:
+            return "Glitter: sparkling multicolored powder released when a red balloon pops.";
+        case sim::Material::BalloonSpore:
+            return "Balloon Spore: sprouts into a tethered buoyant Balloon that sails between worlds carrying helium and seeds.";
+        case sim::Material::PlastSpore:
+            return "Plastivore Spore: wakes up near Plastic or Soap into a phototrophic microbe that breaks down Plastic/Soap + light (IR+) into Soil and O2/CO2/Methane.";
         case sim::Material::Sponge:
             return "Sponge: absorbs nearby liquids; squeezes out above 100 C or in blasts. Shift-click to tune.";
         case sim::Material::Mirror:

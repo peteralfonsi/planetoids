@@ -5,6 +5,13 @@
 namespace sim {
 
 static Cell inheritedStep(const GravityGrid& g, Particle& p, int dx, int dy) {
+    // Tethered Balloon pixels are anchored to the planetoid's surface — translate them rigidly
+    // (weight = 1) even when their tall string extends past 0.65 * range, so leading-edge
+    // balloons never lag behind and get crushed/overwritten by the moving planetoid!
+    if (p.lifeId != 0 && static_cast<SpeciesId>(p.lifeSpecies) == SpeciesId::Balloon) {
+        p.carryX = p.carryY = 0.0f;
+        return {dx, dy};
+    }
     const auto origin = g.origin();
     const float d = std::hypot(p.x()+.5f-origin.x,p.y()+.5f-origin.y);
     const float t = std::clamp((1 - d/g.rail.range)/.35f,0.f,1.f);
@@ -177,6 +184,14 @@ void Simulation::translateContact(int id, int dx, int dy) {
         auto* p = particles_.get(h);
         const auto target = world.at(x+mx,y+my);
         if (!target) world.move(*p,h,x+mx,y+my);
+        else if (auto* tp = particles_.get(target); tp && tp->owner != id &&
+                 (tp->membraneId != 0 ||
+                  (tp->lifeId != 0 && static_cast<SpeciesId>(tp->lifeSpecies) == SpeciesId::Balloon))) {
+            // A free-floating soap bubble or balloon in the path of a moving planetoid pops on impact
+            // rather than blocking/shearing columns of planetoid material or crushing surface life!
+            eraseAt(x + mx, y + my);
+            if (!world.at(x + mx, y + my)) world.move(*p, h, x + mx, y + my);
+        }
         else if (h == g.anchor || (!isGas(p->material) && isGas(particles_.get(target)->material))) {
             const int owner = particles_.get(target)->owner;
             swapParticles(h,target);

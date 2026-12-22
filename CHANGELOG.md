@@ -1,5 +1,146 @@
 # Planetoids changelog
 
+## 0.29 Balloon Panspermia
+
+### 0.29.3
+- **New `ECOSYSTEMS` Scenario**: High-count (22 planetoids + optional moons, spaced outside non-orbiting outer gravity radii) inter-ecosystem panspermia sandbox featuring a randomized subset of the 14 verified self-sustaining `EcosystemArchetype` worlds alongside matching barren habitable worlds, plus Pitcher Pods on 1 randomized world and Balloons on 1 randomized world to carry hitchhikers between worlds.
+- **Plastivore Microbe**: Phototrophic plastic/soap-eating microbe (`PlastSpore`, `SpeciesId::Plastivore`) that converts `Plastic` or loose `Soap` + absorbed photon energy (IR+) into `Soil` + random `O2`/`CO2`/`Methane`, wired into the microbe mutation clique.
+- **Migration View Extinction Lines & Causes**: Extinct colonies (0 organisms and 0 spores remaining) now render as dotted lines with last-death tick and specific cause of death in the hover tooltip.
+- **Zombie Reproduction Fix, Soap-Bubble Contact Fix, Balloon Lifespan & Plastic Sinking**: Universal `hasFed` reproduction gate prevents any metabolizing species from reproducing without eating; arriving soap bubbles pop cleanly on moving-planet contact; balloons have a two-phase tethered/flight lifespan; `Plastic` sinks cleanly in `Water`.
+
+### 0.29.2
+- **Disrupted Balloon connectivity check**: Balloons sliced into 2+ disconnected pieces (or reduced below 14 bulb pixels) now pop immediately instead of hovering alive in fragments.
+- **Mutagenic Glitter & Evolution Graph**: Non-Balloon organisms can consume nearby `Glitter` (substituting for food/metabolism) to gain `+10%` mutation chance per grain (up to `50%`; always starts at `0%` for new organisms). When reproducing, mutated seeds transition along the bidirectional species family graph (`DeepVine <-> Tree <-> Grass <-> Flowers`, `Grass <-> Kelp <-> Moss <-> Mold <-> Mushroom`, `Mold <-> Yeast <-> Microbes`, `CoreEater <-> Burrower`; Balloons unaffected).
+- **Evolution, Abiogenesis & Player-Dispense Stars**: Migration View (`SHOW MIGRATIONS`) now renders star icons (tracked relative to local planetoids, hollow while dormant and solid once germinated, with species-colored rims/fills and date tooltips) for glitter-induced mutations, `Plastic -> Balloon` abiogenesis, and player-dispensed seeds/organisms.
+- **Ecosystem Archetype Catalog & 2x Spaced Eden**: Doubled Eden to 22 planetoids spaced strictly outside non-orbiting outer gravity radii, and added 14 simulation-verified randomized `EcosystemArchetype` planetoid generators.
+
+### 0.29.1
+- **Leading-edge moving-planet balloon fix**: Tethered `Balloon` pixels now inherit full rigid planetoid translation (`weight = 1`) even when tall strings extend past `0.65 * range`, preventing leading-edge balloons from lagging behind and getting crushed/overwritten by their own moving planetoid.
+- **Young balloon survival fix**: Compressed surface atmosphere gas is now treated as passable/displaceable during balloon inflation (instead of triggering the solid-obstacle abort), and balloon sway now verifies powder-shrug destinations don't overlap balloon moves.
+- **Eden long-run biodiversity (competitive suppression)**: When rarer specialist seeds or specialist species are present on a planetoid, the 4 low-requirement generalists (`BlackDaisy`, `WhiteDaisy`, `PitcherPod`, `Balloon`) yield germination priority to rarer spores and self-limit per planetoid so diverse ecosystems flourish over 100k+ ticks (while `Daisyworld` remains unaffected).
+
+### 0.29.0
+
+- **Balloon Species (`BalloonSpore`), `Plastic`, & `Glitter`** (`src/Types.hpp`, `src/Life.hpp`, `src/Life.cpp`, `src/Radiation.cpp`, `src/Reactions.cpp`, `src/Palette.hpp`, `src/WorldPixels.hpp`, `src/ChunkRenderer.hpp`, `src/Planetoids.cpp`):
+  - Added **`Plastic`** (glossy pearlescent bluish-white powder, soil-like density `1.48`, high stratification resistance `3.8`), **`Glitter`** (twinkling multicolored powder), and **`BalloonSpore`**.
+  - **Photolysis:** High-energy photons above IR (`wavelength < 700 nm`) striking free `Plastic` have a **33%** chance to convert it directly into a `BalloonSpore` instead of heating up.
+  - **Balloon lifecycle:** Sprouts in any non-Hydrogen atmosphere into a solid-colored oblong buoyant bulb (random BTD color: **Red**, **Blue**, **Green**, or **Yellow**) tethered to the ground by an extending `Plastic` string (`14–32 px`). While rooted, it absorbs surface substrate to grow, draws in gases (converting them into `Helium` cargo), occasionally packs neighboring seeds/spores as hitchhiker cargo, and sways gently with wind.
+  - **String snap & interplanetary flight:** Breaking the string anywhere (or strong wind) erases the string below the break and releases the balloon + upper string to float off and seek foreign planetoids using the interplanetary soap-bubble algorithm, with BTD speed scaling (**Yellow** fastest → **Red** slowest).
+  - **BTD Multi-Layer Popping:** Disrupting or landing hard on a balloon demotes **Yellow → Green → Blue → Red**; popping a **Red** balloon releases all carried cargo (`Helium` + hitchhiker seeds) and converts its body ~33% `Plastic`, ~33% `Glitter`, and ~33% `BalloonSpore`.
+  - Seeded `BalloonSpore` into `EDEN` and `LIVING PLANETOIDS`, and toned down `PitcherPod`'s top U-shape to a subtle mortar dimple.
+
+## 0.28 Daisyworld & Biosphere Tuning
+
+### 0.28.9
+
+- **Ethanol Pools & ~90% Starter Deposits** (`src/Planetoids.cpp`):
+  - Added a new procedural `ethanolPools` terrain feature (shallow rim basins filled with Ethanol, ~14% on temperate rocky worlds — rarer than Soap Lakes).
+  - In `LIVING PLANETOIDS` and `EDEN`, worldgen-seeded species now have a ~90% chance of getting a small starter deposit of their required material (shallow `Ethanol` pools for Blue Flowers, surface `Rust` for Red Flowers, `Sulfur` for Yellow Flowers/Thermophiles, `SolidAmmonia`/`LiquidAmmonia` for Purple Flowers).
+- **Distinct U-Shaped Pitcher Pod Silhouette** (`src/Life.cpp`):
+  - Upgraded `PitcherPod` to a taller stalk (`5–7 px`) topped by a wider, hollow **U-shaped pitcher mortar bulb** (`21 px` with flared lip tips) so it stands out immediately from daisies and rainbow flowers.
+
+### 0.28.8
+
+- **Life View Migration Visualization (`SHOW MIGRATIONS`)** (`src/Life.cpp`, `src/main.cpp`):
+  - Added a `SHOW MIGRATIONS` checkbox on the left sidebar in Life View (`9`) that renders curved, species-colored arrows with arrowheads and species pills from source planetoid to destination planetoid.
+  - Filtered migration logging in `sproutFromSeed()` to record only the **first introduction** of a species to a planetoid (and any subsequent reintroduction after local extinction on that body).
+- **Eden & Ephemeral Soap Polish** (`src/Planetoids.cpp`, `src/Membrane.cpp`):
+  - Hardcoded central Eden's name to `"Eden"` and locked its terrain to `TerrestrialDry` with small scenic oceans (`deep = false`, `rockRadiusFraction = 1.0`, `seaFraction = 0.86..0.91`, `r = 52..60`).
+  - Increased ephemeral Pitcher-Pod bubble soap dissipation on pop from `85%` to **`95%`**.
+
+### 0.28.7
+
+- **New Randomized `EDEN` Scenario** (`src/Planetoids.cpp`, `src/Simulation.hpp`, `src/main.cpp`):
+  - Added **EDEN** to the Scenarios menu: generates a large, procedurally sculpted central **Eden** planetoid (temperate soil continents, water basins, soap lakes, orbiting barren stepping-stone moon) seeded with a rich, stable closed-loop biosphere that always includes **Pitcher Pods** alongside Trees, Grass, Kelp, Yeast, Blue & Orange Flowers, Black & White Daisies, Moss, Mold, Mushrooms, and Burrowers.
+  - Surrounds Eden with **barren procedural frontier worlds** of varied habitable biomes (Temperate Soil/Ocean, Frozen Ammonia, Volcanic Sulfur, Rusty Iron-Oxide, Chlorine, and Wildcard worlds) waiting to be colonized via Pitcher-Pod bubble-cannon panspermia.
+
+### 0.28.6
+
+- **6 Rainbow Flowers + `Rust` Material** (`src/Types.hpp`, `src/Life.hpp`, `src/Life.cpp`, `src/Reactions.hpp`, `src/Reactions.cpp`, `src/Palette.hpp`, `src/WorldPixels.hpp`, `src/ChunkRenderer.hpp`, `src/ElementDescriptions.hpp`):
+  - Added **`Rust`** (reddish-orange oxidized iron powder), shifted `Iron` to a grayer-brown tone, updated `CoreEater` to digest core metals into **50% `Rust` / 50% stone**, and added slow `Iron + Water → Rust` and `Iron + Chlorine → Rust` corrosion reactions.
+  - Added 6 green-stemmed **Rainbow Flower** species (`RedFlower`, `OrangeFlower`, `YellowFlower`, `GreenFlower`, `BlueFlower`, `PurpleFlower`) with shared `FlowerPetal` rendering and darkened `BlackDaisy` petals so Purple stands out cleanly.
+  - Each flower slowly consumes a color-matching trace resource with a ~10% rare whimsical byproduct:
+    - **Red**: `Rust → O₂` (+ `Iron`), rare **`Thermite`**
+    - **Orange**: dead `Wood`/`Rot → Methane + Soil`, rare **`Glue`**
+    - **Yellow**: `Sulfur → O₂ + Phosphor`, rare **`Gold`**
+    - **Green**: `Chlorine → Salt + O₂`, rare **`Soap`**
+    - **Blue**: `Ethanol → O₂ + Water`, rare **`Gallium`**
+    - **Purple**: `Ammonia` (`-110..25 °C`) → `N₂ + H₂` + gentle warmth, rare **`Anar`**
+- **Pitcher-Pod Bubble-Cannon Plant (`PodSeed`) & Interplanetary Soap-Bubble Fixes** (`src/Types.hpp`, `src/Life.hpp`, `src/Life.cpp`, `src/Membrane.cpp`, `src/Reactions.cpp`, `src/Palette.hpp`, `src/Planetoids.cpp`):
+  - Added **Pitcher Pod** (`PodSeed`, `SpeciesId::PitcherPod`): a bulbous magenta-cupped launcher plant that violently fires ephemeral Soap bubbles into space packed with its own `PodSeed` plus a ~33% chance of 1–2 hitchhiking seeds/spores from nearby organisms (cross-pollination panspermia).
+  - Fixed two soap-bubble boundary traps in `src/Membrane.cpp` that pinned bubbles at the home `inner()` boundary and at foreign planetoids' `rail.range` (`1.33× inner()`) boundary — bubbles now cruise cleanly across space and reliably land on foreign worlds.
+  - Tuned `OrangeFlowerSeed` to stay dormant until dead `Wood`/`Rot` is within `14 px`, lowered `Rust` density to `1.52`, added radius-8 metal-homing to `CoreEater` (and dialed down its heating to `+10 °C` radius 2 so it doesn't overheat small biospheres), and widened Rainbow Flower trace search radii to `20–28 px`.
+- **Inter-Planetoid Migration Tracking** (`src/Life.hpp`, `src/Simulation.hpp`, `src/Simulation.cpp`, `src/Life.cpp`):
+  - Seeds and spores now track their originating planetoid (`originBodyId`); whenever one germinates exclusively inside a different planetoid's inner gravity radius, a `MigrationEvent` (`fromBody`, `toBody`, `species`, `tick`) is logged on `Simulation::migrations()` for the upcoming Life View migration diagram.
+- **Living Planetoids `66%` Seeding Rate** (`src/Planetoids.cpp`):
+  - Raised `LIVING PLANETOIDS` life seeding rate from `38%` to `66%` and wove all 6 Rainbow Flowers into matching volcanic, cryo-ammonia, temperate soil, chlorine, and rusty worlds.
+
+### 0.28.5
+
+- **Life View Seed & Spore Germination Inspector** (`src/Life.hpp`, `src/Life.cpp`, `src/Simulation.hpp`, `src/main.cpp`):
+  - Hovering over any seed or spore in Life View (`9`) now displays a live germination criteria card (`OK` / `NO` checklist for temperature, substrate, atmosphere/water, spacing, etc., plus current temperature and `Germinating` / `Dormant` status).
+- **Per-Planetoid Species History Chart** (`src/Life.hpp`, `src/Life.cpp`, `src/Simulation.hpp`, `src/Simulation.cpp`, `src/BodyEditor.hpp`):
+  - Samples species populations on every planetoid every `120` ticks, attributing an organism to a body strictly when its root pixel lies within that body's inner gravity radius and not within any other body's inner gravity radius.
+  - Added an interactive `LIFE` tab in the Shift-click planetoid editor with multi-species colored time-series curves, mouse-wheel zoom, left-drag pan, `RESET` view, clickable species legend toggles, and hover crosshair tooltips.
+- **Daisyworld Orbit & Hitbox Polish** (`src/Planetoids.cpp`, `src/main.cpp`):
+  - Switched the central Daisyworld planet's core from Osmium to Iron so `pOuter` stays comfortably inside the world bounds (keeping all 4 distant suns strictly outside both planet and moon outer gravity radii), restored the two moons to the same circular orbit 180° apart (`rMoon = 16`) with exact `1/√(1 - frac)` circular speed.
+  - Enlarged the Shift-click hitbox for the planetoid Gravity + Life overview (`26 px`, vs `5 px` for off-pixel Chronite snap) so it is easy to open even when Chronite sits in the core.
+- **Thermophile Zombie-Spore Fix & Living Planetoids Placement Pass** (`src/Reactions.cpp`, `src/Life.cpp`, `src/Planetoids.cpp`):
+  - Fixed `ThermoSpore` germinating on Sulfur-free rock and `Thermophile`/`Yeast` spawning with `12` free phantom fuel (`1`/`3` now; `Burrower` starts at `52%` hunger), eliminating zombie-spore propagation without Sulfur.
+  - Tightened `LIVING PLANETOIDS` guild-to-world matching (checking soil, mafic rock, temperature bounds, and sulfur) and added an atmosphere gas top-up pass right after guild selection so seeded ecosystems always have the gases they need to thrive.
+
+### 0.28.4
+
+- **Global Chronite Multiplier (`GCM`)** (`src/Simulation.hpp`, `src/Simulation.cpp`, `src/ToolEditor.hpp`, `src/main.cpp`):
+  - Added a predictable, seed-based slow meandering `GCM` cycle (`0.2× .. 5.0×` in log space, ~24,000-tick primary period) that starts at `1.00×`.
+  - Added a `Multiply by GCM (global cycle)` checkbox to both the Chronite dispenser and in-world Chronite Shift-click menus.
+  - Thermal View labels now show `eff (GCM=...)` for GCM-enabled Chronite fields, and a live `GCM` readout + log-scale bar appears on the left sidebar above `SHOW ISOTHERMS` whenever Chronite is present.
+- **True 4-Sun + 2-Moon `DAISYWORLD` Scenario** (`src/Planetoids.cpp`, `src/main.cpp`):
+  - Replaced the single orbiting sun with **4 equally spaced distant stationary suns** (strictly outside both planet and sun gravity radii, no Grail needed) whose Chronite is modulated by `GCM`, calibrated for `~20 °C` equilibrium at `GCM = 1.0×`.
+  - Added **2 opposite moons** in the same circular orbit around the central planet — one seeded with Black & White Daisies and one completely sterile control twin — plus a polar Soap Lake on the main planet.
+
+### 0.28.3
+
+- **Isotherm Contour Overlay (`SHOW ISOTHERMS`)** (`src/main.cpp`):
+  - Added a `SHOW ISOTHERMS` checkbox on the left sidebar right above `SCENARIOS`, active in both Normal and Temperature views.
+  - Draws smooth, high-contrast dotted black + white contour lines with spaced `°C` labels at piecewise intervals: every `10 °C` across `-100..100 °C`, every `50 °C` below `-100 °C` and across `100..1000 °C`, and every `250 °C` above `1000 °C`.
+- **Randomized Daisyworld Patch Distribution** (`src/Planetoids.cpp`):
+  - `DAISYWORLD` now distributes Black & White Daisy seeds randomly with gentle patch clumping (instead of alternating 1-by-1) so distinct hot/cold spots emerge visibly right away.
+
+### 0.28.2
+
+- **New Scenarios: `DAISYWORLD` & `SUN + CHRONITE`** (`src/Planetoids.cpp`, `src/Simulation.hpp`, `src/main.cpp`):
+  - Added geocentric **DAISYWORLD** (central heavy soil-crusted planet with Chronite `300x` + alternating Black & White Daisy seeds, orbited by a calibrated 4-Calorite mini-star that stabilizes around `~25 °C`).
+  - Added **SUN + CHRONITE** (same geocentric planet + orbiting mini-star layout with a scenic northern ocean basin, sterile for custom climate/biosphere experiments).
+- **Living Planetoids 10k-Tick Ecosystem Longevity Tuning** (`src/Planetoids.cpp`):
+  - Calibrated the central mini-star to 4 Calorite lamps with a single cleanly-spaced orbiting Daisyworld (preventing `126 °C` overheating & sibling-moon orbital collisions).
+  - Gated volcanic `Thermophile` guild seeding on `t.temp >= 24 °C` when triggered by surface sulfur deposits, pushing 10,000-tick seeded ecosystem survival past `85%`.
+
+### 0.28.1
+
+- **Living Planetoids Scenario** (`src/Planetoids.cpp`, `src/Simulation.hpp`, `src/main.cpp`):
+  - Added **LIVING PLANETOIDS** to the Scenarios menu: biases worldgen toward habitable atmospheres, soil crusts, water oceans, soap lakes (`45%`), surface sulfur deposits (`35%`), and Chronite-accelerated climates (`200x`), including a central **Goldilocks Mini-Star** orbited by a Chronite Daisyworld and a sterile twin moon.
+  - Automatically seeds ~38% of planetoids with environment-matched ecological guilds (Daisyworld, Temperate Forest + C-O₂-Soil Loop, Oceanic Kelp Reef, Volcanic/Geothermal, Cryo-Thaw), leaving the rest sterile for organic panspermia.
+- **Bigger, Gravity-Aligned Daisies & Stronger Albedo Impact** (`src/Life.cpp`, `src/Life.hpp`, `src/Types.hpp`, `src/Radiation.cpp`, `src/Reactions.cpp`):
+  - Upgraded `BlackDaisy` and `WhiteDaisy` to **4–7 px radial stems** (4-connected at any 360° gravity angle) topped by **11–15 px blossoms** rotated into the local gravity frame.
+  - Widened survival ranges (`BlackDaisy`: `-30..48 °C`, `WhiteDaisy`: `5..85 °C`), boosted `BlackPetal` photon absorption (`4.5×`), `WhitePetal` scattering (`0.95`) + radiative emission (`6×`), and radius-2 ground thermal coupling (`frac = 0.40`) for dramatic `20–50 °C` climate swings.
+- **More Soap Lakes & Mold Bio-Soap** (`src/Planetoids.cpp`, `src/Life.cpp`):
+  - Raised Soap Lake frequency to `32%` (2–4 larger basins) on temperate worlds and raised Mold soap droplet secretion to `38%`.
+
+### 0.28.0
+
+- **Daisyworld Species (`BlackDaisy` & `WhiteDaisy`)** (`src/Types.hpp`, `src/Life.hpp`, `src/Life.cpp`, `src/Radiation.cpp`, `src/Reactions.cpp`, `src/Palette.hpp`, `src/ElementDescriptions.hpp`):
+  - Added `Material::BlackPetal`, `Material::WhitePetal`, `Material::BlackDaisySeed`, `Material::WhiteDaisySeed`, and `SpeciesId::BlackDaisy` / `SpeciesId::WhiteDaisy` with 3 multi-pixel blossom styles (5–7 px flower heads on 2–4 px green stems, subtle per-flower color variations) and aggressive seed-burst dispersal.
+  - **Physical Albedo Feedback:** `WhitePetal` diffusely reflects ~85% of incoming photons back out into space, while `BlackPetal` absorbs incoming radiation; both couple heat aggressively with the soil/rock beneath their roots.
+- **Ecological & Panspermia Tuning** (`src/Life.cpp`, `src/Reactions.cpp`, `src/Membrane.cpp`):
+  - **Fixed microbe zombie-reproduction loophole:** Newly hatched metabolic microbes now start at 52% hunger and must actually feed (`>65%`) before reproducing, preventing infinite reproduction on zero-food worlds.
+  - **Fixed Core-Eater self-cooking & entombment:** Capped Core-Eater bio-heat at `390 °C` (below its `420 °C` tolerance) and added tangential roaming around sandstone waste.
+  - **Soap-bubble orbital touchdown & seed-puff agitation:** Foreign-planet bubbles now settle firmly (`0.042f`) and blend toward the foreign body's orbital velocity so cargo bubbles reliably land on orbiting moons; pressure bursts from biological seed puffs now strongly agitate nearby soap into launching bubbles.
+  - **Mold soap secretion:** Growing Mold colonies occasionally secrete `Soap` droplets onto the surface to promote panspermia.
+  - **Slower seed decay & dead wood → rot:** Extended spacing-crowded seed bank persistence (`120` checks ≈ 960 ticks) and added slow dead-wood decay (`3600–6600` ticks → `Rot` → `Soil`).
+- **Planetary Features** (`src/Planetoids.cpp`):
+  - Added standalone **Soap Lakes** (~14% of temperate worlds) and **Surface Sulfur Deposits** (~20% of rocky worlds) to planetoid generation.
+
 ## 0.27 Parallel Engine
 
 ### 0.27.3 (Step D: Parallel Radiation Emission & Unified ThreadPool)

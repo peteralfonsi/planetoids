@@ -355,6 +355,59 @@ inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsign
         case sim::Material::BurrowerEgg: return rgb(224 + v / 3, 124 + v / 3, 138 + v / 3);
         case sim::Material::VineSeed:    return rgb(68 + v / 3, 188 + v / 3, 128 + v / 3);
         case sim::Material::CoreSpore:   return rgb(218 + v / 3, 76 + v / 3, 154 + v / 3);
+        case sim::Material::BlackPetal: {
+            const int tone = int(seed % 4U);
+            if (tone == 0) return rgb(24 + v / 4, 24 + v / 4, 28 + v / 4);
+            if (tone == 1) return rgb(30 + v / 4, 28 + v / 4, 32 + v / 4);
+            if (tone == 2) return rgb(20 + v / 4, 22 + v / 4, 26 + v / 4);
+            return rgb(34 + v / 4, 30 + v / 4, 32 + v / 4);
+        }
+        case sim::Material::WhitePetal: {
+            const int tone = int(seed % 4U);
+            if (tone == 0) return rgb(246 + v / 4, 244 + v / 4, 234 + v / 4);
+            if (tone == 1) return rgb(242 + v / 4, 246 + v / 4, 248 + v / 4);
+            if (tone == 2) return rgb(250 + v / 4, 240 + v / 4, 236 + v / 4);
+            return rgb(248 + v / 4, 246 + v / 4, 224 + v / 4);
+        }
+        case sim::Material::BlackDaisySeed: return rgb(46 + v / 4, 44 + v / 4, 52 + v / 4);
+        case sim::Material::WhiteDaisySeed: return rgb(232 + v / 3, 228 + v / 3, 208 + v / 3);
+        case sim::Material::Rust: {
+            const int tone = int(x % 3U);
+            return tone == 0 ? rgb(176 + v / 2, 68 + v / 3, 34 + v / 3)
+                 : tone == 1 ? rgb(156 + v / 2, 58 + v / 3, 28 + v / 3)
+                             : rgb(194 + v / 2, 84 + v / 3, 38 + v / 3);
+        }
+        case sim::Material::RedFlowerSeed:    return rgb(224 + v / 3, 66 + v / 3, 72 + v / 3);
+        case sim::Material::OrangeFlowerSeed: return rgb(236 + v / 3, 140 + v / 3, 52 + v / 3);
+        case sim::Material::YellowFlowerSeed: return rgb(238 + v / 3, 212 + v / 3, 62 + v / 3);
+        case sim::Material::GreenFlowerSeed:  return rgb(68 + v / 3, 214 + v / 3, 112 + v / 3);
+        case sim::Material::BlueFlowerSeed:   return rgb(76 + v / 3, 154 + v / 3, 238 + v / 3);
+        case sim::Material::PurpleFlowerSeed: return rgb(182 + v / 3, 92 + v / 3, 236 + v / 3);
+        case sim::Material::FlowerPetal:      return rgb(232 + v / 3, 92 + v / 3, 148 + v / 3);
+        case sim::Material::PodSeed:          return rgb(238 + v / 3, 78 + v / 3, 174 + v / 3);
+        case sim::Material::Plastic: {
+            // Glossy satin bluish-white with crisp pearlescent highlight streaks (distinct from Salt/Ice/Quartz)
+            const bool gloss = ((x % 9U) == 0U);
+            return gloss ? rgb(246, 252, 255)
+                         : rgb(198 + v / 3, 224 + v / 3, 240 + v / 3);
+        }
+        case sim::Material::Glitter: {
+            static constexpr unsigned char GlitterRGB[6][3] = {
+                {255, 86, 152}, {255, 212, 64}, {72, 242, 168},
+                {78, 184, 255}, {204, 108, 255}, {255, 136, 72}
+            };
+            const auto& gc = GlitterRGB[seed % 6U];
+            const bool sparkleOn = ((seed + frame * 5U) % 13U) == 0U;
+            return sparkleOn ? rgb(255, 255, 255) : rgb(gc[0], gc[1], gc[2]);
+        }
+        case sim::Material::BalloonSpore: {
+            const bool speck = ((x % 3U) == 0U);
+            return speck ? rgb(252, 148, 198) : rgb(212 + v / 3, 232 + v / 3, 248 + v / 3);
+        }
+        case sim::Material::PlastSpore: {
+            const bool speck = ((x % 3U) == 0U);
+            return speck ? rgb(104, 248, 214) : rgb(62 + v / 3, 178 + v / 3, 152 + v / 3);
+        }
         case sim::Material::Lava: return rgb(235+v,70+v*2,18+v/2);
         case sim::Material::MoltenIron: return rgb(210+v,90+v,35+v);
         case sim::Material::MoltenGold: return rgb(235+v,160+v,35+v);
@@ -377,8 +430,8 @@ inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsign
                        std::clamp(34 + v / 3 + accent, 0, 255));
         }
         case sim::Material::Iron: {
-            const int shine = v > 12 ? 38 : v;
-            return rgb(97 + shine, 57 + shine, 36 + shine);
+            const int shine = v > 12 ? 34 : v;
+            return rgb(104 + shine, 94 + shine, 88 + shine);
         }
         case sim::Material::Gold: return rgb(218+v,170+v,48+v/2);
         case sim::Material::Olivine: return rgb(104+v,132+v,48+v/2);
@@ -436,6 +489,17 @@ constexpr LifeEntry LifeEntries[] = {
     {sim::SpeciesId::CryoLichen,    "CRYO-LICH"},
     {sim::SpeciesId::Burrower,      "BURROWER"},
     {sim::SpeciesId::CoreEater,     "CORE-EATER"},
+    {sim::SpeciesId::BlackDaisy,    "BLK DAISY"},
+    {sim::SpeciesId::WhiteDaisy,    "WHT DAISY"},
+    {sim::SpeciesId::RedFlower,     "RED FLWR"},
+    {sim::SpeciesId::OrangeFlower,  "ORG FLWR"},
+    {sim::SpeciesId::YellowFlower,  "YLW FLWR"},
+    {sim::SpeciesId::GreenFlower,   "GRN FLWR"},
+    {sim::SpeciesId::BlueFlower,    "BLU FLWR"},
+    {sim::SpeciesId::PurpleFlower,  "PRP FLWR"},
+    {sim::SpeciesId::PitcherPod,    "PITCHER"},
+    {sim::SpeciesId::Balloon,       "BALLOON"},
+    {sim::SpeciesId::Plastivore,    "PLASTIVOR"},
 };
 struct Element {
     sim::Material material;
@@ -445,6 +509,7 @@ struct Element {
 constexpr Element Elements[] = {
     {sim::Material::Sand, Powders, "SAND"},
     {sim::Material::Iron, Powders, "IRON"},
+    {sim::Material::Rust, Powders, "RUST"},
     {sim::Material::Clay, Powders, "CLAY"},
     {sim::Material::Slurry, Powders, "SLURRY"},
     {sim::Material::Water, Liquids, "WATER"},
@@ -500,8 +565,13 @@ constexpr Element Elements[] = {
     {sim::Material::Mirror, Powders, "MIRROR"},
     {sim::Material::Mercury, Liquids, "MERCURY"},
     {sim::Material::Salt, Powders, "SALT"},
+    {sim::Material::Plastic, Powders, "PLASTIC"},
+    {sim::Material::Glitter, Powders, "GLITTER"},
     {sim::Material::Brine, Liquids, "BRINE"},
     {sim::Material::Leaf, Organics, "LEAF"},
+    {sim::Material::BlackPetal, Organics, "BLK PETAL"},
+    {sim::Material::WhitePetal, Organics, "WHT PETAL"},
+    {sim::Material::FlowerPetal, Organics, "PETAL"},
     {sim::Material::Fungus, Organics, "FUNGUS"},
     {sim::Material::Rot, Organics, "ROT"},
     {sim::Material::GrassSeed, Seeds, "GRASS SEED"},
@@ -520,6 +590,17 @@ constexpr Element Elements[] = {
     {sim::Material::BurrowerEgg, Seeds, "BURROW EGG"},
     {sim::Material::VineSeed, Seeds, "VINE SEED"},
     {sim::Material::CoreSpore, Seeds, "CORE SPORE"},
+    {sim::Material::BlackDaisySeed, Seeds, "BLK DSY SD"},
+    {sim::Material::WhiteDaisySeed, Seeds, "WHT DSY SD"},
+    {sim::Material::RedFlowerSeed, Seeds, "RED FLW SD"},
+    {sim::Material::OrangeFlowerSeed, Seeds, "ORG FLW SD"},
+    {sim::Material::YellowFlowerSeed, Seeds, "YLW FLW SD"},
+    {sim::Material::GreenFlowerSeed, Seeds, "GRN FLW SD"},
+    {sim::Material::BlueFlowerSeed, Seeds, "BLU FLW SD"},
+    {sim::Material::PurpleFlowerSeed, Seeds, "PRP FLW SD"},
+    {sim::Material::PodSeed, Seeds, "POD SEED"},
+    {sim::Material::BalloonSpore, Seeds, "BLN SPORE"},
+    {sim::Material::PlastSpore,   Seeds, "PLST SPORE"},
 };
 
 inline const char* materialName(sim::Material m) {
@@ -868,7 +949,7 @@ public:
         DrawLine(Sidebar - 1, 0, Sidebar - 1, h, PanelEdge);
         DrawLine(Sidebar, h - Strip, w, h - Strip, PanelEdge);
         label("PLANETOIDS", 16, 14, TextMain, 26);
-        label("0.27.3", 148, 19, Accent, 18);
+        label("0.29.3", 148, 19, Accent, 18);
         label("PALETTE", 16, 51, TextMuted);
         for (int i = 0; i < int(selected.size()); ++i) {
             auto rect = tab(i);

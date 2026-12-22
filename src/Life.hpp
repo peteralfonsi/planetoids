@@ -26,8 +26,59 @@ enum class SpeciesId : std::uint8_t {
     Burrower      = 13,
     DeepVine      = 14,
     CoreEater     = 15,
+    BlackDaisy    = 16,
+    WhiteDaisy    = 17,
+    RedFlower     = 18,
+    OrangeFlower  = 19,
+    YellowFlower  = 20,
+    GreenFlower   = 21,
+    BlueFlower    = 22,
+    PurpleFlower  = 23,
+    PitcherPod    = 24,
+    Balloon       = 25,
+    Plastivore    = 26,
     Count
 };
+
+inline constexpr bool isRainbowFlower(SpeciesId sp) {
+    return sp >= SpeciesId::RedFlower && sp <= SpeciesId::PurpleFlower;
+}
+
+inline constexpr int rainbowFlowerColorIndex(SpeciesId sp) {
+    return isRainbowFlower(sp) ? (static_cast<int>(sp) - static_cast<int>(SpeciesId::RedFlower)) : 0;
+}
+
+inline constexpr SpeciesId seedTargetSpecies(Material m) {
+    switch (m) {
+        case Material::GrassSeed:        return SpeciesId::Grass;
+        case Material::TreeSeed:         return SpeciesId::Tree;
+        case Material::KelpSeed:         return SpeciesId::Kelp;
+        case Material::Spore:            return SpeciesId::Mushroom;
+        case Material::MossSeed:         return SpeciesId::Moss;
+        case Material::MoldSpore:        return SpeciesId::Mold;
+        case Material::YeastSpore:       return SpeciesId::Yeast;
+        case Material::MethanSpore:      return SpeciesId::Methanogen;
+        case Material::ThermoSpore:      return SpeciesId::Thermophile;
+        case Material::SerpSpore:        return SpeciesId::Serpentinizer;
+        case Material::CarbSpore:        return SpeciesId::Carbonate;
+        case Material::CryoSpore:        return SpeciesId::CryoLichen;
+        case Material::BurrowerEgg:      return SpeciesId::Burrower;
+        case Material::VineSeed:         return SpeciesId::DeepVine;
+        case Material::CoreSpore:        return SpeciesId::CoreEater;
+        case Material::BlackDaisySeed:   return SpeciesId::BlackDaisy;
+        case Material::WhiteDaisySeed:   return SpeciesId::WhiteDaisy;
+        case Material::RedFlowerSeed:    return SpeciesId::RedFlower;
+        case Material::OrangeFlowerSeed: return SpeciesId::OrangeFlower;
+        case Material::YellowFlowerSeed: return SpeciesId::YellowFlower;
+        case Material::GreenFlowerSeed:  return SpeciesId::GreenFlower;
+        case Material::BlueFlowerSeed:   return SpeciesId::BlueFlower;
+        case Material::PurpleFlowerSeed: return SpeciesId::PurpleFlower;
+        case Material::PodSeed:          return SpeciesId::PitcherPod;
+        case Material::BalloonSpore:     return SpeciesId::Balloon;
+        case Material::PlastSpore:       return SpeciesId::Plastivore;
+        default:                         return SpeciesId::None;
+    }
+}
 
 enum class RequirementKind : std::uint8_t {
     None = 0,
@@ -37,6 +88,7 @@ enum class RequirementKind : std::uint8_t {
     RootContact,       // Original root pixel (body[0]) must touch ground (matA or isTreeGround if matA=={})
     NotSubmerged,      // At least 1 body pixel must touch vacuum or gas (reserved for future land animals)
     NearbyAnyGas,      // At least 1 free gas pixel of any kind within `radius` of any body pixel
+    NearbyNonH2Gas,    // At least 1 free gas pixel other than Hydrogen within `radius` (Balloons!)
     MaxNearbyMaterial, // At most `maxCount` pixels of matA within `radius` (toxicity tolerance!)
     NotBuriedInNonSoil,// Must touch open/gas/liquid or Soil/Rot (dies/spores if buried in rock/sand)
 };
@@ -59,6 +111,7 @@ inline constexpr bool isTreeGround(Material m) {
         case Material::Olivine:
         case Material::Pumice:
         case Material::Quartz:
+        case Material::Rust:
             return true;
         default:
             return false;
@@ -654,6 +707,272 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             s.isMobile = true;
             return s;
         }
+        case SpeciesId::BlackDaisy: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::BlackDaisy;
+            s.name = "Black Daisy";
+            s.description = "Black Daisy: dark-petaled flower that absorbs starlight and conducts heat into the ground.";
+            s.lifeViewColor = {104, 96, 134};
+            s.primaryMaterial = Material::Leaf;
+            s.secondaryMaterial = Material::BlackPetal;
+            s.seedMaterial = Material::BlackDaisySeed;
+            s.requirementCount = 3;
+            s.requirements[0] = {
+                RequirementKind::TemperatureRange, "Temp (-30..80 C)",
+                -30.0f, 80.0f, {}, {}, 0, 450, TempCheckMode::BodyAverage
+            };
+            s.requirements[1] = {
+                RequirementKind::NearbyAnyGas, "Any atmosphere",
+                -999.0f, 999.0f, {}, {}, 12, 300
+            };
+            s.requirements[2] = {
+                RequirementKind::RootContact, "Rooted in ground",
+                -999.0f, 999.0f, {}, {}, 1, 30
+            };
+            s.metabolism.enabled = false;
+            s.metabolism.dietLabel = "Low Albedo";
+            s.dieOnBodyDisruption = true;
+            s.lifespanMin = 5500; s.lifespanMax = 9500;
+            s.reproduces = true; s.reproMinTicks = 420; s.reproMaxTicks = 820;
+            s.puffPressure = 3.8f; s.puffSpeed = 2.5f;
+            return s;
+        }
+        case SpeciesId::WhiteDaisy: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::WhiteDaisy;
+            s.name = "White Daisy";
+            s.description = "White Daisy: bright-petaled flower that reflects incoming radiation to keep its planet cool.";
+            s.lifeViewColor = {248, 250, 224};
+            s.primaryMaterial = Material::Leaf;
+            s.secondaryMaterial = Material::WhitePetal;
+            s.seedMaterial = Material::WhiteDaisySeed;
+            s.requirementCount = 3;
+            s.requirements[0] = {
+                RequirementKind::TemperatureRange, "Temp (-30..80 C)",
+                -30.0f, 80.0f, {}, {}, 0, 450, TempCheckMode::BodyAverage
+            };
+            s.requirements[1] = {
+                RequirementKind::NearbyAnyGas, "Any atmosphere",
+                -999.0f, 999.0f, {}, {}, 12, 300
+            };
+            s.requirements[2] = {
+                RequirementKind::RootContact, "Rooted in ground",
+                -999.0f, 999.0f, {}, {}, 1, 30
+            };
+            s.metabolism.enabled = false;
+            s.metabolism.dietLabel = "High Albedo";
+            s.dieOnBodyDisruption = true;
+            s.lifespanMin = 5500; s.lifespanMax = 9500;
+            s.reproduces = true; s.reproMinTicks = 420; s.reproMaxTicks = 820;
+            s.puffPressure = 3.8f; s.puffSpeed = 2.5f;
+            return s;
+        }
+        case SpeciesId::RedFlower: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::RedFlower;
+            s.name = "Red Flower";
+            s.description = "Red Flower: slowly reduces Rust into Oxygen (+ Iron) and occasionally fruits Thermite.";
+            s.lifeViewColor = {236, 62, 68};
+            s.primaryMaterial = Material::Leaf;
+            s.secondaryMaterial = Material::FlowerPetal;
+            s.seedMaterial = Material::RedFlowerSeed;
+            s.requirementCount = 3;
+            s.requirements[0] = { RequirementKind::TemperatureRange, "Temp (-20..65 C)", -20.0f, 65.0f, {}, {}, 0, 360, TempCheckMode::BodyAverage };
+            s.requirements[1] = { RequirementKind::NearbyAnyGas, "Any atmosphere", -999.0f, 999.0f, {}, {}, 12, 300 };
+            s.requirements[2] = { RequirementKind::RootContact, "Rooted in ground", -999.0f, 999.0f, {}, {}, 1, 30 };
+            s.metabolism.enabled = true;
+            s.metabolism.maxHungerTicks = 2400;
+            s.metabolism.feedBonusTicks = 900;
+            s.metabolism.dietLabel = "Rust -> O2 (+Thermite)";
+            s.dieOnBodyDisruption = true;
+            s.lifespanMin = 5500; s.lifespanMax = 9500;
+            s.reproduces = true; s.reproMinTicks = 480; s.reproMaxTicks = 900;
+            s.puffPressure = 3.6f; s.puffSpeed = 2.4f;
+            return s;
+        }
+        case SpeciesId::OrangeFlower: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::OrangeFlower;
+            s.name = "Orange Flower";
+            s.description = "Orange Flower: decomposes dead Wood and Rot into Methane + Soil, occasionally weeping amber Glue.";
+            s.lifeViewColor = {244, 146, 48};
+            s.primaryMaterial = Material::Leaf;
+            s.secondaryMaterial = Material::FlowerPetal;
+            s.seedMaterial = Material::OrangeFlowerSeed;
+            s.requirementCount = 3;
+            s.requirements[0] = { RequirementKind::TemperatureRange, "Temp (-15..55 C)", -15.0f, 55.0f, {}, {}, 0, 360, TempCheckMode::BodyAverage };
+            s.requirements[1] = { RequirementKind::NearbyAnyGas, "Any atmosphere", -999.0f, 999.0f, {}, {}, 12, 300 };
+            s.requirements[2] = { RequirementKind::RootContact, "Rooted in ground", -999.0f, 999.0f, {}, {}, 1, 30 };
+            s.metabolism.enabled = true;
+            s.metabolism.maxHungerTicks = 2400;
+            s.metabolism.feedBonusTicks = 900;
+            s.metabolism.dietLabel = "Wood/Rot -> CH4 (+Glue)";
+            s.dieOnBodyDisruption = true;
+            s.lifespanMin = 5500; s.lifespanMax = 9500;
+            s.reproduces = true; s.reproMinTicks = 480; s.reproMaxTicks = 900;
+            s.puffPressure = 3.6f; s.puffSpeed = 2.4f;
+            return s;
+        }
+        case SpeciesId::YellowFlower: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::YellowFlower;
+            s.name = "Yellow Flower";
+            s.description = "Yellow Flower: volcanic bloom feeding on Sulfur to emit Oxygen + Phosphor, with rare Gold flecks.";
+            s.lifeViewColor = {246, 220, 56};
+            s.primaryMaterial = Material::Leaf;
+            s.secondaryMaterial = Material::FlowerPetal;
+            s.seedMaterial = Material::YellowFlowerSeed;
+            s.requirementCount = 3;
+            s.requirements[0] = { RequirementKind::TemperatureRange, "Temp (10..120 C)", 10.0f, 120.0f, {}, {}, 0, 360, TempCheckMode::BodyAverage };
+            s.requirements[1] = { RequirementKind::NearbyAnyGas, "Any atmosphere", -999.0f, 999.0f, {}, {}, 12, 300 };
+            s.requirements[2] = { RequirementKind::RootContact, "Rooted in ground", -999.0f, 999.0f, {}, {}, 1, 30 };
+            s.metabolism.enabled = true;
+            s.metabolism.maxHungerTicks = 2400;
+            s.metabolism.feedBonusTicks = 900;
+            s.metabolism.dietLabel = "Sulfur -> O2+Phos (+Gold)";
+            s.dieOnBodyDisruption = true;
+            s.lifespanMin = 5500; s.lifespanMax = 9500;
+            s.reproduces = true; s.reproMinTicks = 480; s.reproMaxTicks = 900;
+            s.puffPressure = 3.6f; s.puffSpeed = 2.4f;
+            return s;
+        }
+        case SpeciesId::GreenFlower: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::GreenFlower;
+            s.name = "Green Flower";
+            s.description = "Green Flower: detoxifies Chlorine atmospheres into Salt + Oxygen, occasionally lofting Soap.";
+            s.lifeViewColor = {58, 224, 114};
+            s.primaryMaterial = Material::Leaf;
+            s.secondaryMaterial = Material::FlowerPetal;
+            s.seedMaterial = Material::GreenFlowerSeed;
+            s.requirementCount = 3;
+            s.requirements[0] = { RequirementKind::TemperatureRange, "Temp (-20..65 C)", -20.0f, 65.0f, {}, {}, 0, 360, TempCheckMode::BodyAverage };
+            s.requirements[1] = { RequirementKind::NearbyAnyGas, "Any atmosphere", -999.0f, 999.0f, {}, {}, 12, 300 };
+            s.requirements[2] = { RequirementKind::RootContact, "Rooted in ground", -999.0f, 999.0f, {}, {}, 1, 30 };
+            s.metabolism.enabled = true;
+            s.metabolism.maxHungerTicks = 2400;
+            s.metabolism.feedBonusTicks = 900;
+            s.metabolism.dietLabel = "Cl2 -> Salt+O2 (+Soap)";
+            s.dieOnBodyDisruption = true;
+            s.lifespanMin = 5500; s.lifespanMax = 9500;
+            s.reproduces = true; s.reproMinTicks = 480; s.reproMaxTicks = 900;
+            s.puffPressure = 3.6f; s.puffSpeed = 2.4f;
+            return s;
+        }
+        case SpeciesId::BlueFlower: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::BlueFlower;
+            s.name = "Blue Flower";
+            s.description = "Blue Flower: drinks Ethanol to exhale Oxygen + Water (symbiotic with Yeast), with rare Gallium.";
+            s.lifeViewColor = {74, 158, 248};
+            s.primaryMaterial = Material::Leaf;
+            s.secondaryMaterial = Material::FlowerPetal;
+            s.seedMaterial = Material::BlueFlowerSeed;
+            s.requirementCount = 3;
+            s.requirements[0] = { RequirementKind::TemperatureRange, "Temp (-20..50 C)", -20.0f, 50.0f, {}, {}, 0, 360, TempCheckMode::BodyAverage };
+            s.requirements[1] = { RequirementKind::NearbyAnyGas, "Any atmosphere", -999.0f, 999.0f, {}, {}, 12, 300 };
+            s.requirements[2] = { RequirementKind::RootContact, "Rooted in ground", -999.0f, 999.0f, {}, {}, 1, 30 };
+            s.metabolism.enabled = true;
+            s.metabolism.maxHungerTicks = 2400;
+            s.metabolism.feedBonusTicks = 900;
+            s.metabolism.dietLabel = "Ethanol -> O2+H2O (+Ga)";
+            s.dieOnBodyDisruption = true;
+            s.lifespanMin = 5500; s.lifespanMax = 9500;
+            s.reproduces = true; s.reproMinTicks = 480; s.reproMaxTicks = 900;
+            s.puffPressure = 3.6f; s.puffSpeed = 2.4f;
+            return s;
+        }
+        case SpeciesId::PurpleFlower: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::PurpleFlower;
+            s.name = "Purple Flower";
+            s.description = "Purple Flower: cryo-frontier bloom consuming Ammonia into N2 + H2 + warmth, with rare Anar.";
+            s.lifeViewColor = {188, 92, 246};
+            s.primaryMaterial = Material::Leaf;
+            s.secondaryMaterial = Material::FlowerPetal;
+            s.seedMaterial = Material::PurpleFlowerSeed;
+            s.requirementCount = 3;
+            s.requirements[0] = { RequirementKind::TemperatureRange, "Temp (-110..25 C)", -110.0f, 25.0f, {}, {}, 0, 360, TempCheckMode::BodyAverage };
+            s.requirements[1] = { RequirementKind::NearbyAnyGas, "Any atmosphere", -999.0f, 999.0f, {}, {}, 12, 300 };
+            s.requirements[2] = { RequirementKind::RootContact, "Rooted in ground", -999.0f, 999.0f, {}, {}, 1, 30 };
+            s.metabolism.enabled = true;
+            s.metabolism.maxHungerTicks = 2400;
+            s.metabolism.feedBonusTicks = 900;
+            s.metabolism.dietLabel = "NH3 -> N2+H2+Heat (+Anar)";
+            s.dieOnBodyDisruption = true;
+            s.lifespanMin = 5500; s.lifespanMax = 9500;
+            s.reproduces = true; s.reproMinTicks = 480; s.reproMaxTicks = 900;
+            s.puffPressure = 3.8f; s.puffSpeed = 2.6f;
+            return s;
+        }
+        case SpeciesId::PitcherPod: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::PitcherPod;
+            s.name = "Pitcher Pod";
+            s.description = "Pitcher Pod: bulbous launcher plant that violently fires soap bubbles packed with its seeds (and ~33% nearby hitchhikers) into space.";
+            s.lifeViewColor = {244, 82, 184};
+            s.primaryMaterial = Material::Leaf;
+            s.secondaryMaterial = Material::FlowerPetal;
+            s.seedMaterial = Material::PodSeed;
+            s.requirementCount = 3;
+            s.requirements[0] = { RequirementKind::TemperatureRange, "Temp (-15..60 C)", -15.0f, 60.0f, {}, {}, 0, 360, TempCheckMode::BodyAverage };
+            s.requirements[1] = { RequirementKind::NearbyAnyGas, "Any atmosphere", -999.0f, 999.0f, {}, {}, 12, 300 };
+            s.requirements[2] = { RequirementKind::RootContact, "Rooted in ground", -999.0f, 999.0f, {}, {}, 1, 30 };
+            s.metabolism.enabled = false;
+            s.metabolism.dietLabel = "Bubble Cannon";
+            s.dieOnBodyDisruption = true;
+            s.lifespanMin = 6500; s.lifespanMax = 11000;
+            s.reproduces = true; s.reproMinTicks = 700; s.reproMaxTicks = 1250;
+            s.puffPressure = 8.5f; s.puffSpeed = 2.8f;
+            return s;
+        }
+        case SpeciesId::Balloon: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::Balloon;
+            s.name = "Balloon";
+            s.description = "Balloon: tethered buoyant plastic organism that fills with helium and hitchhiker seeds; snaps free to sail between worlds with BTD-style multi-layer lives (Yellow > Green > Blue > Red).";
+            s.lifeViewColor = {252, 112, 168};
+            s.primaryMaterial = Material::Plastic;
+            s.secondaryMaterial = Material::Plastic;
+            s.seedMaterial = Material::BalloonSpore;
+            s.requirementCount = 1;
+            s.requirements[0] = { RequirementKind::NearbyNonH2Gas, "Non-H2 atmosphere", -999.0f, 999.0f, {}, {}, 14, 420 };
+            s.metabolism.enabled = false;
+            s.metabolism.dietLabel = "Helium & Cargo";
+            s.dieOnBodyDisruption = false; // Handled via BTD multi-layer pop!
+            s.lifespanMin = 6000; s.lifespanMax = 10000; // Tethered lifespan -> snaps free for flight, then pops!
+            s.reproduces = false; // Emits spores ONLY on final Red pop!
+            s.isMobile = true;
+            return s;
+        }
+        case SpeciesId::Plastivore: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::Plastivore;
+            s.name = "Plastivore";
+            s.description = "Plastivore: phototrophic plastic/soap-eating microbe; uses absorbed photon energy (IR+) to break down Plastic or Soap into Soil + O2/CO2/Methane.";
+            s.lifeViewColor = {92, 244, 212};
+            s.primaryMaterial = Material::Fungus;
+            s.seedMaterial = Material::PlastSpore;
+            s.requirementCount = 2;
+            s.requirements[0] = { RequirementKind::TemperatureRange, "Temp (-30..75 C)", -30.0f, 75.0f, {}, {}, 0, 180, TempCheckMode::BodyAverage };
+            s.requirements[1] = { RequirementKind::NotBuriedInNonSoil, "Not buried", -999.0f, 999.0f, {}, {}, 1, 120 };
+            s.metabolism.enabled = true;
+            s.metabolism.dietLabel = "Plast/Soap+Light";
+            s.metabolism.foodA = Material::Plastic;
+            s.metabolism.foodB = Material::Soap;
+            s.metabolism.maxHungerTicks = 2200;
+            s.metabolism.feedBonusTicks = 620;
+            s.metabolism.excretes = true;
+            s.metabolism.excreteMat = Material::Soil;
+            s.dieOnBodyDisruption = true;
+            s.lifespanMin = 5500; s.lifespanMax = 9500;
+            s.reproduces = true; s.reproMinTicks = 600; s.reproMaxTicks = 1100;
+            s.puffPressure = 1.6f; s.puffSpeed = 1.3f;
+            s.isMobile = true;
+            s.moveRestMin = 36; s.moveRestMax = 96;
+            s.moveBurstMin = 24; s.moveBurstMax = 58;
+            return s;
+        }
         default:
             return SpeciesSpec{};
     }
@@ -675,6 +994,123 @@ struct OrganismInspectInfo {
     int maxHungerTicks = 0;
     int excreteTimer = 0;
     bool photosynth = false;
+    std::uint8_t mutationChance = 0; // 0..50% from consuming mutagenic Glitter
+};
+
+// Allowable bidirectional evolutionary mutation transitions (0.29.2, Balloons excluded).
+inline std::vector<SpeciesId> mutationNeighbors(SpeciesId sp) {
+    if (sp == SpeciesId::Balloon || sp == SpeciesId::None) return {};
+    static constexpr SpeciesId Flowers[] = {
+        SpeciesId::BlackDaisy, SpeciesId::WhiteDaisy,
+        SpeciesId::RedFlower, SpeciesId::OrangeFlower, SpeciesId::YellowFlower,
+        SpeciesId::GreenFlower, SpeciesId::BlueFlower, SpeciesId::PurpleFlower,
+        SpeciesId::PitcherPod
+    };
+    static constexpr SpeciesId Microbes[] = {
+        SpeciesId::Yeast, SpeciesId::Methanogen, SpeciesId::Thermophile,
+        SpeciesId::Serpentinizer, SpeciesId::Carbonate, SpeciesId::CryoLichen,
+        SpeciesId::Plastivore
+    };
+    auto isFlower = [](SpeciesId s) {
+        for (SpeciesId f : Flowers) if (f == s) return true;
+        return false;
+    };
+    auto isMicrobe = [](SpeciesId s) {
+        for (SpeciesId m : Microbes) if (m == s) return true;
+        return false;
+    };
+    std::vector<SpeciesId> out;
+    auto add = [&](SpeciesId t) {
+        if (t == sp || t == SpeciesId::None || t == SpeciesId::Balloon) return;
+        for (SpeciesId e : out) if (e == t) return;
+        out.push_back(t);
+    };
+    if (sp == SpeciesId::DeepVine) {
+        add(SpeciesId::Tree);
+    } else if (sp == SpeciesId::Tree) {
+        add(SpeciesId::DeepVine);
+        add(SpeciesId::Grass);
+    } else if (sp == SpeciesId::Grass) {
+        add(SpeciesId::Tree);
+        add(SpeciesId::Kelp);
+        add(SpeciesId::Moss);
+        for (SpeciesId f : Flowers) add(f);
+    } else if (isFlower(sp)) {
+        add(SpeciesId::Grass);
+        for (SpeciesId f : Flowers) add(f);
+    } else if (sp == SpeciesId::Kelp) {
+        add(SpeciesId::Grass);
+        add(SpeciesId::Moss);
+    } else if (sp == SpeciesId::Moss) {
+        add(SpeciesId::Grass);
+        add(SpeciesId::Kelp);
+        add(SpeciesId::Mold);
+    } else if (sp == SpeciesId::Mold) {
+        add(SpeciesId::Moss);
+        add(SpeciesId::Mushroom);
+        add(SpeciesId::Yeast);
+    } else if (sp == SpeciesId::Mushroom) {
+        add(SpeciesId::Mold);
+    } else if (isMicrobe(sp)) {
+        if (sp == SpeciesId::Yeast) add(SpeciesId::Mold);
+        for (SpeciesId m : Microbes) add(m);
+    } else if (sp == SpeciesId::CoreEater) {
+        add(SpeciesId::Burrower);
+    } else if (sp == SpeciesId::Burrower) {
+        add(SpeciesId::CoreEater);
+    }
+    return out;
+}
+
+enum class EvolutionEventKind : std::uint8_t {
+    Mutation = 0,
+    Abiogenesis = 1,
+    PlayerDispensed = 2
+};
+
+struct EvolutionEvent {
+    EvolutionEventKind kind = EvolutionEventKind::Mutation;
+    std::uint64_t body = 0;         // Local planetoid body ID (0 if in open space)
+    float relX = 0.0f, relY = 0.0f; // Position relative to planetoid center (or world pos if body == 0)
+    SpeciesId fromSpecies = SpeciesId::None;
+    SpeciesId toSpecies = SpeciesId::None;
+    std::uint64_t createdTick = 0;
+    std::uint64_t germinateTick = 0;
+    bool germinated() const { return germinateTick != 0; }
+};
+
+struct SeedCriterion {
+    const char* label = "";
+    bool met = false;
+};
+
+struct SeedInspectInfo {
+    Material seedMaterial{};
+    SpeciesId targetSpecies = SpeciesId::None;
+    float temperature = 20.0f;
+    std::array<SeedCriterion, 4> criteria{};
+    std::uint8_t criterionCount = 0;
+    int progressChecks = 0; // Remaining checks until germination (0 = waiting)
+    bool allMet = false;
+};
+
+struct BodyLifeSample {
+    std::uint64_t tick = 0;
+    std::array<std::uint16_t, static_cast<std::size_t>(SpeciesId::Count)> counts{};
+};
+
+struct MigrationEvent {
+    std::uint64_t fromBody = 0;
+    std::uint64_t toBody = 0;
+    SpeciesId species = SpeciesId::None;
+    std::uint64_t releaseTick = 0;
+    std::uint64_t arriveTick = 0;
+    std::uint64_t germinateTick = 0; // 0 = arrived on toBody but not yet germinated (dashed arrow)
+    std::uint64_t extinctTick = 0;   // != 0 once all living orgs AND spores of this species are gone on toBody (dotted arrow)
+    std::uint64_t lastDeathTick = 0; // Tick of the last organism's death on toBody
+    std::string lastDeathCause;      // Cause of death for that last organism
+    bool germinated() const { return germinateTick != 0; }
+    bool extinct() const { return extinctTick != 0; }
 };
 
 } // namespace sim
