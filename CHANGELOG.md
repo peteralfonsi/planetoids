@@ -1,6 +1,43 @@
 # Planetoids changelog
 
+## 0.30 Animals & Ecosystems
+
+### 0.30.2
+- **New Plant — `Fleshflower` (`FLESHFLWR` / `FleshSeed`)** (`src/Life.hpp`, `src/Life.cpp`, `src/Reactions.cpp`, `src/Types.hpp`, `src/Palette.hpp`, `src/WorldPixels.hpp`, `src/ChunkRenderer.hpp`):
+  - **Drooping inverted-bloom morphology**: Grows a tall leaning `Leaf` stem (`5–7 px`, consuming root Soil/rock) that curves into a shepherd's-crook arch and hangs a downward-pointing marbled crimson-flesh bell bloom (`FlowerPetal`, `aux1 = 7`), visually distinct from all upright flowers.
+  - **Heterotrophic respiration (`O2 -> CO2`) & Metal-to-Meat metabolism**: Unlike other plants, breathes in `Oxygen` and exhales `CO2`; when mature, draws any metal or `Rust` within a large radius (`16 px`) to sporadically drop fresh `Meat` pixels onto the ground beneath its hanging bloom.
+  - **Dual death drops**: Dies into both `Meat` (from its fleshy petals, with natural spoilage to `Rot`) and `Leaf` (from its arching stem).
+- **Plant & Flower Flammability** (`src/Reactions.hpp`, `src/Reactions.cpp`): All flower petals (`FlowerPetal`, `BlackPetal`, `WhitePetal`) and `Leaf` (grass/moss/foliage) now burn readily like tree `Wood`; `Fungus` (mushrooms) is flammable too, at a slower/cooler damp burn rate.
+- **Chunky 3× Animal Sprites & Smooth 60 Hz Motion** (`src/AnimalSprites.hpp`, `src/Animals.cpp`, `src/SelfGravity.cpp`): Redesigned Critter, Hog, Bear, and Bee onto a uniform 3× square sub-pixel grid with steady head height, smoothed moving-planetoid walking (60 Hz continuous micro-stepping, grid-recenter animal sync, 45° orientation smoothing), and full-footprint overhead jump collision.
+
+### 0.30.1
+- **Full-Footprint Collision & Stutter Fix** (`src/Animals.cpp`, `src/AnimalSprites.hpp`): Animals now only pass through **living** plant pixels (`lifeId != 0`), never dead `Leaf`/`Fungus`/`Wood` rubble piles; movement validates the animal's actual `length × height` footprint so heads never clip into walls; removed conditional 45° sub-pixel snap stutter.
+- **Hog (`3×4` baby / `4×9` adult)**: Tusked omnivore eating `Leaf`, `Fungus`, and fallen `Meat`/`Bone` (never hunts); high robustness (`200`), retaliates when attacked (`85%`), and nearby Hogs rally to defend their herd (`75%`).
+- **Bear (`4×5` baby / `5×11` adult)**: Fast apex carnivore that hunts smaller animals (Critters, Hogs, Bees) via lunge-hops (victims flash red on hit, using hunger as HP with `attack - robustness`), eats only fallen `Meat`/`Bone` off the ground, and gives up if a fight drags on or wounds it badly. Uninvolved Critters proactively flee nearby Bears.
+- **Bee (`1×1` flying pollinator)**: Tiny fluttering pollinator that flies over planetoids, nuzzles living plants (25% chance to nibble 1 px), independently picks up a virtual seed (10% chance) to drop as a real seed pixel elsewhere, breathes `O2 -> CO2`, and dies into `Rot`.
+
+### 0.30.0
+- **First Animal — `Critter` ("John Mammal")** (`src/Animals.cpp`, `src/AnimalSprites.hpp`, `src/Life.hpp`, `src/Simulation.hpp`, `src/Palette.hpp`, `src/ToolEditor.hpp`, `src/main.cpp`):
+  - Entity-overlay herbivore that walks smoothly along curved planetoids, **passes through sessile foliage** (`Leaf`, `FlowerPetal`, `Fungus`), **jumps over ledges and gaps**, and runs per-tick blast/hazard/burial physics for instant disruption response.
+  - **Baby (`1×2`) & Adult (`2×4`) stages**: Dispensed from the `Life` palette as a Baby by default; **Shift-click** any animal tile to toggle **Baby / Adult**.
+  - **Cute 4× pixel-art sprites**: Procedural `16×8` (adult) and `8×4` (baby) sprites in 3 warm mammalian fur coats with round pink-lined ears, sparkling eyes, pink nose, fluffy bobtail, 4-frame bouncy walk cycle, jump pose, and head-dip grazing pose, rotated cleanly to local gravity.
+  - **Sustainable grazing, respiration & mass balance**: Seeks and eats loose `Leaf`/`Fungus` or non-lethally nibbles outer plant pixels (triggering regrowth + 480-tick plant grazing cooldown so grazers spread out); breathes `O2 -> CO2`; well-fed adults excrete excess food as **80% `Soil` / 20% `Water`** and birth new babies.
+  - **New Materials (`Meat`, `Bone`, `Limestone`)**: On death, footprint pixels drop **60% `Meat`**, **20% `Bone`**, **20% `Water`**. `Meat` chars into `Carbon` (`>= 280 °C`), and `Bone` calcines into `Limestone` (`>= 650 °C`).
+
 ## 0.29 Balloon Panspermia
+
+### 0.29.5
+- **Moss Overhaul (Varied Root-Curtains, 3 Palettes & Moisture-Sponging Rock Weathering)**: Moss now grows organic `1..6 px` deep subsurface root-curtain pockets (deeper in soft soil/sand/clay than rock) in 3 distinct palettes (emerald/olive, blue-green sphagnum, russet-tip peat), and sponges tiny amounts of `Water`/`Steam` (1 droplet = 6 charges) to slowly weather adjacent rock (`Basalt`/`Granite`/`Olivine`/`Sandstone`/`Pumice`/`Quartz`) into fertile `Soil`.
+- **Kelp Overhaul (Lateral Blades, 3 Palettes, Rising O2 Bubbles & Desalination)**: Kelp now grows alternating 1-px lateral blades in 3 aquatic palettes (olive, ocean-teal, amber), periodically releases rising `Oxygen` bubbles from its upper frond, and desalinates `Brine -> Water` or filters `Slurry -> Soil`.
+- **Serpentinizer Hydrothermal Plumes**: Serpentinizers now prefer hugging the seafloor `Olivine`/`Basalt` + `Water`/`Brine` interface and trace up to `10 px` radially upward so their `Hydrogen` plumes escape rock shelves and bubble up through oceans to feed surface `Methanogen`s.
+- **Green Flower Crystalline Blooms & Acid/Solar-Brine Detox**: Green Flowers now render with crystalline frost-mint petal highlights, drop visible falling `Salt` snow, detoxify `Chlorine`/`SulfuricAcid` chemically into `O2`/`Water + Salt` (with rare `Soap`), and perform **endothermic solar desalination** of `Brine + Light -> Water + Salt` (gated on absorbed photon energy to prevent a dark `Brine <-> Water+Salt` perpetual-motion loop).
+
+### 0.29.4
+- **Endothermic Photon Energy & Generalist IR Upkeep**: Photosynthetic `CO2 -> O2` (`Grass`, `Tree`, `Moss`) now requires absorbed IR+ photon energy (`photonEnergyBank`) to fix carbon, and generalist light-lovers (`PitcherPod`, `BlackDaisy`, `WhiteDaisy`) require regular IR/starlight upkeep (`WhiteDaisy` is credited on reflected photons too).
+- **Decomposer Niche (`Mushroom` & `Mold`) & Methane-Sink `OrangeFlower`**: `Mushroom` and `Mold` now decompose `Wood`/`Rot` into `Soil` (+ `CO2` for Mushrooms, rare `Water` for Mold instead of `Soap`), with a slower fallback (`Soil+CO2` for Mushrooms; converting a host body pixel to `Fungus` for Mold, which rots on death). `OrangeFlower` is now a methane sink (`Methane + O2 -> CO2 + Water`, plus rare `Glue`).
+- **Mass-Balanced Plants & Water-Gated Pitcher Bubbles**: `Kelp` now consumes root substrate to grow; `PitcherPod` consumes nearby `Water`/`Brine` to launch soap bubbles (falling back to local seed puffs when dry); `GrassSeed` and `TreeSeed` no longer rot from crowding and can root in `Soil`, `Rot`, `Clay`, or `Sandstone`, with extended photosynthetic hunger (`3000` ticks).
+- **Balloon Balance, Helium Fix & Parasite Drops**: `Balloon` sprouting and growth now require organic carbon (`Soil`, `Rot`, `Methane`, `Ethanol`, `Oil`) and `-40..110 C` (popping immediately above `110 C`); `balloonCargo` expanded to 12 slots with hitchhikers capped at 4 so `Helium` is reliably released on pop; final Red pop converts only 33% of membrane pixels (`55% Plastic / 22% Glitter / 23% BalloonSpore`) with a ~22% chance to drop a parasite `PlastSpore` tracked as a star in Migration View.
+- **DeepVine Heat Gradient**: `DeepVine` now requires a `>= 8 C` thermal gradient between its deep roots and surface before growing.
 
 ### 0.29.3
 - **New `ECOSYSTEMS` Scenario**: High-count (22 planetoids + optional moons, spaced outside non-orbiting outer gravity radii) inter-ecosystem panspermia sandbox featuring a randomized subset of the 14 verified self-sustaining `EcosystemArchetype` worlds alongside matching barren habitable worlds, plus Pitcher Pods on 1 randomized world and Balloons on 1 randomized world to carry hitchhikers between worlds.

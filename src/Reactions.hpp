@@ -98,6 +98,12 @@ enum ReactionId : std::int16_t {
     RxYeastSporeBurn   = 77, // Fire/Plasma + YeastSpore -> Carbon/Fire (destroys spore)
     RxIronRustWater    = 78, // Iron + Water -> Rust (slow corrosion, Water kept)
     RxIronRustChlorine = 79, // Iron + Chlorine -> Rust (corrosive gas consumed)
+    RxFlowerPetalFireBurn = 80,
+    RxFlowerPetalAutoIgnite = 81,
+    RxBlackPetalFireBurn = 82,
+    RxBlackPetalAutoIgnite = 83,
+    RxWhitePetalFireBurn = 84,
+    RxWhitePetalAutoIgnite = 85,
     RxCount
 };
 

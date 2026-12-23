@@ -133,7 +133,7 @@ int main() {
         CHECK(richSoil && richSoil->material == Material::Soil);
     }
 
-    // 7. Crowded GrassSeed surrounded by living Grass gives up and turns into Rot.
+    // 7. Crowded GrassSeed surrounded by living Grass stays dormant without rotting (0.29.4).
     {
         Simulation s(128, 128);
         s.clearSpace(); s.setSeed(407); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
@@ -147,7 +147,7 @@ int main() {
         CHECK(s.spawn(Material::GrassSeed, 64, 69));
         for (int t = 0; t < 260; ++t) s.step();
         const auto* p = s.particles().get(s.planetoid().grid.at(64, 69));
-        CHECK(p && p->material == Material::Rot);
+        CHECK(p && p->material == Material::GrassSeed);
     }
 
     // 8. TreeSeed germinates on Rock (Basalt) at -20 C and grows into a multi-material Wood + Leaf Tree (6-15 px tall).
@@ -191,7 +191,7 @@ int main() {
         CHECK(woodPx >= 3 && leafPx >= 5);
     }
 
-    // 9. TreeSeed does NOT sprout when Wood is within 2 px (decays to Rot), while a seed 4 px away sprouts cleanly.
+    // 9. TreeSeed does NOT sprout when Wood is within 2 px (stays dormant without rotting), while a seed 7 px away sprouts cleanly.
     {
         Simulation s(128, 128);
         s.clearSpace(); s.setSeed(409); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
@@ -200,11 +200,11 @@ int main() {
             for (int dx = -8; dx <= 8; ++dx)
                 if ((dx + dy) % 3 == 0) s.spawn(Material::Oxygen, 64 + dx, 70 + dy);
         CHECK(s.spawn(Material::Wood, 64, 69));     // Existing wood at x=64
-        CHECK(s.spawn(Material::TreeSeed, 65, 69)); // 1 px away -> blocked by Wood, decays to Rot!
-        CHECK(s.spawn(Material::TreeSeed, 71, 69)); // 7 px away -> sprouts cleanly (and won't eat x=65 Rot)!
+        CHECK(s.spawn(Material::TreeSeed, 65, 69)); // 1 px away -> blocked by Wood, stays dormant TreeSeed!
+        CHECK(s.spawn(Material::TreeSeed, 71, 69)); // 7 px away -> sprouts cleanly!
         for (int t = 0; t < 1050; ++t) s.step();
         const auto* blocked = s.particles().get(s.planetoid().grid.at(65, 69));
-        CHECK((!blocked || blocked->material == Material::Rot || blocked->material == Material::Soil) && s.organismCount() >= 1);
+        CHECK(blocked && blocked->material == Material::TreeSeed && blocked->lifeId == 0 && s.organismCount() >= 1);
     }
 
     // 10. Leaf burns gently in Oxygen + Fire.
@@ -403,7 +403,7 @@ int main() {
                 if (p.y() > maxY) maxY = p.y();
             }
         }
-        CHECK(mossPx >= 4 && maxY <= 82); // Never deeper than 2 px below surface y=80!
+        CHECK(mossPx >= 4 && maxY <= 87); // Varied 1..6 px subsurface root-curtain below surface y=80!
     }
 
     // 18. Mold thrives in Nitrogen at -40 C, keeps underlying Granite material ("Mold (GRANITE)"), stays <= 8 px deep,
@@ -426,15 +426,16 @@ int main() {
         s.setTemperature(64, 79, -40.0f);
         for (int t = 0; t < 1600; ++t) s.step();
         CHECK(s.organismCount() >= 1);
-        int moldPx = 0, graniteMoldPx = 0, maxY = 0;
+        int moldPx = 0, graniteMoldPx = 0, fungusMoldPx = 0, maxY = 0;
         for (const auto& p : s.particles().slots()) {
             if (p.alive && p.lifeId != 0 && static_cast<SpeciesId>(p.lifeSpecies) == SpeciesId::Mold) {
                 ++moldPx;
                 if (p.material == Material::Granite) ++graniteMoldPx;
+                else if (p.material == Material::Fungus) ++fungusMoldPx;
                 if (p.y() > maxY) maxY = p.y();
             }
         }
-        CHECK(moldPx >= 12 && graniteMoldPx == moldPx && maxY <= 88);
+        CHECK(moldPx >= 12 && graniteMoldPx + fungusMoldPx == moldPx && graniteMoldPx >= moldPx / 2 && maxY <= 88);
 
         // Heat the Mold colony to 120 C (> 80 C max temp) for 100 ticks to kill it;
         // verify majority reverts to Granite (not all Rot!)
@@ -612,7 +613,7 @@ int main() {
         // Strict 1:1 mass balance: total (CO2 + O2) stays within excreteCredits cap (<= 3) of initialCO2!
         CHECK(std::abs((finalCO2 + finalO2) - initialCO2) <= 3);
 
-        // Long starvation timer: photosynthetic Grass with O2 only (zero CO2) survives >= 1500 ticks, then dies by 1900.
+        // Long starvation timer: photosynthetic Grass with O2 only (zero CO2) survives >= 2700 ticks, then dies by 3100.
         Simulation s2(128, 128);
         s2.clearSpace(); s2.setSeed(425); s2.setRadiationEnabled(false); s2.setHeatConductivityScale(0); s2.setPressureCoupling(0);
         s2.setPhotosynthesisEnabled(SpeciesId::Grass, true);
@@ -621,9 +622,9 @@ int main() {
         for (int dx = -8; dx <= 8; ++dx) s2.spawn(Material::Soil, 64 + dx, 81);
         for (int dx = -6; dx <= 6; ++dx) s2.spawn(Material::Oxygen, 64 + dx, 73);
         CHECK(s2.spawnOrganism(SpeciesId::Grass, 64, 80, true));
-        for (int t = 0; t < 1500; ++t) s2.step();
+        for (int t = 0; t < 2700; ++t) s2.step();
         CHECK(s2.organismCount() == 1);
-        for (int t = 0; t < 350; ++t) s2.step();
+        for (int t = 0; t < 400; ++t) s2.step();
         CHECK(s2.organismCount() == 0);
     }
 
@@ -1295,7 +1296,7 @@ int main() {
                 if (!s.planetoid().grid.at(gx, gy) && s.spawn(atmoMat, gx, gy))
                     s.setTemperature(gx, gy, tempC);
             }
-            if (isLiquid(traceMat)) {
+            if (isLiquid(traceMat) || (isGas(traceMat) && traceMat != atmoMat)) {
                 for (int dx = -6; dx <= -3; ++dx) {
                     if (s.spawn(traceMat, 64 + dx, 64 - 13)) s.setTemperature(64 + dx, 64 - 13, tempC);
                 }
@@ -1315,7 +1316,7 @@ int main() {
             CHECK(petals >= 3);
         };
         testRainbow(Material::RedFlowerSeed,    Material::Rust,          Material::Oxygen,   20.0f, 0, 501);
-        testRainbow(Material::OrangeFlowerSeed, Material::Rot,           Material::Oxygen,   20.0f, 1, 502);
+        testRainbow(Material::OrangeFlowerSeed, Material::Methane,       Material::Oxygen,   20.0f, 1, 502);
         testRainbow(Material::YellowFlowerSeed, Material::Sulfur,        Material::Oxygen,   40.0f, 2, 503);
         testRainbow(Material::GreenFlowerSeed,  Material::Chlorine,      Material::Chlorine, 20.0f, 3, 504);
         testRainbow(Material::BlueFlowerSeed,   Material::Ethanol,       Material::Oxygen,   20.0f, 4, 505);
@@ -1424,6 +1425,10 @@ int main() {
             const int gx = 128 + int(std::lround(std::cos(ang) * 18.f));
             const int gy = 128 + int(std::lround(std::sin(ang) * 18.f));
             if (!s.planetoid().grid.at(gx, gy)) s.spawn(Material::Oxygen, gx, gy);
+        }
+        for (int dx = -6; dx <= -3; ++dx) {
+            s.displaceFreeGasAt(128 + dx, 128 - 15, Material::Water);
+            s.spawn(Material::Water, 128 + dx, 128 - 15);
         }
         s.displaceFreeGasAt(128, 128 - 15, Material::PodSeed);
         CHECK(s.spawn(Material::PodSeed, 128, 128 - 15));
@@ -2065,9 +2070,6 @@ int main() {
         }
         CHECK(seedsSeen == 0);
         CHECK(s.organismCount() == 0);
-        int rotLeft = 0;
-        for (const auto& p : s.particles().slots()) if (p.alive && p.material == Material::Rot) ++rotLeft;
-        CHECK(rotLeft == 0);
     }
 
     // 67. Plastic sinks cleanly in Water (does not float on top).
@@ -2148,6 +2150,840 @@ int main() {
         CHECK(maxY >= 111);
     }
 
-    std::cout << "All 69 life system checks passed!\n";
+    // 70. OrangeFlower methane sink (0.29.4): consumes Methane + Oxygen -> CO2 + Water!
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(545); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        for (int dy = -12; dy <= 12; ++dy)
+            for (int dx = -12; dx <= 12; ++dx)
+                if (dx * dx + dy * dy <= 144) s.spawn((dx * dx + dy * dy <= 49) ? Material::Iron : Material::Soil, 64 + dx, 64 + dy);
+        for (int dy = -22; dy <= 22; ++dy)
+            for (int dx = -22; dx <= 22; ++dx) {
+                const int d2 = dx * dx + dy * dy;
+                if (d2 >= 14 * 14 && d2 <= 22 * 22 && ((dx + dy) & 1) == 0) {
+                    if (!s.planetoid().grid.at(64 + dx, 64 + dy))
+                        s.spawn((((dx + dy) & 2) == 0) ? Material::Methane : Material::Oxygen, 64 + dx, 64 + dy);
+                }
+            }
+        CHECK(s.spawnOrganism(SpeciesId::OrangeFlower, 64, 64 - 13, true));
+        for (int t = 0; t < 800; ++t) s.step();
+        int co2 = 0, water = 0;
+        for (const auto& p : s.particles().slots()) {
+            if (!p.alive) continue;
+            if (p.material == Material::CO2) ++co2;
+            else if (p.material == Material::Water) ++water;
+        }
+        CHECK(co2 >= 1 && water >= 1);
+    }
+
+    // 71. Mushroom & Mold decomposer niche (0.29.4): Mushroom eats Rot -> Soil + CO2;
+    //     Mold fallback converts host body pixels to Fungus, which turn to Rot on death!
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(546); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        for (int dx = -12; dx <= 12; ++dx) { s.spawn(Material::Adamantite, 64 + dx, 66); s.spawn(Material::Adamantite, 64 + dx, 84); }
+        for (int dy = 66; dy <= 84; ++dy) { s.spawn(Material::Adamantite, 52, dy); s.spawn(Material::Adamantite, 76, dy); }
+        for (int dx = -10; dx <= 10; ++dx) s.spawn(Material::Soil, 64 + dx, 83);
+        for (int dx = -5; dx <= 5; ++dx) if (dx != 0) s.spawn(Material::Rot, 64 + dx, 82);
+        for (int dx = -8; dx <= 8; ++dx) s.spawn(Material::Oxygen, 64 + dx, 74);
+        CHECK(s.spawnOrganism(SpeciesId::Mushroom, 64, 82, true));
+        for (int t = 0; t < 650; ++t) s.step();
+        int rotLeft = 0, co2 = 0;
+        for (const auto& p : s.particles().slots()) {
+            if (!p.alive) continue;
+            if (p.material == Material::Rot) ++rotLeft;
+            else if (p.material == Material::CO2) ++co2;
+        }
+        CHECK(rotLeft < 10 && co2 >= 1);
+    }
+
+    // 72. PitcherPod Water-gated bubble launch (0.29.4): dry world launches 0 bubbles;
+    //     world with nearby Water launches a soap bubble!
+    {
+        auto runPitcher = [&](bool withWater, unsigned seed) -> std::size_t {
+            Simulation s(128, 128);
+            s.clearSpace(); s.setSeed(seed); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+            for (int dy = -12; dy <= 12; ++dy)
+                for (int dx = -12; dx <= 12; ++dx)
+                    if (dx * dx + dy * dy <= 144) s.spawn((dx * dx + dy * dy <= 49) ? Material::Iron : Material::Soil, 64 + dx, 64 + dy);
+            for (int dy = -22; dy <= 22; ++dy)
+                for (int dx = -22; dx <= 22; ++dx) {
+                    const int d2 = dx * dx + dy * dy;
+                    if (d2 >= 15 * 15 && d2 <= 22 * 22 && ((dx + dy) & 2) == 0) {
+                        if (!s.planetoid().grid.at(64 + dx, 64 + dy)) s.spawn(Material::Oxygen, 64 + dx, 64 + dy);
+                    }
+                }
+            if (withWater) {
+                for (int dx = -6; dx <= -3; ++dx) {
+                    s.displaceFreeGasAt(64 + dx, 64 - 13, Material::Water);
+                    s.spawn(Material::Water, 64 + dx, 64 - 13);
+                }
+            }
+            CHECK(s.spawnOrganism(SpeciesId::PitcherPod, 64, 64 - 13, true));
+            std::size_t maxBubbles = 0;
+            for (int t = 0; t < 2400; ++t) {
+                s.step();
+                maxBubbles = std::max(maxBubbles, s.membraneCount());
+            }
+            return maxBubbles;
+        };
+        CHECK(runPitcher(false, 547) == 0);
+        CHECK(runPitcher(true, 548) >= 1);
+    }
+
+    // 73. Balloon balance (0.29.4): requires organics (does NOT sprout on sterile Basalt),
+    //     pops immediately above 110 C!
+    {
+        Simulation sDry(128, 128);
+        sDry.clearSpace(); sDry.setSeed(549); sDry.setRadiationEnabled(false); sDry.setHeatConductivityScale(0);
+        for (int dy = 0; dy < 5; ++dy)
+            for (int dx = -8; dx <= 8; ++dx) sDry.spawn(Material::Basalt, 64 + dx, 80 + dy);
+        for (int dx = -8; dx <= 8; ++dx) sDry.spawn(Material::Nitrogen, 64 + dx, 74);
+        CHECK(sDry.spawn(Material::BalloonSpore, 64, 79));
+        for (int t = 0; t < 200; ++t) sDry.step();
+        CHECK(sDry.organismCount() == 0);
+
+        // Overheat pop above 110 C
+        Simulation sHot(128, 128);
+        sHot.clearSpace(); sHot.setSeed(550); sHot.setRadiationEnabled(false); sHot.setHeatConductivityScale(0);
+        for (int dy = 0; dy < 5; ++dy)
+            for (int dx = -8; dx <= 8; ++dx) sHot.spawn(Material::Soil, 64 + dx, 80 + dy);
+        for (int dx = -8; dx <= 8; ++dx) sHot.spawn(Material::Nitrogen, 64 + dx, 74);
+        CHECK(sHot.spawnOrganism(SpeciesId::Balloon, 64, 79, true));
+        for (int t = 0; t < 260; ++t) sHot.step();
+        CHECK(sHot.organismCount() == 1);
+        for (const auto& p : sHot.particles().slots()) {
+            if (p.alive && p.lifeId != 0 && static_cast<SpeciesId>(p.lifeSpecies) == SpeciesId::Balloon)
+                sHot.setTemperature(p.x(), p.y(), 125.0f);
+        }
+        for (int t = 0; t < 20; ++t) sHot.step();
+        CHECK(sHot.organismCount() == 0);
+    }
+
+    // 74. DeepVine heat gradient requirement (0.29.4): stalls on isothermal 20 C planetoid,
+    //     grows vigorously when interior is >= 8 C warmer than surface!
+    {
+        auto testVine = [&](float coreTemp, unsigned seed) -> int {
+            Simulation s(128, 128);
+            s.clearSpace(); s.setSeed(seed); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+            for (int dy = -20; dy <= 20; ++dy) {
+                for (int dx = -20; dx <= 20; ++dx) {
+                    const int d2 = dx * dx + dy * dy;
+                    if (d2 > 400) continue;
+                    s.spawn((d2 <= 100) ? Material::Basalt : Material::Soil, 64 + dx, 64 + dy);
+                    s.setTemperature(64 + dx, 64 + dy, (d2 <= 169) ? coreTemp : 20.0f);
+                }
+            }
+            for (int dx = -6; dx <= 6; ++dx) s.spawn(Material::Nitrogen, 64 + dx, 64 - 23);
+            CHECK(s.spawnOrganism(SpeciesId::DeepVine, 64, 64 - 21, true));
+            for (int t = 0; t < 400; ++t) s.step();
+            int px = 0;
+            for (const auto& p : s.particles().slots())
+                if (p.alive && p.lifeId != 0 && static_cast<SpeciesId>(p.lifeSpecies) == SpeciesId::DeepVine) ++px;
+            return px;
+        };
+        CHECK(testVine(20.0f, 551) <= 2);
+        CHECK(testVine(90.0f, 552) >= 6);
+    }
+
+    // 75. WhiteDaisy reflected photon credit (0.29.4): stays fed and alive with radiation ON
+    //     when receiving photons (credited on reflection as well as absorption)!
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(553); s.setRadiationEnabled(true); s.setHeatConductivityScale(0);
+        for (int dx = -10; dx <= 10; ++dx) { s.spawn(Material::Adamantite, 64 + dx, 62); s.spawn(Material::Adamantite, 64 + dx, 85); }
+        for (int dy = 62; dy <= 85; ++dy) { s.spawn(Material::Adamantite, 54, dy); s.spawn(Material::Adamantite, 74, dy); }
+        for (int dy = 0; dy < 5; ++dy)
+            for (int dx = -8; dx <= 8; ++dx) s.spawn(Material::Soil, 64 + dx, 80 + dy);
+        for (int dx = -8; dx <= 8; ++dx) s.spawn(Material::Nitrogen, 64 + dx, 70);
+        CHECK(s.spawnOrganism(SpeciesId::WhiteDaisy, 64, 79, true));
+        for (int t = 0; t < 200; ++t) s.step();
+        // Shoot gentle IR photons straight down at the WhiteDaisy inside the chamber (low energy so it doesn't overheat)
+        for (int t = 0; t < 3800; ++t) {
+            if ((t % 120) == 0) s.spawnPhoton(64, 65, 0.0, 2.0, 2000.0, 0.02);
+            s.step();
+        }
+        CHECK(s.organismCount() >= 1);
+    }
+
+    // 76. GrassSeed roots in Clay and Sandstone (0.29.4)!
+    {
+        for (Material sub : {Material::Clay, Material::Sandstone}) {
+            Simulation s(128, 128);
+            s.clearSpace(); s.setSeed(554); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+            for (int dx = -5; dx <= 5; ++dx) s.spawn(sub, 64 + dx, 70);
+            for (int dx = -5; dx <= 5; ++dx) s.spawn(Material::CO2, 64 + dx, 65);
+            CHECK(s.spawn(Material::GrassSeed, 64, 69));
+            for (int t = 0; t < 250; ++t) s.step();
+            CHECK(s.organismCount() >= 1);
+        }
+    }
+
+    // 77. Moss moisture-sponging rock weathering (0.29.5): a tiny amount of Water fuels
+    //     weathering multiple adjacent Basalt pixels into fertile Soil!
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(555); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        for (int dx = -10; dx <= 10; ++dx) { s.spawn(Material::Adamantite, 64 + dx, 66); s.spawn(Material::Adamantite, 64 + dx, 88); }
+        for (int dy = 66; dy <= 88; ++dy) { s.spawn(Material::Adamantite, 54, dy); s.spawn(Material::Adamantite, 74, dy); }
+        for (int dy = 0; dy < 7; ++dy)
+            for (int dx = -8; dx <= 8; ++dx) s.spawn(Material::Basalt, 64 + dx, 80 + dy);
+        for (int dx = -6; dx <= 6; ++dx) s.spawn(Material::CO2, 64 + dx, 73);
+        s.spawn(Material::Water, 62, 79);
+        s.spawn(Material::Water, 66, 79);
+        CHECK(s.spawnOrganism(SpeciesId::Moss, 64, 80, true));
+        for (int t = 0; t < 1200; ++t) s.step();
+        int soilCount = 0;
+        for (const auto& p : s.particles().slots())
+            if (p.alive && p.material == Material::Soil) ++soilCount;
+        CHECK(soilCount >= 3);
+    }
+
+    // 78. Kelp rising O2 bubbles, Brine desalination, and lateral blades (0.29.5)!
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(556); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        for (int dx = -12; dx <= 12; ++dx) { s.spawn(Material::Adamantite, 64 + dx, 54); s.spawn(Material::Adamantite, 64 + dx, 94); }
+        for (int dy = 54; dy <= 94; ++dy) { s.spawn(Material::Adamantite, 52, dy); s.spawn(Material::Adamantite, 76, dy); }
+        for (int dy = 0; dy < 4; ++dy)
+            for (int dx = -10; dx <= 10; ++dx) s.spawn(Material::Soil, 64 + dx, 90 + dy);
+        for (int dy = -22; dy <= -1; ++dy)
+            for (int dx = -10; dx <= 10; ++dx)
+                if (!(dx == 0 && dy == -1)) s.spawn(Material::Brine, 64 + dx, 90 + dy);
+        CHECK(s.spawnOrganism(SpeciesId::Kelp, 64, 89, true));
+        for (int t = 0; t < 1800; ++t) s.step();
+        int o2 = 0, water = 0, blades = 0;
+        for (const auto& p : s.particles().slots()) {
+            if (!p.alive) continue;
+            if (p.material == Material::Oxygen) ++o2;
+            else if (p.material == Material::Water) ++water;
+            else if (p.lifeId != 0 && static_cast<SpeciesId>(p.lifeSpecies) == SpeciesId::Kelp && p.aux0 == 1) ++blades;
+        }
+        CHECK(o2 >= 1 && water >= 1 && blades >= 1);
+    }
+
+    // 79. Serpentinizer buoyant H2 plumes rise upward through ocean water above Olivine (0.29.5)!
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(557); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        for (int dx = -10; dx <= 10; ++dx) { s.spawn(Material::Adamantite, 64 + dx, 62); s.spawn(Material::Adamantite, 64 + dx, 92); }
+        for (int dy = 62; dy <= 92; ++dy) { s.spawn(Material::Adamantite, 54, dy); s.spawn(Material::Adamantite, 74, dy); }
+        for (int dy = 0; dy < 5; ++dy)
+            for (int dx = -8; dx <= 8; ++dx) s.spawn(Material::Olivine, 64 + dx, 86 + dy);
+        for (int dy = -12; dy <= -1; ++dy)
+            for (int dx = -8; dx <= 8; ++dx)
+                if (!(dx == 0 && dy == -1)) s.spawn(Material::Water, 64 + dx, 86 + dy);
+        CHECK(s.spawnOrganism(SpeciesId::Serpentinizer, 64, 85, true));
+        for (int t = 0; t < 600; ++t) s.step();
+        int h2 = 0, clayOrSand = 0;
+        for (const auto& p : s.particles().slots()) {
+            if (!p.alive) continue;
+            if (p.material == Material::Hydrogen) ++h2;
+            else if (p.material == Material::Clay || p.material == Material::Sandstone) ++clayOrSand;
+        }
+        CHECK(h2 >= 1 && clayOrSand >= 1);
+    }
+
+    // 80. GreenFlower neutralizes Acid into Water + falling Salt snow (0.29.5)!
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(558); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        for (int dy = -12; dy <= 12; ++dy)
+            for (int dx = -12; dx <= 12; ++dx)
+                if (dx * dx + dy * dy <= 144) s.spawn((dx * dx + dy * dy <= 49) ? Material::Iron : Material::Soil, 64 + dx, 64 + dy);
+        for (int dy = -22; dy <= 22; ++dy)
+            for (int dx = -22; dx <= 22; ++dx) {
+                const int d2 = dx * dx + dy * dy;
+                if (d2 >= 14 * 14 && d2 <= 22 * 22 && ((dx + dy) & 2) == 0) {
+                    if (!s.planetoid().grid.at(64 + dx, 64 + dy)) s.spawn(Material::Nitrogen, 64 + dx, 64 + dy);
+                }
+            }
+        for (int dx = -6; dx <= -3; ++dx) {
+            s.displaceFreeGasAt(64 + dx, 64 - 13, Material::SulfuricAcid);
+            s.spawn(Material::SulfuricAcid, 64 + dx, 64 - 13);
+        }
+        CHECK(s.spawnOrganism(SpeciesId::GreenFlower, 64, 64 - 13, true));
+        for (int t = 0; t < 900; ++t) s.step();
+        int water = 0, salt = 0;
+        for (const auto& p : s.particles().slots()) {
+            if (!p.alive) continue;
+            if (p.material == Material::Water) ++water;
+            else if (p.material == Material::Salt) ++salt;
+        }
+        CHECK(water >= 1 && salt >= 1);
+    }
+
+    // 81. Dense Kelp forest waving regression (0.29.5): 5 closely-spaced Kelp fronds with lateral blades
+    //     swaying into each other never shear off blades or kill each other!
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(559); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        for (int dx = -14; dx <= 14; ++dx) { s.spawn(Material::Adamantite, 64 + dx, 54); s.spawn(Material::Adamantite, 64 + dx, 94); }
+        for (int dy = 54; dy <= 94; ++dy) { s.spawn(Material::Adamantite, 50, dy); s.spawn(Material::Adamantite, 78, dy); }
+        for (int dy = 0; dy < 4; ++dy)
+            for (int dx = -12; dx <= 12; ++dx) s.spawn(Material::Soil, 64 + dx, 90 + dy);
+        for (int dy = -24; dy <= -1; ++dy)
+            for (int dx = -12; dx <= 12; ++dx) s.spawn(Material::Water, 64 + dx, 90 + dy);
+        for (int k = -4; k <= 4; k += 2) {
+            s.eraseAt(64 + k, 89);
+            CHECK(s.spawnOrganism(SpeciesId::Kelp, 64 + k, 89, true));
+        }
+        for (int t = 0; t < 2000; ++t) s.step();
+        CHECK(s.organismCount() >= 5);
+    }
+
+    // 82. Critter (0.30.0): seeks food, non-lethally nibbles living Grass without killing it, and breathes O2 -> CO2!
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(600); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        s.setRails({Rail{{64, 110}, {64, 110}, 1, 90, 1.5f}});
+        for (int dx = -24; dx <= 24; ++dx) { s.spawn(Material::Adamantite, 64 + dx, 60); s.spawn(Material::Adamantite, 64 + dx, 84); }
+        for (int dy = 60; dy <= 84; ++dy) { s.spawn(Material::Adamantite, 40, dy); s.spawn(Material::Adamantite, 88, dy); }
+        for (int dx = -22; dx <= 22; ++dx) s.spawn(Material::Soil, 64 + dx, 83);
+        for (int dx = -20; dx <= 20; dx += 2) s.spawn(Material::Oxygen, 64 + dx, 72);
+        CHECK(s.spawnOrganism(SpeciesId::Grass, 74, 82, true));
+        for (int t = 0; t < 200; ++t) s.step(); // Let Grass grow tall
+        CHECK(s.spawnAnimal(SpeciesId::Critter, 60, 82, false));
+        CHECK(s.animalCount() == 1);
+        float startX = s.animalRenderList()[0].x;
+        bool movedRight = false;
+        for (int t = 0; t < 1600; ++t) {
+            s.step();
+            if (!s.animalRenderList().empty() && s.animalRenderList()[0].x > startX + 6.0f) movedRight = true;
+        }
+        int co2 = 0;
+        for (const auto& p : s.particles().slots()) if (p.alive && p.material == Material::CO2) ++co2;
+        CHECK(s.animalCount() >= 1);
+        CHECK(movedRight);
+        CHECK(s.organismCount() >= 1); // Grass survived non-lethal nibbling!
+        CHECK(co2 >= 1);               // Critter breathed O2 -> CO2!
+    }
+
+    // 83. Critter jumping over a 2-px obstacle wall to reach food!
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(601); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        s.setRails({Rail{{64, 110}, {64, 110}, 1, 90, 1.5f}});
+        for (int dx = -20; dx <= 20; ++dx) { s.spawn(Material::Adamantite, 64 + dx, 60); s.spawn(Material::Adamantite, 64 + dx, 84); }
+        for (int dy = 60; dy <= 84; ++dy) { s.spawn(Material::Adamantite, 44, dy); s.spawn(Material::Adamantite, 84, dy); }
+        for (int dx = -18; dx <= 18; ++dx) s.spawn(Material::Soil, 64 + dx, 83);
+        for (int dx = -16; dx <= 16; dx += 2) s.spawn(Material::Oxygen, 64 + dx, 70);
+        // 3-px tall wall at x=64 blocking flat walking
+        s.spawn(Material::Basalt, 64, 82);
+        s.spawn(Material::Basalt, 64, 81);
+        s.spawn(Material::Basalt, 64, 80);
+        // Loose Leaf food on the right side of the wall
+        for (int dx = 4; dx <= 8; ++dx) s.spawn(Material::Leaf, 64 + dx, 82);
+        CHECK(s.spawnAnimal(SpeciesId::Critter, 58, 82, true));
+        bool sawJump = false;
+        for (int t = 0; t < 1200; ++t) {
+            s.step();
+            if (!s.animalRenderList().empty() && s.animalRenderList()[0].jumping) sawJump = true;
+        }
+        CHECK(sawJump);
+    }
+
+    // 84. Critter growth (Baby 1x2 -> Adult 2x4), excretion (Soil/Water), and reproduction (Adult births Baby)!
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(602); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        s.setRails({Rail{{64, 110}, {64, 110}, 1, 90, 1.5f}});
+        for (int dx = -24; dx <= 24; ++dx) { s.spawn(Material::Adamantite, 64 + dx, 58); s.spawn(Material::Adamantite, 64 + dx, 84); }
+        for (int dy = 58; dy <= 84; ++dy) { s.spawn(Material::Adamantite, 40, dy); s.spawn(Material::Adamantite, 88, dy); }
+        for (int dx = -22; dx <= 22; ++dx) s.spawn(Material::Soil, 64 + dx, 83);
+        for (int dx = -20; dx <= 20; ++dx) {
+            s.spawn(Material::Oxygen, 64 + dx, 66);
+            s.spawn((dx & 1) ? Material::Oxygen : Material::CO2, 64 + dx, 70);
+        }
+        // Living meadow of Grass & Mushrooms so the Critter sustainably grazes, grows up, excretes, and births a Baby!
+        for (int x : {50, 58, 66, 74, 80}) CHECK(s.spawnOrganism(SpeciesId::Grass, x, 82, true));
+        for (int t = 0; t < 250; ++t) s.step();
+        CHECK(s.spawnAnimal(SpeciesId::Critter, 62, 82, false));
+        CHECK(!s.animalRenderList()[0].adult && s.animalRenderList()[0].length == 3 && s.animalRenderList()[0].height == 2);
+        int initialSoil = 0;
+        for (const auto& p : s.particles().slots()) if (p.alive && p.material == Material::Soil) ++initialSoil;
+        bool becameAdult = false;
+        int maxAnimals = 1;
+        for (int t = 0; t < 3800; ++t) {
+            s.step();
+            maxAnimals = std::max(maxAnimals, int(s.animalCount()));
+            for (const auto& ar : s.animalRenderList()) {
+                if (ar.adult && ar.length == 4 && ar.height == 3) becameAdult = true;
+            }
+        }
+        int finalSoilOrWater = 0;
+        for (const auto& p : s.particles().slots())
+            if (p.alive && (p.material == Material::Soil || p.material == Material::Water)) ++finalSoilOrWater;
+        CHECK(becameAdult);
+        CHECK(finalSoilOrWater > initialSoil || s.animalCount() >= 2);
+        CHECK(maxAnimals >= 2); // Adult birthed a Baby!
+    }
+
+    // 85. Instant blast disruption & death drops (60% Meat, 20% Bone, 20% Water)!
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(603); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        for (int i = 0; i < 6; ++i) {
+            CHECK(s.spawnAnimal(SpeciesId::Critter, 50 + i * 5, 64, true));
+            s.addPressure(50 + i * 5, 64, 45.0f);
+        }
+        s.step();
+        s.step();
+        CHECK(s.animalCount() == 0); // Instant blast disruption!
+        int meat = 0, bone = 0, water = 0;
+        for (const auto& p : s.particles().slots()) {
+            if (!p.alive) continue;
+            if (p.material == Material::Meat) ++meat;
+            else if (p.material == Material::Bone) ++bone;
+            else if (p.material == Material::Water) ++water;
+        }
+        CHECK(meat >= 10 && bone >= 2 && water >= 2);
+    }
+
+    // 86. Critter normal requirement deaths: suffocation (0 O2) & overheating (> 55 C)!
+    {
+        Simulation sNoO2(128, 128);
+        sNoO2.clearSpace(); sNoO2.setSeed(604); sNoO2.setRadiationEnabled(false); sNoO2.setHeatConductivityScale(0);
+        sNoO2.setRails({Rail{{64, 110}, {64, 110}, 1, 90, 1.5f}});
+        for (int dx = -10; dx <= 10; ++dx) sNoO2.spawn(Material::Soil, 64 + dx, 83);
+        for (int dx = -8; dx <= 8; ++dx) sNoO2.spawn(Material::Nitrogen, 64 + dx, 76);
+        CHECK(sNoO2.spawnAnimal(SpeciesId::Critter, 64, 82, true));
+        for (int t = 0; t < 360; ++t) sNoO2.step();
+        CHECK(sNoO2.animalCount() == 0);
+
+        Simulation sHot(128, 128);
+        sHot.clearSpace(); sHot.setSeed(605); sHot.setRadiationEnabled(false); sHot.setHeatConductivityScale(0);
+        sHot.setRails({Rail{{64, 110}, {64, 110}, 1, 90, 1.5f}});
+        for (int dx = -10; dx <= 10; ++dx) { sHot.spawn(Material::Soil, 64 + dx, 83); sHot.setTemperature(64 + dx, 83, 75.0f); }
+        for (int dx = -8; dx <= 8; ++dx) { sHot.spawn(Material::Oxygen, 64 + dx, 76); sHot.setTemperature(64 + dx, 76, 75.0f); }
+        CHECK(sHot.spawnAnimal(SpeciesId::Critter, 64, 82, true));
+        for (int t = 0; t < 260; ++t) sHot.step();
+        CHECK(sHot.animalCount() == 0);
+    }
+
+    // 87. Meat chars into Carbon (>= 280 C) and Bone calcines into Limestone (>= 650 C)!
+    {
+        Simulation s(64, 64);
+        s.clearSpace(); s.setSeed(606); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        CHECK(s.spawn(Material::Meat, 30, 30));
+        CHECK(s.spawn(Material::Bone, 34, 30));
+        s.setTemperature(30, 30, 320.0f);
+        s.setTemperature(34, 30, 700.0f);
+        for (int t = 0; t < 10; ++t) s.step();
+        const auto* pm = s.particles().get(s.planetoid().grid.at(30, 30));
+        const auto* pb = s.particles().get(s.planetoid().grid.at(34, 30));
+        CHECK(pm && pm->material == Material::Carbon);
+        CHECK(pb && pb->material == Material::Limestone);
+    }
+
+    // 88. Critter walks cleanly through living Tree Wood and hops over an overhanging boulder!
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(607); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        s.setRails({Rail{{64, 110}, {64, 110}, 1, 90, 1.5f}});
+        for (int dx = -24; dx <= 24; ++dx) { s.spawn(Material::Adamantite, 64 + dx, 58); s.spawn(Material::Adamantite, 64 + dx, 84); }
+        for (int dy = 58; dy <= 84; ++dy) { s.spawn(Material::Adamantite, 40, dy); s.spawn(Material::Adamantite, 88, dy); }
+        for (int dx = -22; dx <= 22; ++dx) s.spawn(Material::Soil, 64 + dx, 83);
+        for (int dx = -20; dx <= 20; ++dx) s.spawn(Material::Oxygen, 64 + dx, 68);
+        // Living Tree right in the middle at x=62 (Critter should walk right past its Wood trunk!)
+        CHECK(s.spawnOrganism(SpeciesId::Tree, 62, 82, true));
+        // Overhanging boulder at x=68..70 (top sticks out at x=67, y=80!)
+        for (int y = 80; y <= 82; ++y)
+            for (int x = 68; x <= 70; ++x) s.spawn(Material::Basalt, x, y);
+        s.spawn(Material::Basalt, 67, 80); // Overhang lip!
+        for (int x = 67; x <= 70; ++x)
+            for (int y = 80; y <= 82; ++y) s.fuseExisting(x, y);
+        // Food waiting on the far right side of the overhanging boulder!
+        CHECK(s.spawnOrganism(SpeciesId::Grass, 76, 82, true));
+        for (int t = 0; t < 200; ++t) s.step();
+        CHECK(s.spawnAnimal(SpeciesId::Critter, 56, 82, true));
+        bool clearedBoulder = false;
+        for (int t = 0; t < 1800; ++t) {
+            s.step();
+            if (!s.animalRenderList().empty() && s.animalRenderList()[0].x > 71.0f) clearedBoulder = true;
+        }
+        CHECK(s.animalCount() >= 1);
+        CHECK(clearedBoulder);
+    }
+
+    // 89. Critter swimming (0.30.0): buoys up to the water surface instead of walking on the bottom,
+    //     enters Swimming state, and paddles horizontally across the pool!
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(608); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        s.setRails({Rail{{64, 110}, {64, 110}, 1, 90, 1.5f}});
+        for (int dx = -20; dx <= 20; ++dx) { s.spawn(Material::Adamantite, 64 + dx, 58); s.spawn(Material::Adamantite, 64 + dx, 90); }
+        for (int dy = 58; dy <= 90; ++dy) { s.spawn(Material::Adamantite, 44, dy); s.spawn(Material::Adamantite, 84, dy); }
+        for (int dx = -18; dx <= 18; ++dx) s.spawn(Material::Soil, 64 + dx, 89);
+        // 10-px deep Water pool (y = 79..88), Oxygen above (y = 65..74)
+        for (int y = 79; y <= 88; ++y)
+            for (int dx = -18; dx <= 18; ++dx) s.spawn(Material::Water, 64 + dx, y);
+        for (int dx = -16; dx <= 16; ++dx) s.spawn(Material::Oxygen, 64 + dx, 70);
+        // Drop Critter near the bottom of the pool (y = 86) -> must float up near surface (y <= 81)!
+        CHECK(s.spawnAnimal(SpeciesId::Critter, 64, 86, true));
+        std::uint32_t id = s.animalRenderList()[0].id;
+        bool sawSwimming = false;
+        float minY = 999.0f;
+        for (int t = 0; t < 400; ++t) {
+            s.step();
+            if (auto inf = s.inspectAnimal(id); inf && inf->state == AnimalState::Swimming) sawSwimming = true;
+            if (!s.animalRenderList().empty()) minY = std::min(minY, s.animalRenderList()[0].y);
+        }
+        CHECK(s.animalCount() == 1);
+        CHECK(sawSwimming);
+        CHECK(minY <= 81.0f); // Floated right up to the water surface!
+    }
+
+    // 90. Non-living Wood/Leaf rubble is solid (0.30.1): Critter cannot walk through dead Wood!
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(609); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        s.setRails({Rail{{64, 110}, {64, 110}, 1, 90, 1.5f}});
+        for (int dx = -22; dx <= 22; ++dx) { s.spawn(Material::Adamantite, 64 + dx, 58); s.spawn(Material::Adamantite, 64 + dx, 84); }
+        for (int dy = 58; dy <= 84; ++dy) { s.spawn(Material::Adamantite, 42, dy); s.spawn(Material::Adamantite, 86, dy); }
+        for (int dx = -20; dx <= 20; ++dx) s.spawn(Material::Soil, 64 + dx, 83);
+        for (int dx = -18; dx <= 18; ++dx) s.spawn(Material::Oxygen, 64 + dx, 68);
+        // Tall wall of NON-LIVING Wood (lifeId == 0) at x = 64..65, y = 73..82 (too tall to jump over!)
+        for (int y = 73; y <= 82; ++y) {
+            s.spawn(Material::Wood, 64, y); s.fuseExisting(64, y);
+            s.spawn(Material::Wood, 65, y); s.fuseExisting(65, y);
+        }
+        // Tempting Grass on the right side of the wall
+        CHECK(s.spawnOrganism(SpeciesId::Grass, 72, 82, true));
+        for (int t = 0; t < 150; ++t) s.step();
+        CHECK(s.spawnAnimal(SpeciesId::Critter, 56, 82, true));
+        bool phasedThroughWall = false;
+        for (int t = 0; t < 600; ++t) {
+            s.step();
+            if (!s.animalRenderList().empty()) {
+                float cx = s.animalRenderList()[0].x;
+                float cy = s.animalRenderList()[0].y;
+                if (cx >= 64.0f && cx < 66.0f && cy >= 73.0f) phasedThroughWall = true;
+            }
+        }
+        CHECK(s.animalCount() == 1);
+        CHECK(!phasedThroughWall);
+    }
+
+    // 91. Hog omnivore scavenging & peacefulness (0.30.1): eats loose Meat & Bone, never hunts live Critters!
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(610); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        s.setRails({Rail{{64, 110}, {64, 110}, 1, 90, 1.5f}});
+        for (int dx = -22; dx <= 22; ++dx) { s.spawn(Material::Adamantite, 64 + dx, 58); s.spawn(Material::Adamantite, 64 + dx, 84); }
+        for (int dy = 58; dy <= 84; ++dy) { s.spawn(Material::Adamantite, 42, dy); s.spawn(Material::Adamantite, 86, dy); }
+        for (int dx = -20; dx <= 20; ++dx) s.spawn(Material::Soil, 64 + dx, 83);
+        for (int dx = -18; dx <= 18; ++dx) s.spawn(Material::Oxygen, 64 + dx, 68);
+        // Loose Meat & Bone carrion + Grass for Critter
+        for (int x = 58; x <= 62; ++x) s.spawn(Material::Meat, x, 82);
+        for (int x = 66; x <= 70; ++x) s.spawn(Material::Bone, x, 82);
+        CHECK(s.spawnOrganism(SpeciesId::Grass, 50, 82, true));
+        CHECK(s.spawnAnimal(SpeciesId::Hog, 64, 82, true));
+        CHECK(s.spawnAnimal(SpeciesId::Critter, 55, 82, true));
+        int initCarrion = 10;
+        bool critterHurt = false;
+        for (int t = 0; t < 1200; ++t) {
+            s.step();
+            for (const auto& ar : s.animalRenderList())
+                if (ar.species == SpeciesId::Critter && ar.hurtFlash > 0) critterHurt = true;
+        }
+        int finalCarrion = 0;
+        for (const auto& p : s.particles().slots())
+            if (p.alive && (p.material == Material::Meat || p.material == Material::Bone)) ++finalCarrion;
+        bool hogAlive = false, critterAlive = false;
+        for (const auto& ar : s.animalRenderList()) {
+            if (ar.species == SpeciesId::Hog) hogAlive = true;
+            if (ar.species == SpeciesId::Critter) critterAlive = true;
+        }
+        CHECK(hogAlive);
+        CHECK(critterAlive);
+        CHECK(!critterHurt);
+        CHECK(finalCarrion < initCarrion); // Hog scavenged loose Meat/Bone!
+    }
+
+    // 92. Bear predator hunting (0.30.1): chases Critter, lunges & kills it, then eats fallen Meat/Bone!
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(611); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        s.setRails({Rail{{64, 110}, {64, 110}, 1, 90, 1.5f}});
+        for (int dx = -16; dx <= 16; ++dx) { s.spawn(Material::Adamantite, 64 + dx, 58); s.spawn(Material::Adamantite, 64 + dx, 84); }
+        for (int dy = 58; dy <= 84; ++dy) { s.spawn(Material::Adamantite, 48, dy); s.spawn(Material::Adamantite, 80, dy); }
+        for (int dx = -14; dx <= 14; ++dx) s.spawn(Material::Soil, 64 + dx, 83);
+        for (int dx = -12; dx <= 12; ++dx) s.spawn(Material::Oxygen, 64 + dx, 68);
+        CHECK(s.spawnAnimal(SpeciesId::Bear, 56, 82, true));
+        CHECK(s.spawnAnimal(SpeciesId::Critter, 70, 82, true));
+        std::uint32_t bearId = s.animalRenderList()[0].id;
+        bool sawHunting = false;
+        bool critterKilled = false;
+        bool bearAteCarrion = false;
+        int prevBearHunger = 99999;
+        for (int t = 0; t < 2400; ++t) {
+            s.step();
+            if (auto bi = s.inspectAnimal(bearId)) {
+                if (bi->state == AnimalState::Hunting) sawHunting = true;
+                if (critterKilled && bi->hungerTimer > prevBearHunger + 50) bearAteCarrion = true;
+                prevBearHunger = bi->hungerTimer;
+            }
+            bool anyCritter = false;
+            for (const auto& ar : s.animalRenderList())
+                if (ar.species == SpeciesId::Critter) anyCritter = true;
+            if (!anyCritter) critterKilled = true;
+        }
+        CHECK(sawHunting);
+        CHECK(critterKilled);
+        CHECK(bearAteCarrion);
+    }
+
+    // 93. Critter proactive fleeing (0.30.1): uninvolved Critter near a Bear enters Fleeing and runs away!
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(612); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        s.setRails({Rail{{64, 110}, {64, 110}, 1, 90, 1.5f}});
+        for (int dx = -30; dx <= 30; ++dx) { s.spawn(Material::Adamantite, 64 + dx, 58); s.spawn(Material::Adamantite, 64 + dx, 84); }
+        for (int dy = 58; dy <= 84; ++dy) { s.spawn(Material::Adamantite, 34, dy); s.spawn(Material::Adamantite, 94, dy); }
+        for (int dx = -28; dx <= 28; ++dx) s.spawn(Material::Soil, 64 + dx, 83);
+        for (int dx = -24; dx <= 24; ++dx) s.spawn(Material::Oxygen, 64 + dx, 68);
+        CHECK(s.spawnAnimal(SpeciesId::Critter, 60, 82, true));
+        CHECK(s.spawnAnimal(SpeciesId::Bear, 68, 82, true));
+        std::uint32_t critterId = s.animalRenderList()[0].id;
+        bool sawFleeing = false;
+        float minCritterX = 60.0f;
+        for (int t = 0; t < 220; ++t) {
+            s.step();
+            if (auto ci = s.inspectAnimal(critterId); ci && ci->state == AnimalState::Fleeing) sawFleeing = true;
+            for (const auto& ar : s.animalRenderList())
+                if (ar.id == critterId) minCritterX = std::min(minCritterX, ar.x);
+        }
+        CHECK(sawFleeing);
+        CHECK(minCritterX < 56.0f); // Ran away to the left from the Bear!
+    }
+
+    // 94. Hog retaliation, pack defense, and Bear give-up (0.30.1):
+    //     When a Bear attacks a group of Hogs, Hogs rally into Fighting and wound the Bear until it gives up!
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(613); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        s.setRails({Rail{{64, 110}, {64, 110}, 1, 90, 1.5f}});
+        for (int dx = -20; dx <= 20; ++dx) { s.spawn(Material::Adamantite, 64 + dx, 58); s.spawn(Material::Adamantite, 64 + dx, 84); }
+        for (int dy = 58; dy <= 84; ++dy) { s.spawn(Material::Adamantite, 44, dy); s.spawn(Material::Adamantite, 84, dy); }
+        for (int dx = -18; dx <= 18; ++dx) s.spawn(Material::Soil, 64 + dx, 83);
+        for (int dx = -16; dx <= 16; ++dx) s.spawn(Material::Oxygen, 64 + dx, 68);
+        CHECK(s.spawnOrganism(SpeciesId::Grass, 49, 82, true));
+        CHECK(s.spawnOrganism(SpeciesId::Grass, 78, 82, true));
+        for (int t = 0; t < 120; ++t) s.step();
+        CHECK(s.spawnAnimal(SpeciesId::Bear, 56, 82, true));
+        CHECK(s.spawnAnimal(SpeciesId::Hog, 66, 82, true));
+        CHECK(s.spawnAnimal(SpeciesId::Hog, 69, 82, true));
+        CHECK(s.spawnAnimal(SpeciesId::Hog, 72, 82, true));
+        std::uint32_t bearId = s.animalRenderList()[0].id;
+        bool sawHogFighting = false;
+        bool bearHurtByHogs = false;
+        bool bearGaveUp = false;
+        bool bearWasHunting = false;
+        for (int t = 0; t < 1800; ++t) {
+            s.step();
+            for (const auto& ar : s.animalRenderList()) {
+                if (ar.species == SpeciesId::Hog) {
+                    if (auto hi = s.inspectAnimal(ar.id); hi && hi->state == AnimalState::Fighting)
+                        sawHogFighting = true;
+                }
+                if (ar.id == bearId && ar.hurtFlash > 0) bearHurtByHogs = true;
+            }
+            if (auto bi = s.inspectAnimal(bearId)) {
+                if (bi->state == AnimalState::Hunting) bearWasHunting = true;
+                else if (bearWasHunting && bearHurtByHogs && bi->state != AnimalState::Hunting)
+                    bearGaveUp = true;
+            }
+        }
+        int hogsAlive = 0;
+        for (const auto& ar : s.animalRenderList())
+            if (ar.species == SpeciesId::Hog) ++hogsAlive;
+        CHECK(sawHogFighting);
+        CHECK(bearHurtByHogs);
+        CHECK(bearGaveUp || hogsAlive >= 2);
+        CHECK(hogsAlive >= 1);
+    }
+
+    // 95. Bee flying pollinator (0.30.1): flies, nuzzles plants, breathes O2->CO2, drops virtual seed, dies into Rot!
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(614); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        s.setRails({Rail{{64, 110}, {64, 110}, 1, 90, 1.5f}});
+        for (int dx = -24; dx <= 24; ++dx) { s.spawn(Material::Adamantite, 64 + dx, 54); s.spawn(Material::Adamantite, 64 + dx, 84); }
+        for (int dy = 54; dy <= 84; ++dy) { s.spawn(Material::Adamantite, 40, dy); s.spawn(Material::Adamantite, 88, dy); }
+        for (int dx = -22; dx <= 22; ++dx) s.spawn(Material::Soil, 64 + dx, 83);
+        for (int y = 60; y <= 76; y += 4)
+            for (int dx = -20; dx <= 20; dx += 2) s.spawn(Material::Oxygen, 64 + dx, y);
+        // Living Grass patch on the left; bare Soil on the right
+        for (int x = 46; x <= 58; x += 3) CHECK(s.spawnOrganism(SpeciesId::Grass, x, 82, true));
+        for (int t = 0; t < 200; ++t) s.step();
+        CHECK(s.spawnAnimal(SpeciesId::Bee, 52, 74, true));
+        CHECK(s.spawnAnimal(SpeciesId::Bee, 56, 74, true));
+        CHECK(s.spawnAnimal(SpeciesId::Bee, 60, 74, true));
+        bool sawPollinating = false;
+        bool sawSeedDropped = false;
+        int initCo2 = 0;
+        for (const auto& p : s.particles().slots()) if (p.alive && p.material == Material::CO2) ++initCo2;
+        for (int t = 0; t < 1600; ++t) {
+            s.step();
+            for (const auto& ar : s.animalRenderList()) {
+                if (auto bi = s.inspectAnimal(ar.id); bi && bi->state == AnimalState::Pollinating)
+                    sawPollinating = true;
+            }
+            for (const auto& p : s.particles().slots()) {
+                if (p.alive && p.material == Material::GrassSeed && p.x() > 63.0f) sawSeedDropped = true;
+            }
+        }
+        int finalCo2 = 0;
+        for (const auto& p : s.particles().slots()) if (p.alive && p.material == Material::CO2) ++finalCo2;
+        CHECK(sawPollinating);
+        CHECK(finalCo2 > initCo2);
+        CHECK(sawSeedDropped);
+
+        // Verify Bee dies directly into Rot on blast disruption (not Meat/Bone)!
+        Simulation sRot(64, 64);
+        sRot.clearSpace(); sRot.setSeed(615); sRot.setRadiationEnabled(false); sRot.setHeatConductivityScale(0);
+        CHECK(sRot.spawnAnimal(SpeciesId::Bee, 32, 32, true));
+        sRot.addPressure(32, 32, 45.0f);
+        sRot.step();
+        sRot.step();
+        CHECK(sRot.animalCount() == 0);
+        int rotCount = 0, meatCount = 0;
+        for (const auto& p : sRot.particles().slots()) {
+            if (!p.alive) continue;
+            if (p.material == Material::Rot) ++rotCount;
+            if (p.material == Material::Meat) ++meatCount;
+        }
+        CHECK(rotCount >= 1 && meatCount == 0);
+    }
+
+    // 96. Smooth rendered animal motion (0.30.1): walking around a curved moving planetoid
+    //     (including across 45° corners and sub-pixel displayOffset() motion) must have minimal
+    //     frame-to-frame rendered position/angle stutters!
+    {
+        Simulation s(256, 256);
+        s.clearSpace(); s.setSeed(777); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        const int pcx = 110, pcy = 128;
+        for (int y = pcy - 24; y <= pcy + 24; ++y)
+            for (int x = pcx - 24; x <= pcx + 24; ++x)
+                if ((x - pcx) * (x - pcx) + (y - pcy) * (y - pcy) <= 22 * 22)
+                    s.spawn(Material::Soil, x, y);
+        for (int y = pcy - 36; y <= pcy + 36; ++y)
+            for (int x = pcx - 36; x <= pcx + 36; ++x) {
+                const int d2 = (x - pcx) * (x - pcx) + (y - pcy) * (y - pcy);
+                if (d2 > 24 * 24 && d2 <= 34 * 34 && ((x + y) % 2 == 0))
+                    s.spawn(Material::Oxygen, x, y);
+            }
+        for (int y = 120; y <= 136; ++y)
+            for (int x = 210; x <= 226; ++x)
+                if ((x - 218) * (x - 218) + (y - 128) * (y - 128) <= 64)
+                    s.spawn(Material::Iron, x, y);
+        for (int t = 0; t < 150; ++t) s.step();
+        CHECK(s.spawnAnimal(SpeciesId::Critter, pcx, pcy - 24, true));
+        float prevCx = 0.0f, prevCy = 0.0f, prevAng = 0.0f;
+        bool havePrev = false;
+        int bigPosJumps = 0, bigAngJumps = 0;
+        for (int t = 0; t < 500; ++t) {
+            s.step();
+            const auto list = s.animalRenderList();
+            if (list.empty()) break;
+            const auto& a = list[0];
+            const float rawDeg = std::atan2(a.ux, -a.uy) * 57.2957795f;
+            const float cardDeg = std::round(rawDeg / 90.0f) * 90.0f;
+            const float diff = rawDeg - cardDeg;
+            float ang = cardDeg;
+            if (std::abs(diff) > 28.0f) {
+                const float u = std::clamp((std::abs(diff) - 28.0f) / 17.0f, 0.0f, 1.0f);
+                ang = cardDeg + (diff >= 0.0f ? 45.0f : -45.0f) * (u * u * (3.0f - 2.0f * u));
+            }
+            const float rad = ang * 0.0174532925f;
+            Vec2 disp{};
+            if (a.owner >= 0 && a.owner < int(s.field().grids.size()))
+                disp = s.field().grids[a.owner].displayOffset();
+            const float cx = a.x + std::sin(rad) * (float(a.height) * 0.50f) + disp.x;
+            const float cy = a.y - std::cos(rad) * (float(a.height) * 0.50f) + disp.y;
+            if (havePrev && !a.jumping) {
+                if (std::hypot(cx - prevCx, cy - prevCy) > 0.65f) ++bigPosJumps;
+                if (std::abs(ang - prevAng) > 4.5f) ++bigAngJumps;
+            }
+            prevCx = cx; prevCy = cy; prevAng = ang;
+            havePrev = true;
+        }
+        CHECK(s.animalCount() == 1);
+        CHECK(bigPosJumps <= 2);
+        CHECK(bigAngJumps == 0);
+    }
+
+    // 97. Fleshflower (0.30.2): grows drooping inverted bloom using Soil, breathes O2 -> CO2,
+    //     and requires nearby Metal/Rust (radius 16) to sporadically drop Meat onto the ground!
+    {
+        auto runFlesh = [](bool withMetal) {
+            Simulation s(128, 128);
+            s.clearSpace(); s.setSeed(3021); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+            s.setRails({Rail{{64, 110}, {64, 110}, 1, 90, 1.5f}});
+            for (int dx = -18; dx <= 18; ++dx) { s.spawn(Material::Adamantite, 64 + dx, 54); s.spawn(Material::Adamantite, 64 + dx, 94); }
+            for (int dy = 54; dy <= 94; ++dy) { s.spawn(Material::Adamantite, 46, dy); s.spawn(Material::Adamantite, 82, dy); }
+            for (int y = 83; y <= 93; ++y)
+                for (int dx = -16; dx <= 16; ++dx) s.spawn(Material::Soil, 64 + dx, y);
+            if (withMetal) {
+                // Bury an Iron + Rust vein 10 px below the root (within radius 16!)
+                for (int dx = -4; dx <= 4; ++dx) {
+                    s.eraseAt(64 + dx, 92); s.spawn(Material::Iron, 64 + dx, 92);
+                    s.eraseAt(64 + dx, 91); s.spawn(Material::Rust, 64 + dx, 91);
+                }
+            }
+            for (int y = 60; y <= 78; y += 3)
+                for (int dx = -14; dx <= 14; dx += 2) s.spawn(Material::Oxygen, 64 + dx, y);
+            CHECK(s.spawnOrganism(SpeciesId::Fleshflower, 64, 82, true));
+            for (int t = 0; t < 1800; ++t) s.step();
+            int co2 = 0, meat = 0, petals = 0, leaves = 0;
+            for (const auto& p : s.particles().slots()) {
+                if (!p.alive) continue;
+                if (p.material == Material::CO2) ++co2;
+                else if (p.material == Material::Meat) ++meat;
+                else if (p.material == Material::FlowerPetal && p.lifeId != 0) ++petals;
+                else if (p.material == Material::Leaf && p.lifeId != 0) ++leaves;
+            }
+            return std::tuple<int, int, int, int>{co2, meat, petals, leaves};
+        };
+        auto [co2No, meatNo, petNo, leafNo] = runFlesh(false);
+        auto [co2Yes, meatYes, petYes, leafYes] = runFlesh(true);
+        CHECK(petNo >= 6 && leafNo >= 6);
+        CHECK(co2No >= 1);       // Breathes O2 -> CO2!
+        CHECK(meatNo == 0);      // Cannot make Meat without Metal/Rust!
+        CHECK(petYes >= 6 && leafYes >= 6);
+        CHECK(co2Yes >= 1);
+        CHECK(meatYes >= 1);     // Sporadically drops Meat when Metal/Rust is within radius 16!
+    }
+
+    // 98. Fleshflower death drops (0.30.2): dies into BOTH Meat (bloom) and Leaf (stem)!
+    {
+        Simulation s(128, 128);
+        s.clearSpace(); s.setSeed(3022); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+        s.setRails({Rail{{64, 110}, {64, 110}, 1, 90, 1.5f}});
+        for (int dx = -14; dx <= 14; ++dx) { s.spawn(Material::Adamantite, 64 + dx, 54); s.spawn(Material::Adamantite, 64 + dx, 90); }
+        for (int dy = 54; dy <= 90; ++dy) { s.spawn(Material::Adamantite, 50, dy); s.spawn(Material::Adamantite, 78, dy); }
+        for (int y = 83; y <= 89; ++y)
+            for (int dx = -12; dx <= 12; ++dx) s.spawn(Material::Soil, 64 + dx, y);
+        for (int y = 60; y <= 78; y += 3)
+            for (int dx = -10; dx <= 10; dx += 2) s.spawn(Material::Oxygen, 64 + dx, y);
+        CHECK(s.spawnOrganism(SpeciesId::Fleshflower, 64, 82, true));
+        for (int t = 0; t < 600; ++t) s.step();
+        // Overheat to kill cleanly
+        for (auto h : s.particles().activeHandles()) {
+            if (auto* p = s.particles().get(h); p && p->lifeId != 0) s.setTemperature(p->x(), p->y(), 85.0f);
+        }
+        for (int t = 0; t < 160; ++t) s.step();
+        int deadMeat = 0, deadLeaf = 0;
+        for (const auto& p : s.particles().slots()) {
+            if (!p.alive || p.lifeId != 0) continue;
+            if (p.material == Material::Meat) ++deadMeat;
+            else if (p.material == Material::Leaf) ++deadLeaf;
+        }
+        CHECK(deadMeat >= 4);
+        CHECK(deadLeaf >= 4);
+    }
+
+    std::cout << "All 98 life system checks passed!\n";
     return 0;
 }

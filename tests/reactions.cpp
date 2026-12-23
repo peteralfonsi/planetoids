@@ -1115,6 +1115,51 @@ int main() {
         CHECK(exactCount == 66000);
     }
 
-    std::cout << "All 36 reaction system checks passed!\n";
+    // 37. Flowers (FlowerPetal/BlackPetal/WhitePetal), Grass/Moss (Leaf), and Mushrooms (Fungus) flammability:
+    //     Petals and Leaf burn readily like Wood; Fungus burns too, but less readily / at a higher auto-ignite temp!
+    {
+        auto testBurn = [](Material mat) {
+            Simulation s(96, 96);
+            s.clearSpace(); s.setSeed(370); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
+            for (int x = 36; x <= 53; ++x) { s.spawnFused(Material::Adamantite, x, 43); s.spawnFused(Material::Adamantite, x, 53); }
+            for (int y = 43; y <= 53; ++y) { s.spawnFused(Material::Adamantite, 36, y); s.spawnFused(Material::Adamantite, 53, y); }
+            for (int dx = 0; dx < 10; ++dx) s.spawnFused(mat, 40 + dx, 48);
+            for (int y = 45; y <= 51; ++y) {
+                if (y == 48) continue;
+                for (int x = 38; x <= 51; ++x) s.spawn(Material::Oxygen, x, y);
+            }
+            s.spawn(Material::Fire, 39, 48);
+            s.spawn(Material::Fire, 40, 47);
+            for (int t = 0; t < 160; ++t) s.step();
+            int remaining = 0;
+            for (auto h : s.particles().activeHandles()) {
+                if (const auto* p = s.particles().get(h); p && p->material == mat) ++remaining;
+            }
+            return remaining;
+        };
+        CHECK(testBurn(Material::Leaf) < 5);
+        CHECK(testBurn(Material::FlowerPetal) < 5);
+        CHECK(testBurn(Material::BlackPetal) < 5);
+        CHECK(testBurn(Material::WhitePetal) < 5);
+        CHECK(testBurn(Material::Fungus) < 10); // Mushrooms still burn, just slower!
+        // Auto-ignition check at 290 C for Petals; and Fungus burns noticeably slower than Leaf/Petals!
+        Simulation sAuto(64, 64);
+        sAuto.clearSpace(); sAuto.setSeed(371); sAuto.setRadiationEnabled(false); sAuto.setHeatConductivityScale(0);
+        for (int dx = 0; dx < 8; ++dx) {
+            sAuto.spawnFused(Material::FlowerPetal, 28 + dx, 32);
+            sAuto.setTemperature(28 + dx, 32, 290.0f);
+            sAuto.spawn(Material::Oxygen, 28 + dx, 30);
+        }
+        for (int t = 0; t < 40; ++t) sAuto.step();
+        int petalLeft = 0;
+        for (auto h : sAuto.particles().activeHandles()) {
+            if (const auto* p = sAuto.particles().get(h); p && p->material == Material::FlowerPetal) ++petalLeft;
+        }
+        CHECK(petalLeft < 8);
+        CHECK(reactionById(RxFungusFireBurn)->chancePerMille < reactionById(RxLeafFireBurn)->chancePerMille);
+        CHECK(reactionById(RxFlowerPetalFireBurn)->chancePerMille == reactionById(RxWoodFireBurn)->chancePerMille);
+    }
+
+    std::cout << "All 37 reaction system checks passed!\n";
     return 0;
 }

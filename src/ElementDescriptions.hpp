@@ -119,6 +119,8 @@ inline const char* elementDescription(sim::Material m) {
             return "Purple Flower Seed: sprouts into a cryo-frontier bloom consuming ammonia for warmth and rare anar.";
         case sim::Material::PodSeed:
             return "Pod Seed: sprouts into a Pitcher Pod that launches seed-filled soap bubbles (and nearby hitchhikers) into space.";
+        case sim::Material::FleshSeed:
+            return "Flesh Seed: sprouts into a drooping Fleshflower that breathes O2 -> CO2 and draws nearby metals/rust to drop Meat onto the ground.";
         case sim::Material::Plastic:
             return "Plastic: glossy bluish-white powder; high-energy photons can convert it into Balloon Spores.";
         case sim::Material::Glitter:
@@ -127,6 +129,12 @@ inline const char* elementDescription(sim::Material m) {
             return "Balloon Spore: sprouts into a tethered buoyant Balloon that sails between worlds carrying helium and seeds.";
         case sim::Material::PlastSpore:
             return "Plastivore Spore: wakes up near Plastic or Soap into a phototrophic microbe that breaks down Plastic/Soap + light (IR+) into Soil and O2/CO2/Methane.";
+        case sim::Material::Meat:
+            return "Meat: organic animal tissue dropped on death; chars into Carbon at high temperature.";
+        case sim::Material::Bone:
+            return "Bone: dense ivory mineral powder dropped on death; calcines into Limestone at high temperature.";
+        case sim::Material::Limestone:
+            return "Limestone: pale chalky calcium-carbonate stone formed from calcined Bone.";
         case sim::Material::Sponge:
             return "Sponge: absorbs nearby liquids; squeezes out above 100 C or in blasts. Shift-click to tune.";
         case sim::Material::Mirror:

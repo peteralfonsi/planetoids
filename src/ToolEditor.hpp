@@ -17,6 +17,7 @@ struct ToolEditor {
     bool photonBeamDraft=false;
     bool photosynthDraft=false;
     bool chroniteGcmDraft=false;
+    bool animalAdultDraft=false;
     int sizeDraft=3;
     int worldCellX=0, worldCellY=0;
     Vector2 origin{};
@@ -27,6 +28,7 @@ struct ToolEditor {
     bool isSoapTool() const { return kind==7; }
     bool isSpongeTool() const { return kind==8; }
     bool isPlantTool() const { return kind>=10 && kind<=12; }
+    bool isAnimalTool() const { return kind==15; }
     sim::SpeciesId plantSpecies() const {
         return kind==10 ? sim::SpeciesId::Grass : (kind==11 ? sim::SpeciesId::Tree : sim::SpeciesId::Moss);
     }
@@ -83,6 +85,8 @@ struct ToolEditor {
             draft[1]=TextFormat("%.6g",world.phosphorWeight());
         } else if(isPlantTool()) {
             photosynthDraft=world.photosynthesisEnabled(plantSpecies());
+        } else if(isAnimalTool()) {
+            animalAdultDraft=palette.animalAdultMode();
         } else if(kind==13) {
             draft[0]=TextFormat("%.6g",world.chroniteDefaultScale());
             chroniteGcmDraft=world.chroniteDefaultUseGcm();
@@ -124,6 +128,10 @@ struct ToolEditor {
         }
         if(isPlantTool()) {
             world.setPhotosynthesisEnabled(plantSpecies(), photosynthDraft);
+            kind=0; return true;
+        }
+        if(isAnimalTool()) {
+            palette.setAnimalAdultMode(animalAdultDraft);
             kind=0; return true;
         }
         if(isShapeTool()) {
@@ -180,6 +188,13 @@ struct ToolEditor {
                (click && CheckCollisionPointRec(mouse, rect(244, 151, 90, 27)))) apply(palette,world);
             return;
         }
+        if(isAnimalTool()) {
+            if(click && CheckCollisionPointRec(mouse, rect(18, 52, 152, 28))) animalAdultDraft = false;
+            if(click && CheckCollisionPointRec(mouse, rect(182, 52, 152, 28))) animalAdultDraft = true;
+            if(IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER) ||
+               (click && CheckCollisionPointRec(mouse, rect(244, 103, 90, 27)))) apply(palette,world);
+            return;
+        }
         if(kind==2) {
             if(click && CheckCollisionPointRec(mouse, rect(18, 144, 152, 28))) photonBeamDraft = false;
             if(click && CheckCollisionPointRec(mouse, rect(182, 144, 152, 28))) photonBeamDraft = true;
@@ -215,11 +230,21 @@ struct ToolEditor {
         const int height = kind==2 ? 232 : (fields()==2 || isShapeTool() || isSoapTool() || kind==13 || kind==14) ? 188 : 140;
         DrawRectangleRec(rect(0,0,360,float(height)),Panel);
         DrawRectangleLinesEx(rect(0,0,360,float(height)),1,Accent);
-        const char* title = kind==1?"SET TEMPERATURE":kind==3?"BREMSSTRAHLITE":kind==4?"METEOR SHOWER":kind==5?"BOULDER TOOL":kind==6?"CRYSTAL TOOL":kind==7?"SOAP DISPENSER":kind==8?"SPONGE CAPACITY":kind==9?"PHOSPHOR":kind==10?"GRASS OPTIONS":kind==11?"TREE OPTIONS":kind==12?"MOSS OPTIONS":kind==13?"CHRONITE":kind==14?"CHRONITE FIELD":"PHOTON";
+        const char* title = kind==1?"SET TEMPERATURE":kind==3?"BREMSSTRAHLITE":kind==4?"METEOR SHOWER":kind==5?"BOULDER TOOL":kind==6?"CRYSTAL TOOL":kind==7?"SOAP DISPENSER":kind==8?"SPONGE CAPACITY":kind==9?"PHOSPHOR":kind==10?"GRASS OPTIONS":kind==11?"TREE OPTIONS":kind==12?"MOSS OPTIONS":kind==13?"CHRONITE":kind==14?"CHRONITE FIELD":kind==15?"ANIMAL STAGE":"PHOTON";
         label(title,int(origin.x)+18,int(origin.y)+10,Accent,21);
         DrawRectangleRec(rect(322,8,28,26),PanelEdge);
         label("X",int(origin.x)+331,int(origin.y)+10,TextMuted,20);
-        if(isPlantTool()) {
+        if(isAnimalTool()) {
+            label("Dispense life stage", int(origin.x)+18, int(origin.y)+32, TextMuted, 15);
+            const auto babyBtn = rect(18, 52, 152, 28);
+            const auto adultBtn = rect(182, 52, 152, 28);
+            DrawRectangleRec(babyBtn, PanelEdge);
+            DrawRectangleRec(adultBtn, PanelEdge);
+            if(!animalAdultDraft) DrawRectangleLinesEx(babyBtn, 1.5f, Accent);
+            else DrawRectangleLinesEx(adultBtn, 1.5f, Accent);
+            label("BABY", int(babyBtn.x)+52, int(babyBtn.y)+5, !animalAdultDraft ? Accent : TextMuted, 18);
+            label("ADULT", int(adultBtn.x)+48, int(adultBtn.y)+5, animalAdultDraft ? Accent : TextMuted, 18);
+        } else if(isPlantTool()) {
             const auto cb = rect(18, 52, 316, 28);
             DrawRectangleRec(cb, PanelEdge);
             if(photosynthDraft) DrawRectangleLinesEx(cb, 1.5f, Accent);

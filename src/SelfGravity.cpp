@@ -759,7 +759,16 @@ void Simulation::advanceSources() {
                 r.each([&](int,int,ParticleHandle h){ members.push_back(h); });
             });
             for (auto h : members) world.transfer(*particles_.get(h),h,-1);
-            g.local->offset = {g.center.x-GravityGrid::Mid,g.center.y-GravityGrid::Mid};
+            const Cell oldOff = g.local->offset;
+            const Cell newOff = {g.center.x-GravityGrid::Mid,g.center.y-GravityGrid::Mid};
+            g.local->offset = newOff;
+            const int gi = int(&g - planetoid_.field.grids.data());
+            for (auto& an : animals_) {
+                if (an.alive && an.owner == gi) {
+                    an.localX += float(oldOff.x - newOff.x);
+                    an.localY += float(oldOff.y - newOff.y);
+                }
+            }
             transferred = true;
         }
     }

@@ -385,6 +385,7 @@ inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsign
         case sim::Material::PurpleFlowerSeed: return rgb(182 + v / 3, 92 + v / 3, 236 + v / 3);
         case sim::Material::FlowerPetal:      return rgb(232 + v / 3, 92 + v / 3, 148 + v / 3);
         case sim::Material::PodSeed:          return rgb(238 + v / 3, 78 + v / 3, 174 + v / 3);
+        case sim::Material::FleshSeed:        return rgb(196 + v / 3, 62 + v / 3, 78 + v / 3);
         case sim::Material::Plastic: {
             // Glossy satin bluish-white with crisp pearlescent highlight streaks (distinct from Salt/Ice/Quartz)
             const bool gloss = ((x % 9U) == 0U);
@@ -408,6 +409,9 @@ inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsign
             const bool speck = ((x % 3U) == 0U);
             return speck ? rgb(104, 248, 214) : rgb(62 + v / 3, 178 + v / 3, 152 + v / 3);
         }
+        case sim::Material::Meat:      return rgb(198 + v, 84 + v / 2, 86 + v / 2);
+        case sim::Material::Bone:      return rgb(232 + v / 2, 226 + v / 2, 208 + v / 2);
+        case sim::Material::Limestone: return rgb(214 + v / 2, 210 + v / 2, 194 + v / 2);
         case sim::Material::Lava: return rgb(235+v,70+v*2,18+v/2);
         case sim::Material::MoltenIron: return rgb(210+v,90+v,35+v);
         case sim::Material::MoltenGold: return rgb(235+v,160+v,35+v);
@@ -498,8 +502,13 @@ constexpr LifeEntry LifeEntries[] = {
     {sim::SpeciesId::BlueFlower,    "BLU FLWR"},
     {sim::SpeciesId::PurpleFlower,  "PRP FLWR"},
     {sim::SpeciesId::PitcherPod,    "PITCHER"},
+    {sim::SpeciesId::Fleshflower,   "FLESHFLWR"},
     {sim::SpeciesId::Balloon,       "BALLOON"},
     {sim::SpeciesId::Plastivore,    "PLASTIVOR"},
+    {sim::SpeciesId::Critter,       "CRITTER"},
+    {sim::SpeciesId::Hog,           "HOG"},
+    {sim::SpeciesId::Bear,          "BEAR"},
+    {sim::SpeciesId::Bee,           "BEE"},
 };
 struct Element {
     sim::Material material;
@@ -567,6 +576,7 @@ constexpr Element Elements[] = {
     {sim::Material::Salt, Powders, "SALT"},
     {sim::Material::Plastic, Powders, "PLASTIC"},
     {sim::Material::Glitter, Powders, "GLITTER"},
+    {sim::Material::Limestone, Powders, "LIMESTONE"},
     {sim::Material::Brine, Liquids, "BRINE"},
     {sim::Material::Leaf, Organics, "LEAF"},
     {sim::Material::BlackPetal, Organics, "BLK PETAL"},
@@ -574,6 +584,8 @@ constexpr Element Elements[] = {
     {sim::Material::FlowerPetal, Organics, "PETAL"},
     {sim::Material::Fungus, Organics, "FUNGUS"},
     {sim::Material::Rot, Organics, "ROT"},
+    {sim::Material::Meat, Organics, "MEAT"},
+    {sim::Material::Bone, Organics, "BONE"},
     {sim::Material::GrassSeed, Seeds, "GRASS SEED"},
     {sim::Material::TreeSeed, Seeds, "TREE SEED"},
     {sim::Material::KelpSeed, Seeds, "KELP SEED"},
@@ -599,6 +611,7 @@ constexpr Element Elements[] = {
     {sim::Material::BlueFlowerSeed, Seeds, "BLU FLW SD"},
     {sim::Material::PurpleFlowerSeed, Seeds, "PRP FLW SD"},
     {sim::Material::PodSeed, Seeds, "POD SEED"},
+    {sim::Material::FleshSeed, Seeds, "FLSH SEED"},
     {sim::Material::BalloonSpore, Seeds, "BLN SPORE"},
     {sim::Material::PlastSpore,   Seeds, "PLST SPORE"},
 };
@@ -693,6 +706,7 @@ class Palette {
     int crystalSize_=14;
     bool soapBubbleMode_=false;
     int soapBubbleSize_=7;
+    bool animalAdultMode_=false;
     static constexpr int PhaseWidth=112;
     static Rectangle phaseBox(int i,int w,int h) { return {float(w-PhaseWidth+8),float(h-Strip+DescBarHeight+5+i*18),float(PhaseWidth-16),15}; }
     sim::Material variant(sim::Material base) const {
@@ -794,6 +808,8 @@ public:
     bool soapBubbleActive() const {
         return category==Liquids && !photonSelected_ && paintMaterial()==sim::Material::Soap && soapBubbleMode_;
     }
+    bool animalAdultMode() const { return animalAdultMode_; }
+    void setAnimalAdultMode(bool b) { animalAdultMode_ = b; }
     int configurationHit(Vector2 mouse,int w,int h) const {
         if(mouse.x>=w-PhaseWidth || mouse.y<h-Strip || mouse.x<Sidebar) return 0;
         if(category==Tools && CheckCollisionPointRec(mouse,tile(8,h))) return 1;
@@ -833,6 +849,7 @@ public:
                 if(LifeEntries[i].species==sim::SpeciesId::Grass) return 10;
                 if(LifeEntries[i].species==sim::SpeciesId::Tree)  return 11;
                 if(LifeEntries[i].species==sim::SpeciesId::Moss)  return 12;
+                if(sim::isAnimalSpecies(LifeEntries[i].species)) return 15;
             }
         }
         if(category==Seeds) {
@@ -949,7 +966,7 @@ public:
         DrawLine(Sidebar - 1, 0, Sidebar - 1, h, PanelEdge);
         DrawLine(Sidebar, h - Strip, w, h - Strip, PanelEdge);
         label("PLANETOIDS", 16, 14, TextMain, 26);
-        label("0.29.3", 148, 19, Accent, 18);
+        label("0.30.2", 148, 19, Accent, 18);
         label("PALETTE", 16, 51, TextMuted);
         for (int i = 0; i < int(selected.size()); ++i) {
             auto rect = tab(i);

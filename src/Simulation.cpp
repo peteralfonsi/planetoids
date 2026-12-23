@@ -191,6 +191,7 @@ void Simulation::clear() {
     nextMembraneId_ = 1;
     hasMembraneLiquid_ = false;
     organisms_.clear();
+    animals_.clear();
     nextOrganismId_ = 1;
     bodyLifeHistory_.clear();
     seedOrigins_.clear();
@@ -1566,6 +1567,7 @@ void Simulation::step() {
     updateComets();
     if (!solidClusters_.empty()) timed(TimingCategory::Solids, [&]{ updateSolids(); });
     if (!organisms_.empty()) timed(TimingCategory::Life, [&]{ updateLife(); });
+    if (!animals_.empty()) timed(TimingCategory::Life, [&]{ updateAnimals(); });
     if ((tickCount_ % BodyLifeSampleInterval) == 0ULL) recordBodyLifeHistory();
     if (!membranes_.empty() || hasMembraneLiquid_) updateMembranes();
     if (!debrisSteps_.empty()) timed(TimingCategory::Debris,[&]{ moveDebris(); });

@@ -801,6 +801,9 @@ void Simulation::advanceRadiation() {
                 const double draw=nextUnit();
                 if(draw<optics.transmission) continue;
                 if(draw<optics.transmission+optics.scattering) {
+                    if (!organisms_.empty()) {
+                        creditOrganismPhoton(x, y, float(p.energy()), true);
+                    }
                     const double speed=std::hypot(double(p.vx),double(p.vy)),angle=nextUnit()*2*std::numbers::pi;
                     p.x=float(x+.5); p.y=float(y+.5);
                     pushTrail(p, p.x, p.y);
@@ -853,7 +856,7 @@ void Simulation::advanceRadiation() {
                     l.setHotThermal(matter->local.x, matter->local.y, true);
                 }
                 if (!organisms_.empty()) {
-                    creditPlastivorePhoton(x, y, float(absorbed));
+                    creditOrganismPhoton(x, y, float(absorbed), false);
                 }
             }
             const double remaining=std::max(0.,initialEnergy-absorbed);

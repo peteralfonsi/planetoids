@@ -37,8 +37,17 @@ enum class SpeciesId : std::uint8_t {
     PitcherPod    = 24,
     Balloon       = 25,
     Plastivore    = 26,
+    Critter       = 27,
+    Hog           = 28,
+    Bear          = 29,
+    Bee           = 30,
+    Fleshflower   = 31,
     Count
 };
+
+inline constexpr bool isAnimalSpecies(SpeciesId sp) {
+    return sp >= SpeciesId::Critter && sp <= SpeciesId::Bee;
+}
 
 inline constexpr bool isRainbowFlower(SpeciesId sp) {
     return sp >= SpeciesId::RedFlower && sp <= SpeciesId::PurpleFlower;
@@ -74,6 +83,7 @@ inline constexpr SpeciesId seedTargetSpecies(Material m) {
         case Material::BlueFlowerSeed:   return SpeciesId::BlueFlower;
         case Material::PurpleFlowerSeed: return SpeciesId::PurpleFlower;
         case Material::PodSeed:          return SpeciesId::PitcherPod;
+        case Material::FleshSeed:        return SpeciesId::Fleshflower;
         case Material::BalloonSpore:     return SpeciesId::Balloon;
         case Material::PlastSpore:       return SpeciesId::Plastivore;
         default:                         return SpeciesId::None;
@@ -112,10 +122,22 @@ inline constexpr bool isTreeGround(Material m) {
         case Material::Pumice:
         case Material::Quartz:
         case Material::Rust:
+        case Material::Limestone:
             return true;
         default:
             return false;
     }
+}
+
+inline constexpr bool isGrassRootGround(Material m) {
+    return m == Material::Soil || m == Material::Rot ||
+           m == Material::Clay || m == Material::Sandstone;
+}
+
+inline constexpr bool isBalloonOrganic(Material m) {
+    return m == Material::Soil || m == Material::Rot ||
+           m == Material::Methane || m == Material::Ethanol ||
+           m == Material::Oil;
 }
 
 inline constexpr bool isCoreMetal(Material m) {
@@ -228,7 +250,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
                 -999.0f, 999.0f, Material::Oxygen, Material::CO2, 10, 300
             };
             s.requirements[2] = {
-                RequirementKind::RootContact, "Rooted in soil",
+                RequirementKind::RootContact, "Rooted in soil/clay",
                 -999.0f, 999.0f, Material::Soil, {}, 1, 30
             };
             s.metabolism.enabled = false;
@@ -281,7 +303,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             SpeciesSpec s{};
             s.id = SpeciesId::Kelp;
             s.name = "Kelp";
-            s.description = "Kelp: tall aquatic plant that roots on soil or rock and sways in water.";
+            s.description = "Kelp: tall aquatic frond with lateral blades that releases rising O2 bubbles and desalinates Brine / filters Slurry.";
             s.lifeViewColor = {174, 240, 68};
             s.primaryMaterial = Material::Leaf;
             s.seedMaterial = Material::KelpSeed;
@@ -314,7 +336,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             SpeciesSpec s{};
             s.id = SpeciesId::Mushroom;
             s.name = "Mushroom";
-            s.description = "Mushroom: hardy fungus ranging from tiny buttons to giant toadstools.";
+            s.description = "Mushroom: decomposer fungus that breaks down Wood/Rot into Soil+CO2 (or slowly feeds on Soil+CO2).";
             s.lifeViewColor = {232, 142, 245};
             s.primaryMaterial = Material::Fungus;
             s.seedMaterial = Material::Spore;
@@ -331,8 +353,10 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
                 RequirementKind::RootContact, "Rooted in ground",
                 -999.0f, 999.0f, {}, {}, 1, 30
             };
-            s.metabolism.enabled = false;
-            s.metabolism.dietLabel = "None";
+            s.metabolism.enabled = true;
+            s.metabolism.maxHungerTicks = 2800;
+            s.metabolism.feedBonusTicks = 900;
+            s.metabolism.dietLabel = "Wood/Rot (or Soil+CO2)";
             s.dieOnBodyDisruption = true;
             s.lifespanMin = 4500;
             s.lifespanMax = 8000;
@@ -347,7 +371,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             SpeciesSpec s{};
             s.id = SpeciesId::Moss;
             s.name = "Moss";
-            s.description = "Moss: shallow carpet that replaces the top layer of soil or rock with leaf. (Shift-click to tune)";
+            s.description = "Moss: varied subsurface root-curtain that sponges tiny amounts of Water/Steam to weather rock into fertile Soil. (Shift-click to tune)";
             s.lifeViewColor = {54, 178, 92};
             s.primaryMaterial = Material::Leaf;
             s.seedMaterial = Material::MossSeed;
@@ -380,7 +404,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             SpeciesSpec s{};
             s.id = SpeciesId::Mold;
             s.name = "Mold";
-            s.description = "Mold: hardy, colorful colonies that impregnate surface rock and soil.";
+            s.description = "Mold: hardy decomposer colonies that digest Wood/Rot (or impregnate soil into fungus) and weep rare Water.";
             s.lifeViewColor = {196, 224, 92};
             s.primaryMaterial = Material::Soil; // Fallback if spawned in air; normally keeps host rock/soil material!
             s.seedMaterial = Material::MoldSpore;
@@ -397,8 +421,10 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
                 RequirementKind::RootContact, "Rooted in ground",
                 -999.0f, 999.0f, {}, {}, 1, 30
             };
-            s.metabolism.enabled = false;
-            s.metabolism.dietLabel = "None";
+            s.metabolism.enabled = true;
+            s.metabolism.maxHungerTicks = 3600;
+            s.metabolism.feedBonusTicks = 950;
+            s.metabolism.dietLabel = "Wood/Rot (or Soil) -> H2O";
             s.dieOnBodyDisruption = false;
             s.lifespanMin = 8000;
             s.lifespanMax = 14000;
@@ -729,8 +755,10 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
                 RequirementKind::RootContact, "Rooted in ground",
                 -999.0f, 999.0f, {}, {}, 1, 30
             };
-            s.metabolism.enabled = false;
-            s.metabolism.dietLabel = "Low Albedo";
+            s.metabolism.enabled = true;
+            s.metabolism.maxHungerTicks = 3600;
+            s.metabolism.feedBonusTicks = 900;
+            s.metabolism.dietLabel = "Light/IR (Low Albedo)";
             s.dieOnBodyDisruption = true;
             s.lifespanMin = 5500; s.lifespanMax = 9500;
             s.reproduces = true; s.reproMinTicks = 420; s.reproMaxTicks = 820;
@@ -759,8 +787,10 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
                 RequirementKind::RootContact, "Rooted in ground",
                 -999.0f, 999.0f, {}, {}, 1, 30
             };
-            s.metabolism.enabled = false;
-            s.metabolism.dietLabel = "High Albedo";
+            s.metabolism.enabled = true;
+            s.metabolism.maxHungerTicks = 3600;
+            s.metabolism.feedBonusTicks = 900;
+            s.metabolism.dietLabel = "Light/IR (High Albedo)";
             s.dieOnBodyDisruption = true;
             s.lifespanMin = 5500; s.lifespanMax = 9500;
             s.reproduces = true; s.reproMinTicks = 420; s.reproMaxTicks = 820;
@@ -794,7 +824,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             SpeciesSpec s{};
             s.id = SpeciesId::OrangeFlower;
             s.name = "Orange Flower";
-            s.description = "Orange Flower: decomposes dead Wood and Rot into Methane + Soil, occasionally weeping amber Glue.";
+            s.description = "Orange Flower: methane-oxidizing bloom consuming Methane + O2 into CO2 + Water, occasionally weeping amber Glue.";
             s.lifeViewColor = {244, 146, 48};
             s.primaryMaterial = Material::Leaf;
             s.secondaryMaterial = Material::FlowerPetal;
@@ -806,7 +836,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             s.metabolism.enabled = true;
             s.metabolism.maxHungerTicks = 2400;
             s.metabolism.feedBonusTicks = 900;
-            s.metabolism.dietLabel = "Wood/Rot -> CH4 (+Glue)";
+            s.metabolism.dietLabel = "CH4+O2 -> CO2+H2O (+Glue)";
             s.dieOnBodyDisruption = true;
             s.lifespanMin = 5500; s.lifespanMax = 9500;
             s.reproduces = true; s.reproMinTicks = 480; s.reproMaxTicks = 900;
@@ -840,7 +870,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             SpeciesSpec s{};
             s.id = SpeciesId::GreenFlower;
             s.name = "Green Flower";
-            s.description = "Green Flower: detoxifies Chlorine atmospheres into Salt + Oxygen, occasionally lofting Soap.";
+            s.description = "Green Flower: crystalline emerald bloom that detoxifies Chlorine/Acid into O2/Water + Salt snow, or solar-desalinates Brine using absorbed light, with rare Soap.";
             s.lifeViewColor = {58, 224, 114};
             s.primaryMaterial = Material::Leaf;
             s.secondaryMaterial = Material::FlowerPetal;
@@ -852,7 +882,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             s.metabolism.enabled = true;
             s.metabolism.maxHungerTicks = 2400;
             s.metabolism.feedBonusTicks = 900;
-            s.metabolism.dietLabel = "Cl2 -> Salt+O2 (+Soap)";
+            s.metabolism.dietLabel = "Cl2/Acid (or Brine+Light)";
             s.dieOnBodyDisruption = true;
             s.lifespanMin = 5500; s.lifespanMax = 9500;
             s.reproduces = true; s.reproMinTicks = 480; s.reproMaxTicks = 900;
@@ -918,8 +948,10 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             s.requirements[0] = { RequirementKind::TemperatureRange, "Temp (-15..60 C)", -15.0f, 60.0f, {}, {}, 0, 360, TempCheckMode::BodyAverage };
             s.requirements[1] = { RequirementKind::NearbyAnyGas, "Any atmosphere", -999.0f, 999.0f, {}, {}, 12, 300 };
             s.requirements[2] = { RequirementKind::RootContact, "Rooted in ground", -999.0f, 999.0f, {}, {}, 1, 30 };
-            s.metabolism.enabled = false;
-            s.metabolism.dietLabel = "Bubble Cannon";
+            s.metabolism.enabled = true;
+            s.metabolism.maxHungerTicks = 3600;
+            s.metabolism.feedBonusTicks = 900;
+            s.metabolism.dietLabel = "Light/IR (+H2O Cannon)";
             s.dieOnBodyDisruption = true;
             s.lifespanMin = 6500; s.lifespanMax = 11000;
             s.reproduces = true; s.reproMinTicks = 700; s.reproMaxTicks = 1250;
@@ -935,10 +967,11 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             s.primaryMaterial = Material::Plastic;
             s.secondaryMaterial = Material::Plastic;
             s.seedMaterial = Material::BalloonSpore;
-            s.requirementCount = 1;
-            s.requirements[0] = { RequirementKind::NearbyNonH2Gas, "Non-H2 atmosphere", -999.0f, 999.0f, {}, {}, 14, 420 };
+            s.requirementCount = 2;
+            s.requirements[0] = { RequirementKind::TemperatureRange, "Temp (-40..110 C)", -40.0f, 110.0f, {}, {}, 0, 120, TempCheckMode::BodyAverage };
+            s.requirements[1] = { RequirementKind::NearbyNonH2Gas, "Non-H2 atmosphere", -999.0f, 999.0f, {}, {}, 14, 420 };
             s.metabolism.enabled = false;
-            s.metabolism.dietLabel = "Helium & Cargo";
+            s.metabolism.dietLabel = "Organics -> He & Cargo";
             s.dieOnBodyDisruption = false; // Handled via BTD multi-layer pop!
             s.lifespanMin = 6000; s.lifespanMax = 10000; // Tethered lifespan -> snaps free for flight, then pops!
             s.reproduces = false; // Emits spores ONLY on final Red pop!
@@ -973,6 +1006,128 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             s.moveBurstMin = 24; s.moveBurstMax = 58;
             return s;
         }
+        case SpeciesId::Critter: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::Critter;
+            s.name = "Critter";
+            s.description = "Critter: cute herbivorous mammal (2x3 baby, 3x4 adult) that grazes Leaf/Fungus, breathes O2 -> CO2, and flees predators. (Shift-click: Baby/Adult)";
+            s.lifeViewColor = {246, 178, 108};
+            s.primaryMaterial = Material::Meat;
+            s.secondaryMaterial = Material::Bone;
+            s.requirementCount = 2;
+            s.requirements[0] = { RequirementKind::TemperatureRange, "Temp (-15..55 C)", -15.0f, 55.0f, {}, {}, 0, 180, TempCheckMode::BodyAverage };
+            s.requirements[1] = { RequirementKind::NearbyMaterial, "Atmo (O2)", -999.0f, 999.0f, Material::Oxygen, {}, 12, 300 };
+            s.metabolism.enabled = true;
+            s.metabolism.dietLabel = "Leaf/Fungus (O2->CO2)";
+            s.metabolism.foodA = Material::Leaf;
+            s.metabolism.foodB = Material::Fungus;
+            s.metabolism.maxHungerTicks = 3600;
+            s.metabolism.feedBonusTicks = 950;
+            s.dieOnBodyDisruption = true;
+            s.hasSprite = true;
+            s.lifespanMin = 10000; s.lifespanMax = 16000;
+            s.reproduces = true; s.reproMinTicks = 1500; s.reproMaxTicks = 2500;
+            s.isMobile = true;
+            return s;
+        }
+        case SpeciesId::Hog: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::Hog;
+            s.name = "Hog";
+            s.description = "Hog: sturdy omnivore (3x4 baby, 4x5 adult) that eats Leaf, Fungus, Meat, and Bone, and defends its herd against predators. (Shift-click: Baby/Adult)";
+            s.lifeViewColor = {216, 128, 124};
+            s.primaryMaterial = Material::Meat;
+            s.secondaryMaterial = Material::Bone;
+            s.requirementCount = 2;
+            s.requirements[0] = { RequirementKind::TemperatureRange, "Temp (-20..55 C)", -20.0f, 55.0f, {}, {}, 0, 180, TempCheckMode::BodyAverage };
+            s.requirements[1] = { RequirementKind::NearbyMaterial, "Atmo (O2)", -999.0f, 999.0f, Material::Oxygen, {}, 12, 300 };
+            s.metabolism.enabled = true;
+            s.metabolism.dietLabel = "Omnivore (O2->CO2)";
+            s.metabolism.foodA = Material::Leaf;
+            s.metabolism.foodB = Material::Meat;
+            s.metabolism.maxHungerTicks = 2800;
+            s.metabolism.feedBonusTicks = 780;
+            s.dieOnBodyDisruption = true;
+            s.hasSprite = true;
+            s.lifespanMin = 11000; s.lifespanMax = 18000;
+            s.reproduces = true; s.reproMinTicks = 1700; s.reproMaxTicks = 2800;
+            s.isMobile = true;
+            return s;
+        }
+        case SpeciesId::Bear: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::Bear;
+            s.name = "Bear";
+            s.description = "Bear: powerful predatory carnivore (4x5 baby, 5x6 adult) that hunts smaller animals and feeds on fallen Meat and Bone. (Shift-click: Baby/Adult)";
+            s.lifeViewColor = {174, 112, 68};
+            s.primaryMaterial = Material::Meat;
+            s.secondaryMaterial = Material::Bone;
+            s.requirementCount = 2;
+            s.requirements[0] = { RequirementKind::TemperatureRange, "Temp (-30..50 C)", -30.0f, 50.0f, {}, {}, 0, 200, TempCheckMode::BodyAverage };
+            s.requirements[1] = { RequirementKind::NearbyMaterial, "Atmo (O2)", -999.0f, 999.0f, Material::Oxygen, {}, 12, 300 };
+            s.metabolism.enabled = true;
+            s.metabolism.dietLabel = "Meat/Bone Hunter (O2->CO2)";
+            s.metabolism.foodA = Material::Meat;
+            s.metabolism.foodB = Material::Bone;
+            s.metabolism.maxHungerTicks = 4200;
+            s.metabolism.feedBonusTicks = 820;
+            s.dieOnBodyDisruption = true;
+            s.hasSprite = true;
+            s.lifespanMin = 13000; s.lifespanMax = 21000;
+            s.reproduces = true; s.reproMinTicks = 2800; s.reproMaxTicks = 4200;
+            s.isMobile = true;
+            return s;
+        }
+        case SpeciesId::Bee: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::Bee;
+            s.name = "Bee";
+            s.description = "Bee: tiny 1x1 flying pollinator that nuzzles plants, occasionally carries and drops their seeds elsewhere, and breathes O2 -> CO2. (Shift-click: Baby/Adult)";
+            s.lifeViewColor = {252, 224, 62};
+            s.primaryMaterial = Material::Rot;
+            s.requirementCount = 2;
+            s.requirements[0] = { RequirementKind::TemperatureRange, "Temp (-5..52 C)", -5.0f, 52.0f, {}, {}, 0, 140, TempCheckMode::BodyAverage };
+            s.requirements[1] = { RequirementKind::NearbyMaterial, "Atmo (O2)", -999.0f, 999.0f, Material::Oxygen, {}, 12, 240 };
+            s.metabolism.enabled = true;
+            s.metabolism.dietLabel = "Pollinator (O2->CO2)";
+            s.metabolism.foodA = Material::Leaf;
+            s.metabolism.foodB = Material::FlowerPetal;
+            s.metabolism.maxHungerTicks = 2600;
+            s.metabolism.feedBonusTicks = 780;
+            s.dieOnBodyDisruption = true;
+            s.hasSprite = true;
+            s.lifespanMin = 5500; s.lifespanMax = 9500;
+            s.reproduces = true; s.reproMinTicks = 1200; s.reproMaxTicks = 2000;
+            s.isMobile = true;
+            return s;
+        }
+        case SpeciesId::Fleshflower: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::Fleshflower;
+            s.name = "Fleshflower";
+            s.description = "Fleshflower: drooping inverted-bloom carnivore; breathes O2 -> CO2 and draws trace metals/rust (r=16) to sporadically drop Meat onto the ground. Dies into Meat & Leaf.";
+            s.lifeViewColor = {216, 72, 92};
+            s.primaryMaterial = Material::Leaf;
+            s.secondaryMaterial = Material::FlowerPetal;
+            s.seedMaterial = Material::FleshSeed;
+            s.requirementCount = 3;
+            s.requirements[0] = { RequirementKind::TemperatureRange, "Temp (-10..52 C)", -10.0f, 52.0f, {}, {}, 0, 90, TempCheckMode::BodyAverage };
+            s.requirements[1] = { RequirementKind::NearbyMaterial, "Atmo (O2)", -999.0f, 999.0f, Material::Oxygen, {}, 10, 300 };
+            s.requirements[2] = { RequirementKind::RootContact, "Rooted in soil/rock", -999.0f, 999.0f, {}, {}, 1, 30 };
+            s.metabolism.enabled = true;
+            s.metabolism.dietLabel = "O2->CO2; Metal/Rust->Meat";
+            s.metabolism.foodA = Material::Oxygen;
+            s.metabolism.foodB = Material::Rust;
+            s.metabolism.maxHungerTicks = 3200;
+            s.metabolism.feedBonusTicks = 900;
+            s.metabolism.excretes = true;
+            s.metabolism.excreteMat = Material::CO2;
+            s.dieOnBodyDisruption = true;
+            s.lifespanMin = 9500; s.lifespanMax = 16500;
+            s.reproduces = true; s.reproMinTicks = 1200; s.reproMaxTicks = 2100;
+            s.puffPressure = 2.4f; s.puffSpeed = 1.8f;
+            return s;
+        }
         default:
             return SpeciesSpec{};
     }
@@ -1004,7 +1159,7 @@ inline std::vector<SpeciesId> mutationNeighbors(SpeciesId sp) {
         SpeciesId::BlackDaisy, SpeciesId::WhiteDaisy,
         SpeciesId::RedFlower, SpeciesId::OrangeFlower, SpeciesId::YellowFlower,
         SpeciesId::GreenFlower, SpeciesId::BlueFlower, SpeciesId::PurpleFlower,
-        SpeciesId::PitcherPod
+        SpeciesId::PitcherPod, SpeciesId::Fleshflower
     };
     static constexpr SpeciesId Microbes[] = {
         SpeciesId::Yeast, SpeciesId::Methanogen, SpeciesId::Thermophile,
@@ -1065,7 +1220,8 @@ inline std::vector<SpeciesId> mutationNeighbors(SpeciesId sp) {
 enum class EvolutionEventKind : std::uint8_t {
     Mutation = 0,
     Abiogenesis = 1,
-    PlayerDispensed = 2
+    PlayerDispensed = 2,
+    Parasite = 3
 };
 
 struct EvolutionEvent {
@@ -1111,6 +1267,80 @@ struct MigrationEvent {
     std::string lastDeathCause;      // Cause of death for that last organism
     bool germinated() const { return germinateTick != 0; }
     bool extinct() const { return extinctTick != 0; }
+};
+
+enum class AnimalState : std::uint8_t {
+    Roaming     = 0,
+    SeekingFood = 1,
+    Grazing     = 2,
+    Airborne    = 3,
+    Swimming    = 4,
+    Hunting     = 5,
+    Fleeing     = 6,
+    Fighting    = 7,
+    Pollinating = 8
+};
+
+struct AnimalSpec {
+    int babyLen = 3, babyHgt = 2;
+    int adultLen = 6, adultHgt = 3;
+    float walkSpeed = 0.44f;
+    float chaseSpeed = 0.58f;
+    int attack = 80;
+    int robustness = 40;
+    int retaliatePct = 10;      // % chance to fight back when attacked
+    int packDefendPct = 0;      // % chance nearby same-species join in fighting back
+    bool fleesPredators = true;
+    bool eatsPlants = true;
+    bool eatsCarrion = false;   // Eats loose Meat & Bone off the ground
+    bool huntsPrey = false;     // Actively hunts smaller animals when hungry
+    bool flies = false;         // Airborne flying locomotion (Bee)
+    bool diesToRot = false;     // True for Bee (drops Rot instead of Meat/Bone/Water)
+    int localPopCap = 8;
+};
+
+inline constexpr AnimalSpec animalSpec(SpeciesId sp) {
+    switch (sp) {
+        case SpeciesId::Hog:
+            return {4, 3, 5, 4, 0.38f, 0.54f, 420, 230, 85, 75, false, true, true, false, false, false, 5};
+        case SpeciesId::Bear:
+            return {5, 4, 6, 5, 0.42f, 0.62f, 640, 260, 100, 0, false, false, true, true, false, false, 2};
+        case SpeciesId::Bee:
+            return {1, 1, 1, 1, 0.44f, 0.58f, 50, 10, 0, 0, true, true, false, false, true, true, 5};
+        case SpeciesId::Critter:
+        default:
+            return {3, 2, 4, 3, 0.34f, 0.50f, 80, 40, 10, 0, true, true, false, false, false, false, 6};
+    }
+}
+
+struct AnimalRenderInfo {
+    std::uint32_t id = 0;
+    SpeciesId species = SpeciesId::None;
+    int owner = -1;                 // Planetoid layer index for sub-pixel displayOffset() interpolation
+    float x = 0.0f, y = 0.0f;       // World position of footprint bottom-center (feet)
+    float ux = 0.0f, uy = -1.0f;    // Local surface "up" unit vector (-gravity)
+    int length = 3, height = 2;     // World pixel footprint
+    std::int8_t facing = 1;         // +1 or -1 along local tangent
+    std::uint8_t variant = 0;       // Coat/fur color variant (0..2)
+    std::uint8_t walkFrame = 0;     // 0..3 walk/wing animation frame
+    bool adult = false;
+    bool jumping = false;
+    bool grazing = false;
+    bool hurtFlash = false;         // True for ~14 ticks after taking an attack hit (flashes red!)
+};
+
+struct AnimalInspectInfo {
+    std::uint32_t id = 0;
+    SpeciesId species = SpeciesId::None;
+    bool adult = false;
+    int age = 0, maxAge = 0;
+    int growTimer = 0;
+    int hungerTimer = 0, maxHungerTicks = 0;
+    int reproTimer = 0;
+    float temperature = 20.0f;
+    AnimalState state = AnimalState::Roaming;
+    std::array<int, 4> reqTimers{};
+    std::array<bool, 4> reqMet{};
 };
 
 } // namespace sim

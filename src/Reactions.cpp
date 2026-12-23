@@ -812,43 +812,68 @@ const std::array<ReactionRule, RxCount>& makeReactionTable() {
             },
         };
         t[RxLeafFireBurn] = makeFlammableBurnRule(
-            RxLeafFireBurn, "Leaf combustion (gentle, Fire/Plasma + Oxygen)",
-            Material::Leaf, 2, 4, 110, RxFireDecayWood, 650.0f, 35, 70, true);
-        t[RxLeafFireBurn].primaryOutcome.minTemp = 650.0f;
-        t[RxLeafFireBurn].reagent2.outcome.minTemp = 600.0f;
+            RxLeafFireBurn, "Leaf/Grass/Moss combustion (Fire/Plasma + Oxygen)",
+            Material::Leaf, 2, 4, 160, RxFireDecayWood, 720.0f, 42, 80, true);
+        t[RxLeafFireBurn].primaryOutcome.minTemp = 730.0f;
+        t[RxLeafFireBurn].reagent2.outcome.minTemp = 640.0f;
         t[RxLeafAutoIgnite] = ReactionRule{
             .id = RxLeafAutoIgnite,
-            .name = "Leaf auto-ignition (>=280 C) + O2",
+            .name = "Leaf/Grass/Moss auto-ignition (>=280 C) + O2",
             .primary = Material::Leaf,
             .minTemp = 280.0f,
-            .chancePerMille = 80,
+            .chancePerMille = 120,
             .primaryOutcome = {
                 .kind = ReactionOutcomeKind::TransformArm,
                 .matA = Material::Fire,
                 .deltaTemp = 90.0f,
-                .minTemp = 620.0f,
+                .minTemp = 700.0f,
                 .pendingRuleId = RxFireDecayWood,
-                .delayMin = 40,
+                .delayMin = 42,
                 .delayMax = 80,
                 .detachFused = true,
             },
             .reagent1 = {
                 .match = ReagentMatch::Exact,
                 .material = Material::Oxygen,
-                .radius = 3,
+                .radius = 4,
                 .outcome = { .kind = ReactionOutcomeKind::Erase },
             },
         };
+        // All flower petals (rainbow flowers, pitcher pods, black/white daisies) are flammable like trees/grass!
+        auto addPetalBurn = [&](std::int16_t burnId, std::int16_t autoId, const char* bName, const char* aName, Material mat) {
+            t[burnId] = t[RxLeafFireBurn];
+            t[burnId].id = burnId;
+            t[burnId].name = bName;
+            t[burnId].reagent1.material = mat;
+            t[autoId] = t[RxLeafAutoIgnite];
+            t[autoId].id = autoId;
+            t[autoId].name = aName;
+            t[autoId].primary = mat;
+        };
+        addPetalBurn(RxFlowerPetalFireBurn, RxFlowerPetalAutoIgnite,
+                     "FlowerPetal combustion (Fire/Plasma + Oxygen)", "FlowerPetal auto-ignition (>=280 C) + O2",
+                     Material::FlowerPetal);
+        addPetalBurn(RxBlackPetalFireBurn, RxBlackPetalAutoIgnite,
+                     "BlackPetal combustion (Fire/Plasma + Oxygen)", "BlackPetal auto-ignition (>=280 C) + O2",
+                     Material::BlackPetal);
+        addPetalBurn(RxWhitePetalFireBurn, RxWhitePetalAutoIgnite,
+                     "WhitePetal combustion (Fire/Plasma + Oxygen)", "WhitePetal auto-ignition (>=280 C) + O2",
+                     Material::WhitePetal);
+        // Mushrooms/Fungus are flammable too, but less so (lower chance, cooler flame, higher auto-ignite temp)!
         t[RxFungusFireBurn] = makeFlammableBurnRule(
-            RxFungusFireBurn, "Fungus combustion (gentle, Fire/Plasma + Oxygen)",
-            Material::Fungus, 2, 4, 95, RxFireDecayWood, 630.0f, 35, 70, true);
-        t[RxFungusFireBurn].primaryOutcome.minTemp = 630.0f;
-        t[RxFungusFireBurn].reagent2.outcome.minTemp = 580.0f;
+            RxFungusFireBurn, "Fungus combustion (damp/slow, Fire/Plasma + Oxygen)",
+            Material::Fungus, 2, 4, 50, RxFireDecayWood, 560.0f, 25, 50, true);
+        t[RxFungusFireBurn].primaryOutcome.minTemp = 560.0f;
+        t[RxFungusFireBurn].reagent2.outcome.minTemp = 520.0f;
         t[RxFungusAutoIgnite] = t[RxLeafAutoIgnite];
         t[RxFungusAutoIgnite].id = RxFungusAutoIgnite;
-        t[RxFungusAutoIgnite].name = "Fungus auto-ignition (>=285 C) + O2";
+        t[RxFungusAutoIgnite].name = "Fungus auto-ignition (>=282 C, damp/slow) + O2";
         t[RxFungusAutoIgnite].primary = Material::Fungus;
-        t[RxFungusAutoIgnite].minTemp = 285.0f;
+        t[RxFungusAutoIgnite].minTemp = 282.0f;
+        t[RxFungusAutoIgnite].chancePerMille = 35;
+        t[RxFungusAutoIgnite].primaryOutcome.minTemp = 560.0f;
+        t[RxFungusAutoIgnite].primaryOutcome.delayMin = 25;
+        t[RxFungusAutoIgnite].primaryOutcome.delayMax = 50;
         t[RxEthanolFireBurn] = makeFlammableBurnRule(
             RxEthanolFireBurn, "Ethanol combustion (Fire/Plasma + Oxygen)",
             Material::Ethanol, 2, 4, 240, RxFireDecayWood, 850.0f, 30, 60, true);
@@ -1444,7 +1469,8 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
                 particle.material == Material::RedFlowerSeed || particle.material == Material::OrangeFlowerSeed ||
                 particle.material == Material::YellowFlowerSeed || particle.material == Material::GreenFlowerSeed ||
                 particle.material == Material::BlueFlowerSeed || particle.material == Material::PurpleFlowerSeed ||
-                particle.material == Material::PodSeed || particle.material == Material::BalloonSpore ||
+                particle.material == Material::PodSeed || particle.material == Material::FleshSeed ||
+                particle.material == Material::BalloonSpore ||
                 particle.material == Material::PlastSpore) && particle.lifeId == 0) {
         // Check every 8 ticks (< SleepTicks=24) so active spores never sleep mid-germination!
         if (((tickCount_ + static_cast<std::uint64_t>(handle)) & 7U) == 0U) {
@@ -1469,7 +1495,8 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
             else if (m == Material::BlueFlowerSeed)   { targetSp = SpeciesId::BlueFlower;   minT = -20.0f; maxT = 50.0f; }
             else if (m == Material::PurpleFlowerSeed) { targetSp = SpeciesId::PurpleFlower; minT = -110.0f; maxT = 25.0f; }
             else if (m == Material::PodSeed)          { targetSp = SpeciesId::PitcherPod;   minT = -15.0f; maxT = 60.0f; }
-            else if (m == Material::BalloonSpore)     { targetSp = SpeciesId::Balloon;      minT = -80.0f; maxT = 120.0f; }
+            else if (m == Material::FleshSeed)        { targetSp = SpeciesId::Fleshflower;  minT = -10.0f; maxT = 52.0f; }
+            else if (m == Material::BalloonSpore)     { targetSp = SpeciesId::Balloon;      minT = -40.0f; maxT = 110.0f; }
             else if (m == Material::PlastSpore)       { targetSp = SpeciesId::Plastivore;   minT = -30.0f; maxT = 75.0f; }
 
             const bool tempOk = (particle.temperature >= minT && particle.temperature <= maxT);
@@ -1507,7 +1534,10 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
                 } else if (m == Material::YellowFlowerSeed) {
                     groundOk = hasNear(2, [](const Particle& q) { return isTreeGround(q.material) || q.material == Material::Sulfur; });
                 } else if (m == Material::OrangeFlowerSeed) {
-                    groundOk = hasNear(2, [](const Particle& q) { return isTreeGround(q.material) || (q.material == Material::Wood && q.lifeId == 0); });
+                    groundOk = hasNear(2, [](const Particle& q) { return isTreeGround(q.material); });
+                } else if (m == Material::BalloonSpore) {
+                    groundOk = hasNear(2, [](const Particle& q) { return isTreeGround(q.material); }) &&
+                               hasNear(4, [](const Particle& q) { return q.lifeId == 0 && isBalloonOrganic(q.material); });
                 } else if (m == Material::PlastSpore) {
                     groundOk = hasNear(4, [](const Particle& q) {
                         return q.lifeId == 0 && q.solidGroup == 0 && q.membraneId == 0 &&
@@ -1542,8 +1572,8 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
                         const auto sp = static_cast<SpeciesId>(q.lifeSpecies);
                         return q.lifeId != 0 && (sp == SpeciesId::BlackDaisy || sp == SpeciesId::WhiteDaisy || isRainbowFlower(sp));
                     });
-                    const bool foodOk = (m != Material::OrangeFlowerSeed) || hasNear(14, [](const Particle& q) {
-                        return q.lifeId == 0 && (q.material == Material::Wood || q.material == Material::Rot);
+                    const bool foodOk = (m != Material::OrangeFlowerSeed) || hasNear(18, [](const Particle& q) {
+                        return q.lifeId == 0 && q.membraneId == 0 && q.material == Material::Methane;
                     });
                     envOk = hasAtmo && !crowded && foodOk;
                 } else if (m == Material::PodSeed) {
@@ -1552,6 +1582,12 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
                         return q.lifeId != 0 && static_cast<SpeciesId>(q.lifeSpecies) == SpeciesId::PitcherPod;
                     });
                     envOk = hasAtmo && !crowded;
+                } else if (m == Material::FleshSeed) {
+                    const bool hasO2 = hasNear(12, [](const Particle& q) { return q.material == Material::Oxygen; });
+                    const bool crowded = hasNear(7, [](const Particle& q) {
+                        return q.lifeId != 0 && static_cast<SpeciesId>(q.lifeSpecies) == SpeciesId::Fleshflower;
+                    });
+                    envOk = hasO2 && !crowded;
                 } else if (m == Material::BalloonSpore) {
                     bool exposed = false;
                     for (int dy = -1; dy <= 1 && !exposed; ++dy) {
@@ -1743,8 +1779,10 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
                 else if (q->lifeId != 0) ++liveAdj;
             }
             if (liveAdj >= 3 || (liveAdj >= 2 && openAdj == 0)) {
-                if (++particle.aux1 >= 18) return rotSeed();
-                planetoid_.grid.layer(particle.owner).disturb(particle.local.x, particle.local.y);
+                if (!isTree && particle.material != Material::GrassSeed) {
+                    if (++particle.aux1 >= 18) return rotSeed();
+                    planetoid_.grid.layer(particle.owner).disturb(particle.local.x, particle.local.y);
+                }
                 return false;
             }
             // Tree seeds require NO Wood within 2 px; Kelp seeds require NO living Kelp within 2 px!
@@ -1763,8 +1801,10 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
                 }
                 if (tooClose) {
                     particle.aux0 = 0;
-                    if (++particle.aux1 >= 120) return rotSeed();
-                    planetoid_.grid.layer(particle.owner).disturb(particle.local.x, particle.local.y);
+                    if (!isTree) {
+                        if (++particle.aux1 >= 120) return rotSeed();
+                        planetoid_.grid.layer(particle.owner).disturb(particle.local.x, particle.local.y);
+                    }
                     return false;
                 }
             }
@@ -1805,7 +1845,7 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
                         if (!q) continue;
                         if ((isTree || isKelp || isSpore || isMoss || isMold)
                             ? isTreeGround(q->material)
-                            : (q->material == Material::Soil || q->material == Material::Rot))
+                            : isGrassRootGround(q->material))
                             groundOk = true;
                     }
                 }

@@ -2437,6 +2437,16 @@ void Simulation::seedEden(std::uint32_t seed) {
             rec.features.soapLakes = false;
             rec.features.ethanolPools = (gen() % 100U) < 90U; // ~90% starter Ethanol pool for Eden's Blue Flowers!
             rec.features.sulfurDeposits = false;
+            rec.features.caloriteDeposits = false;
+            rec.features.cryoliteDeposits = false;
+            auto isThermalHazard = [](Material m) {
+                return m == Material::Calorite || m == Material::Cryolite ||
+                       m == Material::Bremsstrahlite || m == Material::Lava;
+            };
+            if (isThermalHazard(rec.core.outer)) rec.core.outer = Material::Iron;
+            if (isThermalHazard(rec.core.inner)) rec.core.inner = Material::Gold;
+            if (isThermalHazard(rec.core.nestedMaterial)) rec.core.nestedMaterial = Material::Iron;
+            std::erase_if(rec.flecks, [&](const FleckRule& f) { return isThermalHazard(f.material); });
         } else if (fk == FrontierKind::Temperate) {
             rec.tempRegime = TempRegime::Standard;
             rec.temperature = randRange(gen, 12.f, 26.f);
@@ -3394,7 +3404,8 @@ void Simulation::spawnEcosystemPlanetoid(EcosystemArchetype kind, Cell center, s
         case EcosystemArchetype::MethanogenGreenhouse:
             seedSurface(Material::MethanSpore,      14, 0.08f);
             seedSurface(Material::SerpSpore,        10, 0.31f);
-            seedSurface(Material::GrassSeed,        12, 0.54f);
+            seedSurface(Material::OrangeFlowerSeed, 12, 0.45f);
+            seedSurface(Material::GrassSeed,        12, 0.58f);
             seedSurface(Material::YeastSpore,       10, 0.76f);
             seedSurface(Material::MossSeed,          8, 0.91f);
             break;

@@ -1,4 +1,5 @@
 #include "ChunkRenderer.hpp"
+#include "AnimalSprites.hpp"
 #include "Brush.hpp"
 #include "ElementEditor.hpp"
 #include "BodyEditor.hpp"
@@ -661,10 +662,12 @@ void drawStarfield(Texture2D clouds,const Camera2D& camera,int width,int height)
 int main() {
     SetTraceLogLevel(LOG_WARNING);
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
-    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.29.3");
+    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.30.2");
     SetExitKey(KEY_NULL);
     SetWindowMinSize(670, 604);
     SetTargetFPS(60);
+    AnimalSpriteBank animalSprites;
+    animalSprites.init();
     const Texture2D blackbodyAura=makeBlackbodyAuraTexture();
     std::array<int,96> fontCodepoints{};
     for(int i=0;i<95;++i) fontCodepoints[i]=32+i;
@@ -959,8 +962,10 @@ int main() {
         if(leftPress && held && palette.crystalTool()) simulation.spawnCrystal(int(cursor.x),int(cursor.y),palette.crystalMaterial(),palette.crystalSize());
         if(leftPress && held && palette.soapBubbleActive()) simulation.spawnBubble(int(cursor.x),int(cursor.y),palette.soapBubbleSize(),sim::Material::Soap);
         if(leftPress && held && palette.isLifeCategory()) {
-            if (simulation.spawnOrganism(palette.selectedSpecies(),int(cursor.x),int(cursor.y),true)) {
-                simulation.recordPlayerDispense(int(cursor.x), int(cursor.y), sim::Material{}, palette.selectedSpecies());
+            const auto sp = palette.selectedSpecies();
+            const bool matureFlag = sim::isAnimalSpecies(sp) ? palette.animalAdultMode() : true;
+            if (simulation.spawnOrganism(sp, int(cursor.x), int(cursor.y), matureFlag)) {
+                simulation.recordPlayerDispense(int(cursor.x), int(cursor.y), sim::Material{}, sp);
             }
         }
         const auto applyThermal=[&] {
@@ -1253,6 +1258,7 @@ int main() {
                 if (showingIR) drawTier(irOnScreen, false);
             }
         }
+        animalSprites.drawAll(simulation, views.current == View::Life, views.current == View::Temperature, interpolate);
         if (views.current == View::Chunks) drawChunks(simulation, window, camera.zoom);
         if (views.current == View::Gravity) drawGravity(simulation, window, camera.zoom, interpolate, debugPanel.trails);
         if (views.current == View::Pressure) drawPressure(simulation, window, camera.zoom);
@@ -1549,6 +1555,8 @@ int main() {
                     rimCol = {frC.r, frC.g, frC.b, 255};
                 } else if (ev.kind == sim::EvolutionEventKind::Abiogenesis) {
                     rimCol = {120, 248, 255, 255};
+                } else if (ev.kind == sim::EvolutionEventKind::Parasite) {
+                    rimCol = {252, 112, 168, 255}; // Balloon-pink rim for Plastivore parasite drops!
                 } else {
                     rimCol = {255, 226, 118, 255}; // Golden rim for player-dispensed!
                 }
@@ -1561,6 +1569,8 @@ int main() {
                     ? TextFormat("MUTATION: %s -> %s", sim::speciesSpec(ev.fromSpecies).name, sim::speciesSpec(ev.toSpecies).name)
                     : (ev.kind == sim::EvolutionEventKind::Abiogenesis)
                     ? TextFormat("ABIOGENESIS: Plastic -> %s", sim::speciesSpec(ev.toSpecies).name)
+                    : (ev.kind == sim::EvolutionEventKind::Parasite)
+                    ? TextFormat("PARASITE: %s -> %s", sim::speciesSpec(ev.fromSpecies).name, sim::speciesSpec(ev.toSpecies).name)
                     : TextFormat("DISPENSED: %s", sim::speciesSpec(ev.toSpecies).name);
                 const std::string bodyStr = (ev.body != 0 && bodyLookup.count(ev.body))
                     ? ("World: " + bodyLookup[ev.body]->name)
@@ -1961,17 +1971,62 @@ int main() {
         // Organism inspector overlay: shown on Shift-click in any view, OR on hover in Life view (9).
         {
             std::uint32_t showOrgId = pinnedOrganismId;
+            std::uint32_t showAnimalId = 0;
             Vector2 cardAnchor = pinnedOrganismPos;
             bool isHoverCard = false;
             if (views.current == View::Life && overWorld) {
-                const int wx = int(std::floor(cursor.x)), wy = int(std::floor(cursor.y));
-                if (const auto* hp = simulation.particles().get(grid.at(wx, wy)); hp && hp->lifeId != 0) {
-                    showOrgId = hp->lifeId;
+                if (const std::uint32_t aid = simulation.animalAt(cursor.x, cursor.y)) {
+                    showAnimalId = aid;
+                    showOrgId = 0;
                     cardAnchor = {mouse.x + 14.f, mouse.y + 14.f};
                     isHoverCard = true;
+                } else {
+                    const int wx = int(std::floor(cursor.x)), wy = int(std::floor(cursor.y));
+                    if (const auto* hp = simulation.particles().get(grid.at(wx, wy)); hp && hp->lifeId != 0) {
+                        showOrgId = hp->lifeId;
+                        cardAnchor = {mouse.x + 14.f, mouse.y + 14.f};
+                        isHoverCard = true;
+                    }
                 }
             }
-            if (showOrgId != 0) {
+            if (showAnimalId != 0) {
+                if (const auto ainfo = simulation.inspectAnimal(showAnimalId)) {
+                    const auto spec = sim::speciesSpec(ainfo->species);
+                    const int cardW = 294;
+                    const int cardH = 104 + int(spec.requirementCount) * 26;
+                    const int cx = std::clamp(int(cardAnchor.x), Sidebar + 8, screenWidth - cardW - 8);
+                    const int cy = std::clamp(int(cardAnchor.y), 8, screenHeight - Strip - cardH - 8);
+                    DrawRectangle(cx, cy, cardW, cardH, Color{14, 19, 31, 242});
+                    const Color spCol{spec.lifeViewColor.r, spec.lifeViewColor.g, spec.lifeViewColor.b, 255};
+                    DrawRectangleLinesEx({float(cx), float(cy), float(cardW), float(cardH)}, 1.5f, spCol);
+                    const char* stStr = ainfo->state == sim::AnimalState::Grazing ? "Grazing"
+                                      : ainfo->state == sim::AnimalState::SeekingFood ? "Seeking food"
+                                      : ainfo->state == sim::AnimalState::Swimming ? "Swimming"
+                                      : ainfo->state == sim::AnimalState::Hunting ? "Hunting"
+                                      : ainfo->state == sim::AnimalState::Fleeing ? "Fleeing!"
+                                      : ainfo->state == sim::AnimalState::Fighting ? "Fighting!"
+                                      : ainfo->state == sim::AnimalState::Pollinating ? "Pollinating"
+                                      : ainfo->state == sim::AnimalState::Airborne ? "Jumping/Air" : "Roaming";
+                    label(TextFormat("%s #%u (%s)", spec.name, ainfo->id, ainfo->adult ? "Adult" : "Baby"), cx + 10, cy + 7, spCol, 19);
+                    label(TextFormat("State: %s   %.1f C   Age %d/%dt", stStr, ainfo->temperature, ainfo->age, ainfo->maxAge), cx + 10, cy + 29, TextMuted, 13);
+                    int ry = cy + 49;
+                    for (std::uint8_t ri = 0; ri < spec.requirementCount; ++ri) {
+                        const auto& req = spec.requirements[ri];
+                        const bool met = ainfo->reqMet[ri];
+                        const float frac = req.maxTicks > 0 ? std::clamp(float(ainfo->reqTimers[ri]) / float(req.maxTicks), 0.f, 1.f) : 1.f;
+                        label(req.label, cx + 10, ry, TextMain, 14);
+                        const char* reqTxt = met ? TextFormat("OK (%d/%d)", ainfo->reqTimers[ri], req.maxTicks)
+                                                 : TextFormat("LOW (%d/%d)", ainfo->reqTimers[ri], req.maxTicks);
+                        label(reqTxt, cx + cardW - width(reqTxt, 13) - 10, ry, met ? Color{115, 235, 135, 255} : Color{255, 130, 110, 255}, 13);
+                        DrawRectangle(cx + 10, ry + 16, cardW - 20, 5, PanelEdge);
+                        DrawRectangle(cx + 10, ry + 16, int((cardW - 20) * frac), 5, met ? spCol : Color{255, 120, 95, 255});
+                        ry += 26;
+                    }
+                    label(TextFormat("Hunger: %d/%dt   %s", ainfo->hungerTimer, ainfo->maxHungerTicks,
+                                     ainfo->adult ? TextFormat("Birth %dt", ainfo->reproTimer) : TextFormat("Adult %dt", ainfo->growTimer)),
+                          cx + 10, ry + 6, TextMuted, 14);
+                }
+            } else if (showOrgId != 0) {
                 if (const auto info = simulation.inspectOrganism(showOrgId)) {
                     const auto spec = sim::speciesSpec(info->species);
                     const int cardW = 290;
@@ -2058,6 +2113,7 @@ int main() {
         previousMouse = mouse;
     }
 
+    animalSprites.unload();
     UnloadTexture(blackbodyAura);
     UnloadTexture(clouds);
     palette.unload();

@@ -65,15 +65,31 @@ struct ChunkImage {
             auto color = temperature ? scale.color(p->temperature) : grain(p->material,p->visualSeed,frame,liquidFrame,p->material==sim::Material::Bremsstrahlite && p->countdown==0,fireLife);
             if (!temperature && !showLife) {
                 if (p->material == sim::Material::Leaf && static_cast<sim::SpeciesId>(p->lifeSpecies) == sim::SpeciesId::Kelp) {
-                    const int v = int(p->visualSeed & 15U) - 8;
-                    color = {static_cast<unsigned char>(std::clamp(154 + v, 0, 255)),
-                             static_cast<unsigned char>(std::clamp(192 + v, 0, 255)),
-                             static_cast<unsigned char>(std::clamp(44 + v / 2, 0, 255)), 255};
+                    static constexpr unsigned char KelpRGB[3][3] = {
+                        {154, 192, 44},  // 0: golden-olive kelp
+                        {64, 178, 134},  // 1: deep ocean-teal kelp
+                        {186, 168, 48}   // 2: warm amber kelp
+                    };
+                    const auto& kc = KelpRGB[static_cast<unsigned>(p->aux1) % 3U];
+                    const int v = int(p->visualSeed & 15U) - 8 + (p->aux0 == 1 ? 14 : 0);
+                    color = {static_cast<unsigned char>(std::clamp(int(kc[0]) + v, 0, 255)),
+                             static_cast<unsigned char>(std::clamp(int(kc[1]) + v, 0, 255)),
+                             static_cast<unsigned char>(std::clamp(int(kc[2]) + v / 2, 0, 255)), 255};
                 } else if (p->material == sim::Material::Leaf && static_cast<sim::SpeciesId>(p->lifeSpecies) == sim::SpeciesId::Moss) {
+                    static constexpr unsigned char MossRGB[3][3] = {
+                        {44, 142, 66},   // 0: rich emerald/olive moss
+                        {58, 152, 122},  // 1: blue-green sphagnum
+                        {118, 128, 52}   // 2: russet-tip peat moss
+                    };
+                    const unsigned mv = static_cast<unsigned>(p->aux1) % 3U;
+                    const bool russetFleck = (mv == 2U && (p->visualSeed & 7U) == 0U);
                     const int v = int(p->visualSeed & 15U) - 8;
-                    color = {static_cast<unsigned char>(std::clamp(40 + v / 2, 0, 255)),
-                             static_cast<unsigned char>(std::clamp(134 + v, 0, 255)),
-                             static_cast<unsigned char>(std::clamp(64 + v / 2, 0, 255)), 255};
+                    const int mr = russetFleck ? 148 : int(MossRGB[mv][0]);
+                    const int mg = russetFleck ? 108 : int(MossRGB[mv][1]);
+                    const int mb = russetFleck ? 48  : int(MossRGB[mv][2]);
+                    color = {static_cast<unsigned char>(std::clamp(mr + v / 2, 0, 255)),
+                             static_cast<unsigned char>(std::clamp(mg + v, 0, 255)),
+                             static_cast<unsigned char>(std::clamp(mb + v / 2, 0, 255)), 255};
                 } else if (p->lifeId != 0 && static_cast<sim::SpeciesId>(p->lifeSpecies) == sim::SpeciesId::Mold) {
                     static constexpr unsigned char MoldRGB[6][3] = {
                         {62, 168, 146}, {178, 198, 56}, {144, 96, 174},
@@ -98,20 +114,28 @@ struct ChunkImage {
                              static_cast<unsigned char>(std::clamp(int(lc.g) + v / 2, 0, 255)),
                              static_cast<unsigned char>(std::clamp(int(lc.b) + v / 2, 0, 255)), 255};
                 } else if (p->material == sim::Material::FlowerPetal) {
-                    static constexpr unsigned char PetalRGB[7][3] = {
+                    static constexpr unsigned char PetalRGB[8][3] = {
                         {228, 48, 56},   // 0: Red
                         {244, 134, 38},  // 1: Orange
                         {246, 214, 44},  // 2: Yellow
                         {52, 214, 96},   // 3: Green
                         {58, 146, 246},  // 4: Blue
                         {178, 76, 242},  // 5: Purple
-                        {238, 66, 174}   // 6: Pitcher Pod (magenta-coral)
+                        {238, 66, 174},  // 6: Pitcher Pod (magenta-coral)
+                        {184, 52, 68}    // 7: Fleshflower (deep fleshy crimson)
                     };
-                    const auto& pc = PetalRGB[static_cast<unsigned>(p->aux1) % 7U];
-                    const int v = int(p->visualSeed & 31U) - 16;
-                    color = {static_cast<unsigned char>(std::clamp(int(pc[0]) + v, 0, 255)),
-                             static_cast<unsigned char>(std::clamp(int(pc[1]) + v, 0, 255)),
-                             static_cast<unsigned char>(std::clamp(int(pc[2]) + v, 0, 255)), 255};
+                    const unsigned pIdx = static_cast<unsigned>(p->aux1) % 8U;
+                    if (pIdx == 3U && (p->visualSeed & 3U) == 0U) {
+                        color = {148, 250, 206, 255};
+                    } else if (pIdx == 7U && (p->visualSeed & 3U) == 0U) {
+                        color = {234, 134, 142, 255};
+                    } else {
+                        const auto& pc = PetalRGB[pIdx];
+                        const int v = int(p->visualSeed & 31U) - 16;
+                        color = {static_cast<unsigned char>(std::clamp(int(pc[0]) + v, 0, 255)),
+                                 static_cast<unsigned char>(std::clamp(int(pc[1]) + v, 0, 255)),
+                                 static_cast<unsigned char>(std::clamp(int(pc[2]) + v, 0, 255)), 255};
+                    }
                 } else if (p->lifeId != 0 && static_cast<sim::SpeciesId>(p->lifeSpecies) == sim::SpeciesId::Balloon) {
                     if (p->aux0 >= 1) {
                         static constexpr unsigned char BloonRGB[4][3] = {

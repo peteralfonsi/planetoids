@@ -172,6 +172,11 @@ public:
     std::size_t membraneCount() const { return membranes_.size(); }
     bool spawnOrganism(SpeciesId species, int x, int y, bool fullGrown = true);
     std::size_t organismCount() const { return organisms_.size(); }
+    bool spawnAnimal(SpeciesId species, int x, int y, bool adult = false);
+    std::size_t animalCount() const { return animals_.size(); }
+    std::vector<AnimalRenderInfo> animalRenderList() const;
+    std::optional<AnimalInspectInfo> inspectAnimal(std::uint32_t id) const;
+    std::uint32_t animalAt(float wx, float wy) const;
     bool photosynthesisEnabled(SpeciesId sp) const {
         const auto idx = static_cast<std::size_t>(sp);
         return idx < speciesPhotosynth_.size() && speciesPhotosynth_[idx];
@@ -439,8 +444,54 @@ private:
         float balloonWander = 0.0f;
         int balloonSwayOffset = 0, balloonBobOffset = 0;
         int balloonPopCooldown = 0;
+        int grazedCooldown = 0;       // Cooldown after being nibbled by an herbivore so grazers spread out!
     };
     std::vector<Organism> organisms_;
+
+    struct Animal {
+        std::uint32_t id = 0;
+        SpeciesId species = SpeciesId::None;
+        int owner = -1;               // Planetoid layer index (-1 = free space)
+        float localX = 0.0f, localY = 0.0f; // Position in owner's local coordinates (feet center)
+        float vx = 0.0f, vy = 0.0f;   // World velocity when airborne/jumping
+        float ux = 0.0f, uy = -1.0f;  // Cached local surface "up" unit vector
+        std::int8_t facing = 1;       // +1 or -1 along tangent
+        std::uint8_t variant = 0;     // Coat color variant (0..2)
+        std::uint8_t walkPhase = 0;   // Increments while walking for 4-frame animation
+        bool adult = false;
+        bool airborne = false;
+        bool hasFed = false;
+        bool alive = true;
+        int age = 0, maxAge = 0;
+        int growTimer = 0;
+        int hungerTimer = 0;
+        int reproTimer = 0;
+        int breathTimer = 0;
+        int excreteTimer = 0;
+        int excreteCredits = 0;
+        int grazeAnimTimer = 0;
+        int jumpCooldown = 0;
+        int wanderTimer = 0;
+        int buriedTicks = 0;
+        int hurtFlashTimer = 0;       // Flashes red when struck in combat
+        int attackCooldown = 0;       // Cooldown between combat lunges
+        int giveUpCooldown = 0;       // Predator cooldown after giving up a hunt
+        int huntAttempts = 0;         // Number of lunges against current prey before giving up
+        std::uint32_t combatTargetId = 0; // Active prey or attacker ID
+        Material carriedSeed{};       // Bee pollinator virtual seed (drops as real pixel later!)
+        int carriedSeedTimer = 0;
+        float temperature = 20.0f;
+        AnimalState state = AnimalState::Roaming;
+        std::array<int, 4> reqTimers{};
+        std::array<bool, 4> reqMet{true, true, true, true};
+        std::uint64_t originBody = 0;
+    };
+    std::vector<Animal> animals_;
+    void updateAnimals();
+    void killAnimal(Animal& a, const char* cause = nullptr);
+    bool nibbleOrganismPixel(std::uint32_t orgId, int wx, int wy);
+    void animalWorldPos(const Animal& a, float& wx, float& wy) const;
+    std::vector<Cell> animalFootprintCells(const Animal& a) const;
     std::array<bool, static_cast<std::size_t>(SpeciesId::Count)> speciesPhotosynth_{};
     std::unordered_map<std::uint64_t, std::vector<BodyLifeSample>> bodyLifeHistory_;
     struct SeedOriginInfo {
@@ -460,7 +511,7 @@ private:
     std::unordered_map<std::uint64_t, LastDeathInfo> lastDeaths_; // key = (body << 8) | species
     int recordEvolutionEvent(EvolutionEventKind kind, int wx, int wy, SpeciesId fromSp, SpeciesId toSp, bool alreadyGerminated = false);
     bool tryConsumeNearbyGlitter(Organism& org, int radius = 7);
-    void creditPlastivorePhoton(int wx, int wy, float energy);
+    void creditOrganismPhoton(int wx, int wy, float energy, bool reflected = false);
     void checkSeedArrivals();
     void recordBodyLifeHistory();
     std::uint32_t nextOrganismId_ = 1;
@@ -472,6 +523,7 @@ private:
     void stepYeastMetabolism(Organism& org);
     void stepTerraformMicrobe(Organism& org);
     void stepRainbowFlowerMetabolism(Organism& org);
+    void stepDecomposerMetabolism(Organism& org);
     void stepBalloon(Organism& org);
     void popBalloonLayer(Organism& org);
     bool tryShiftBalloon(Organism& org, int dx, int dy);

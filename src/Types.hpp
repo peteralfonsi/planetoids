@@ -45,6 +45,7 @@ enum class Material : std::int16_t {
     GreenFlowerSeed=91, BlueFlowerSeed=92, PurpleFlowerSeed=93,
     FlowerPetal=94, PodSeed=95,
     Plastic=96, Glitter=97, BalloonSpore=98, PlastSpore=99,
+    Meat=100, Bone=101, Limestone=102, FleshSeed=103,
     FrozenOil=-1, MoltenIron=-2, MoltenGold=-3, MoltenGlass=-4,
     MoltenPumice=-5, MoltenQuartz=-6, MoltenAnar=-7, MoltenCarbon=-8,
     MoltenSlurry=-9, MoltenClay=-10, MoltenGrail=-11,
@@ -72,8 +73,8 @@ enum class Material : std::int16_t {
 // not the material grid. Reserve the ID so later materials cannot reuse it.
 inline constexpr int PhotonElementId = 24;
 // Exclusive upper bound (max positive Material ID + 1) so MaterialCount + (-MinMaterialId) covers all IDs.
-inline constexpr int MaterialCount = 100;
-static_assert(static_cast<int>(Material::PlastSpore) < MaterialCount,
+inline constexpr int MaterialCount = 104;
+static_assert(static_cast<int>(Material::FleshSeed) < MaterialCount,
               "MaterialCount must be strictly greater than the highest positive Material ID");
 inline constexpr int MinMaterialId = -64;
 inline constexpr int materialId(Material m) { return static_cast<int>(m); }
@@ -265,10 +266,14 @@ inline constexpr MaterialProperties properties(Material material) {
         case Material::PurpleFlowerSeed: return {0.86f, 0.98f, 6.0f, 89.0f};
         case Material::FlowerPetal: return {0.65f, 0.78f, 2.4f, 44.0f};
         case Material::PodSeed: return {0.82f, 0.96f, 5.5f, 89.0f};
+        case Material::FleshSeed: return {0.86f, 0.96f, 5.5f, 89.0f};
         case Material::Plastic: return {1.85f, 0.72f, 3.8f, 40.0f};
         case Material::Glitter: return {1.35f, 0.78f, 1.8f, 32.0f};
         case Material::BalloonSpore: return {0.72f, 0.92f, 4.5f, 89.0f};
         case Material::PlastSpore:   return {0.95f, 0.96f, 4.5f, 89.0f};
+        case Material::Meat:         return {1.18f, 0.72f, 2.6f, 40.0f};
+        case Material::Bone:         return {1.88f, 0.74f, 3.6f, 44.0f};
+        case Material::Limestone:    return {2.55f, 0.72f, 2.8f, 36.0f};
         case Material::Plasma: return {0.015f, 0.55f, 0.0f, 0.0f, 0.0f};
         case Material::Ammonia: return {0.072f, 0.32f, 0.0f, 0.0f, 0.0f};
         case Material::Methane: return {0.068f, 0.32f, 0.0f, 0.0f, 0.0f};
@@ -364,6 +369,9 @@ inline constexpr ThermalProperties thermalProperties(Material m) {
         case Material::Ice: return {2.2f,2.1f,0,-274,Material::Water,{},-10};
         case Material::FrozenOil: return {.2f,1.8f,-30,-274,Material::Oil,{},-40};
         case Material::Carbon: return {1.f,.7f,3550,-274,Material::MoltenCarbon};
+        case Material::Meat: return {0.45f,3.2f,280,-274,Material::Carbon};
+        case Material::Bone: return {0.65f,1.3f,650,-274,Material::Limestone};
+        case Material::Limestone: return {1.2f,.9f,1300,-274,Material::Lava};
         case Material::Glass: case Material::Obsidian: return {1.f,.8f,1400,-274,Material::MoltenGlass};
         case Material::Lava: return {1.5f,1.2f,3000,1200,Material::GaseousRock,Material::Basalt,1300};
         case Material::MoltenIron: return {40.f,.8f,2862,1538,Material::GaseousIron,Material::Iron,1600};
@@ -488,6 +496,7 @@ inline constexpr ThermalProperties thermalProperties(Material m) {
         case Material::PurpleFlowerSeed: return {.25f,1.6f,240,-240,Material::Carbon,Material::Ice,20.f};
         case Material::FlowerPetal: return {1.8f,1.5f,340,-274,Material::Carbon,{},20.f};
         case Material::PodSeed: return {.25f,1.6f,280,-200,Material::Carbon,Material::Ice,20.f};
+        case Material::FleshSeed: return {.25f,1.6f,280,-200,Material::Carbon,Material::Ice,20.f};
         case Material::Plastic: return {.22f,1.7f,260,-274,Material::Oil,{},20.f};
         case Material::Glitter: return {1.2f,1.1f,650,-274,Material::MoltenGlass,{},20.f};
         case Material::BalloonSpore: return {.22f,1.6f,240,-220,Material::Carbon,Material::Ice,20.f};
@@ -617,6 +626,7 @@ inline constexpr bool isSeedMaterial(Material m) {
         case Material::BlueFlowerSeed:
         case Material::PurpleFlowerSeed:
         case Material::PodSeed:
+        case Material::FleshSeed:
         case Material::BalloonSpore:
         case Material::PlastSpore:
             return true;
