@@ -25,6 +25,9 @@ inline bool isAnimalPassable(const Particle* p) {
             case Material::Fungus:
             case Material::Wood:
                 return true;
+            case Material::Plastic:
+                // Tethered Balloon strings (aux0 == 0) are passable so animals can walk past & get tangled!
+                return static_cast<SpeciesId>(p->lifeSpecies) == SpeciesId::Balloon && p->aux0 == 0;
             default:
                 break;
         }
@@ -88,7 +91,7 @@ bool Simulation::spawnAnimal(SpeciesId species, int x, int y, bool adult) {
     a.species = species;
     a.adult = adult;
     a.facing = (rng_() & 1U) ? 1 : -1;
-    a.variant = static_cast<std::uint8_t>(rng_() % 3U);
+    a.variant = static_cast<std::uint8_t>(rng_() % ((species == SpeciesId::Fish || species == SpeciesId::Bird) ? 5U : 3U));
 
     float ux = 0.0f, uy = -1.0f;
     const FieldSample g = gravityAt(float(x) + 0.5f, float(y) + 0.5f);
@@ -192,8 +195,9 @@ void Simulation::killAnimal(Animal& a, const char* cause) {
     const auto cells = animalFootprintCells(a);
     const std::size_t maxDrops =
         (a.species == SpeciesId::Bee) ? 1U :
+        (a.species == SpeciesId::Fish || a.species == SpeciesId::Bird) ? (a.adult ? 4U : 2U) :
         (a.species == SpeciesId::Critter) ? (a.adult ? 8U : 4U) :
-        (a.species == SpeciesId::Hog) ? (a.adult ? 12U : 6U) :
+        (a.species == SpeciesId::Hog || a.species == SpeciesId::Walrus) ? (a.adult ? 12U : 6U) :
         (a.adult ? 15U : 8U);
     const std::size_t stride = std::max<std::size_t>(1U, cells.size() / std::max<std::size_t>(1U, maxDrops));
     std::size_t droppedCount = 0;
@@ -213,9 +217,16 @@ void Simulation::killAnimal(Animal& a, const char* cause) {
                     if (!planetoid_.grid.inBounds(nx, ny)) continue;
                     if (const ParticleHandle occ = planetoid_.grid.at(nx, ny)) {
                         const auto* oq = particles_.get(occ);
-                        if (!oq || !isFreeGas(*oq)) continue;
-                        displaceFreeGasAt(nx, ny, drop);
-                        if (planetoid_.grid.at(nx, ny)) continue;
+                        if (!oq) continue;
+                        if (isFreeGas(*oq)) {
+                            displaceFreeGasAt(nx, ny, drop);
+                            if (planetoid_.grid.at(nx, ny)) continue;
+                        } else if (isSwimWater(oq) && drop != Material::Water) {
+                            // Underwater kill: displace/replace Water/Brine so dead Fish/Walruses drop Meat & Bone!
+                            if (!eraseAt(nx, ny)) continue;
+                        } else {
+                            continue;
+                        }
                     }
                     if (spawn(drop, nx, ny)) {
                         const ParticleHandle dh = planetoid_.grid.at(nx, ny);
@@ -273,6 +284,151 @@ void Simulation::updateAnimals() {
         const int len = a.adult ? as.adultLen : as.babyLen;
         const int hgt = a.adult ? as.adultHgt : as.babyHgt;
 
+        float wx = 0.0f, wy = 0.0f;
+        animalWorldPos(a, wx, wy);
+        if (!planetoid_.grid.inBounds(int(std::floor(wx)), int(std::floor(wy)))) {
+            a.alive = false;
+            continue;
+        }
+        const int iwx = int(std::floor(wx)), iwy = int(std::floor(wy));
+
+        // 0a. Extreme point-blank blasts (> 75 pressure / > 18 wind) shatter even frozen animals!
+        const auto pr = pressure_.sample(iwx, iwy);
+        const float windSpd = std::hypot(pr.vx, pr.vy);
+        if (std::abs(pr.p) > 75.0f || windSpd > 18.0f) {
+            a.vx += pr.vx * 0.5f;
+            a.vy += pr.vy * 0.5f;
+            killAnimal(a, "Disrupted by blast");
+            continue;
+        } else if (std::abs(pr.p) > 4.0f || windSpd > 1.4f) {
+            a.vx += pr.vx * 0.55f;
+            a.vy += pr.vy * 0.55f;
+            a.airborne = true;
+        }
+
+        // 0b. Space Cryobiosis (0.30.5): exiting first gravity radius triggers Frozen state
+        //    (100% if carried by a Balloon, 50% if flung into space by an explosion/burst).
+        //    Re-entering a planetoid with a gas atmosphere unfreezes the animal!
+        const int curInnerOwner = field().owner(iwx, iwy);
+        if (curInnerOwner < 0) {
+            if (!a.frozen && !a.spaceFreezeRolled) {
+                a.spaceFreezeRolled = true;
+                if (a.tangledBalloonId != 0 || (rng_() % 100U) < 50U) {
+                    a.frozen = true;
+                    a.state = AnimalState::Frozen;
+                    a.airborne = true;
+                }
+            }
+        } else {
+            if (!a.frozen) {
+                a.spaceFreezeRolled = false;
+            } else {
+                // Frozen animal re-entered a planetoid's first gravity radius: check for atmosphere to thaw!
+                bool hasAtmo = false;
+                for (int dy = -10; dy <= 10 && !hasAtmo; dy += 2) {
+                    for (int dx = -10; dx <= 10 && !hasAtmo; dx += 2) {
+                        if (dx * dx + dy * dy > 100) continue;
+                        const int nx = iwx + dx, ny = iwy + dy;
+                        if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                        if (const auto* q = particles_.get(planetoid_.grid.at(nx, ny)); q && isFreeGas(*q))
+                            hasAtmo = true;
+                    }
+                }
+                if (hasAtmo) {
+                    a.frozen = false;
+                    a.spaceFreezeRolled = false;
+                    a.tangledBalloonId = 0;
+                    a.state = AnimalState::Airborne;
+                    for (std::uint8_t ri = 0; ri < spec.requirementCount; ++ri) {
+                        a.reqTimers[ri] = spec.requirements[ri].maxTicks;
+                        a.reqMet[ri] = true;
+                    }
+                    const std::uint64_t destBody = exclusiveBodyAt(iwx, iwy);
+                    if (destBody != 0 && a.originBody != 0 && destBody != a.originBody) {
+                        bool already = false;
+                        for (const auto& m : migrations_) {
+                            if (m.toBody == destBody && m.species == a.species && !m.extinct()) {
+                                already = true; break;
+                            }
+                        }
+                        if (!already) {
+                            migrations_.push_back({a.originBody, destBody, a.species, tickCount_, tickCount_, tickCount_, 0, 0, {}});
+                        }
+                        a.originBody = destBody;
+                    }
+                }
+            }
+        }
+
+        // Helper: follow a carrying Balloon's dangling string bottom smoothly (no vibration or phantom pop velocity!)
+        auto followTangledBalloon = [&]() -> bool {
+            Organism* bal = findOrganism(a.tangledBalloonId);
+            if (!bal || !bal->alive || bal->body.empty()) {
+                a.tangledBalloonId = 0;
+                // Dampen Balloon cruise speed on pop/release so animal drops gently instead of slingshotting!
+                a.vx *= 0.22f;
+                a.vy *= 0.22f;
+                const float spd = std::hypot(a.vx, a.vy);
+                if (spd > 0.65f) { a.vx *= 0.65f / spd; a.vy *= 0.65f / spd; }
+                return false;
+            }
+            const Particle* anchor = nullptr;
+            if (!bal->balloonString.empty()) anchor = particles_.get(bal->balloonString.front());
+            float targetX = wx, targetY = wy;
+            if (!anchor) {
+                double sx = 0.0, sy = 0.0; int cnt = 0;
+                for (ParticleHandle bh : bal->body) {
+                    if (const auto* bp = particles_.get(bh); bp && bp->lifeId == bal->id) {
+                        sx += bp->x(); sy += bp->y(); ++cnt;
+                    }
+                }
+                if (cnt == 0) {
+                    a.tangledBalloonId = 0;
+                    a.vx *= 0.22f; a.vy *= 0.22f;
+                    return false;
+                }
+                targetX = float(sx / cnt) - a.ux * 3.5f;
+                targetY = float(sy / cnt) - a.uy * 3.5f;
+            } else {
+                targetX = float(anchor->x()) + 0.5f - a.ux * 1.5f;
+                targetY = float(anchor->y()) + 0.5f - a.uy * 1.5f;
+            }
+            // Smooth interpolation + keep on free layer (-1) matching escaped Balloon to prevent 1-px vibration!
+            wx += (targetX - wx) * 0.42f;
+            wy += (targetY - wy) * 0.42f;
+            a.vx = bal->balloonVx * 0.25f;
+            a.vy = bal->balloonVy * 0.25f;
+            a.owner = -1;
+            a.localX = std::clamp(wx, 1.0f, float(planetoid_.grid.width() - 2));
+            a.localY = std::clamp(wy, 1.0f, float(planetoid_.grid.height() - 2));
+            return true;
+        };
+
+        // FROZEN STATE: metabolism, aging, and all requirements are PAUSED while drifting/riding through space!
+        if (a.frozen) {
+            a.state = AnimalState::Frozen;
+            a.airborne = true;
+            if (a.tangledBalloonId != 0 && followTangledBalloon()) {
+                continue;
+            }
+            const FieldSample gf = gravityAt(wx, wy);
+            if (gf.strength > 0.0f) {
+                a.vx += gf.x * 0.08f;
+                a.vy += gf.y * 0.08f;
+            }
+            const float fspd = std::hypot(a.vx, a.vy);
+            if (fspd > 4.5f) { a.vx *= 4.5f / fspd; a.vy *= 4.5f / fspd; }
+            const float nwx = wx + a.vx, nwy = wy + a.vy;
+            const int ncx = int(std::floor(nwx)), ncy = int(std::floor(nwy));
+            if (planetoid_.grid.inBounds(ncx, ncy) && isAnimalPassable(particles_.get(planetoid_.grid.at(ncx, ncy)))) {
+                wx = nwx; wy = nwy;
+            } else {
+                a.vx *= 0.25f; a.vy *= 0.25f;
+            }
+            setWorldPos(a, wx, wy);
+            continue;
+        }
+
         ++a.age;
         if (a.maxAge > 0 && a.age >= a.maxAge) { killAnimal(a, "Old age"); continue; }
         if (a.jumpCooldown > 0) --a.jumpCooldown;
@@ -280,13 +436,6 @@ void Simulation::updateAnimals() {
         if (a.hurtFlashTimer > 0) --a.hurtFlashTimer;
         if (a.attackCooldown > 0) --a.attackCooldown;
         if (a.giveUpCooldown > 0) --a.giveUpCooldown;
-
-        float wx = 0.0f, wy = 0.0f;
-        animalWorldPos(a, wx, wy);
-        if (!planetoid_.grid.inBounds(int(std::floor(wx)), int(std::floor(wy)))) {
-            a.alive = false;
-            continue;
-        }
 
         // 1. Update local gravity & orientation smoothly every tick (prevents 45° corner angle snaps!)
         const FieldSample g = gravityAt(wx, wy);
@@ -303,19 +452,83 @@ void Simulation::updateAnimals() {
         const float ux = a.ux, uy = a.uy;
         const float tx = -uy, ty = ux;
 
-        // 2. Per-tick blast, hazard, burial, and thermal interaction (instant response!)
-        const int iwx = int(std::floor(wx)), iwy = int(std::floor(wy));
-        const auto pr = pressure_.sample(iwx, iwy);
-        const float windSpd = std::hypot(pr.vx, pr.vy);
-        if (std::abs(pr.p) > 22.0f || windSpd > 6.5f) {
-            a.vx += pr.vx * 0.5f;
-            a.vy += pr.vy * 0.5f;
-            killAnimal(a, "Disrupted by blast");
-            continue;
-        } else if (std::abs(pr.p) > 5.0f || windSpd > 1.8f) {
-            a.vx += pr.vx * 0.35f;
-            a.vy += pr.vy * 0.35f;
-            a.airborne = true;
+        // If tangled to a rising Balloon (still inside first gravity radius), ride it upward into space!
+        if (a.tangledBalloonId != 0) {
+            if (followTangledBalloon()) {
+                a.state = AnimalState::Tangled;
+                a.airborne = true;
+                continue;
+            }
+        }
+
+        // 2. Per-tick hazard, burial, and thermal interaction (blast impulse already handled in 0a above)
+
+        // 2b. Balloon String Tangling (0.30.5): walking/flying past a tethered Balloon string has a
+        //     25% chance to tangle the animal, snapping the string below it and lifting it into space!
+        if (!as.aquaticOnly && a.tangledBalloonId == 0 && ((a.age + int(a.id * 7U)) % 12) == 0) {
+            bool tangledNow = false;
+            for (int dy = -2; dy <= 2 && !tangledNow; ++dy) {
+                for (int dx = -2; dx <= 2 && !tangledNow; ++dx) {
+                    const int sx = iwx + dx, sy = iwy + dy;
+                    if (!planetoid_.grid.inBounds(sx, sy)) continue;
+                    const ParticleHandle sh = planetoid_.grid.at(sx, sy);
+                    const auto* sq = particles_.get(sh);
+                    if (!sq || sq->material != Material::Plastic || sq->lifeId == 0 || sq->aux0 != 0) continue;
+                    if (static_cast<SpeciesId>(sq->lifeSpecies) != SpeciesId::Balloon) continue;
+                    Organism* bal = findOrganism(sq->lifeId);
+                    if (!bal || !bal->alive || !bal->balloonTethered || !bal->balloonBulbBuilt) continue;
+                    // Only 1 animal per Balloon!
+                    bool alreadyCarrying = false;
+                    for (const auto& oa : animals_) {
+                        if (oa.alive && oa.tangledBalloonId == bal->id) { alreadyCarrying = true; break; }
+                    }
+                    if (alreadyCarrying) continue;
+                    if ((rng_() % 100U) < 25U) {
+                        // Find break index along balloonString and snap everything below the animal!
+                        std::size_t breakIdx = 0;
+                        int bestD2 = 999999;
+                        for (std::size_t si = 0; si < bal->balloonString.size(); ++si) {
+                            if (bal->balloonString[si] == sh) { breakIdx = si; break; }
+                            if (const auto* sp = particles_.get(bal->balloonString[si])) {
+                                const int d2 = (sp->x() - sx) * (sp->x() - sx) + (sp->y() - sy) * (sp->y() - sy);
+                                if (d2 < bestD2) { bestD2 = d2; breakIdx = si; }
+                            }
+                        }
+                        for (std::size_t i = 0; i <= breakIdx && i < bal->balloonString.size(); ++i) {
+                            const ParticleHandle eh = bal->balloonString[i];
+                            if (auto* ep = particles_.get(eh); ep && ep->lifeId == bal->id) {
+                                ep->lifeId = 0;
+                                ep->lifeSpecies = 0;
+                                eraseAt(ep->x(), ep->y());
+                            }
+                        }
+                        if (breakIdx + 1 < bal->balloonString.size()) {
+                            bal->balloonString.erase(bal->balloonString.begin(),
+                                                     bal->balloonString.begin() + static_cast<std::ptrdiff_t>(breakIdx + 1));
+                        } else {
+                            bal->balloonString.clear();
+                        }
+                        std::erase_if(bal->body, [&](ParticleHandle h) {
+                            const auto* p = particles_.get(h);
+                            return !p || p->lifeId != bal->id;
+                        });
+                        for (ParticleHandle h : bal->body) {
+                            if (auto* p = particles_.get(h); p && p->lifeId == bal->id && p->owner != -1) {
+                                planetoid_.grid.transfer(*p, h, -1);
+                            }
+                        }
+                        bal->balloonTethered = false;
+                        bal->mature = true;
+                        bal->balloonVx = ux * 0.55f;
+                        bal->balloonVy = uy * 0.55f;
+                        a.tangledBalloonId = bal->id;
+                        a.state = AnimalState::Tangled;
+                        a.airborne = true;
+                        tangledNow = true;
+                    }
+                }
+            }
+            if (tangledNow) continue;
         }
 
         const auto fp = animalFootprintCells(a);
@@ -379,29 +592,33 @@ void Simulation::updateAnimals() {
             if (tempOk) a.reqTimers[0] = std::min(spec.requirements[0].maxTicks, a.reqTimers[0] + 16);
             else a.reqTimers[0] = std::max(0, a.reqTimers[0] - 8);
 
-            bool o2Ok = false;
-            const int r2 = 12 * 12;
-            for (int dy = -12; dy <= 12 && !o2Ok; ++dy) {
-                for (int dx = -12; dx <= 12 && !o2Ok; ++dx) {
+            bool req1Ok = false;
+            const int r1 = std::max(1, spec.requirements[1].radius);
+            const int r2 = r1 * r1;
+            for (int dy = -r1; dy <= r1 && !req1Ok; ++dy) {
+                for (int dx = -r1; dx <= r1 && !req1Ok; ++dx) {
                     if (dx * dx + dy * dy > r2) continue;
                     const int nx = iwx + dx, ny = iwy + dy;
                     if (!planetoid_.grid.inBounds(nx, ny)) continue;
-                    if (const auto* q = particles_.get(planetoid_.grid.at(nx, ny));
-                        q && q->material == Material::Oxygen && q->membraneId == 0) {
-                        o2Ok = true;
+                    if (const auto* q = particles_.get(planetoid_.grid.at(nx, ny)); q && q->membraneId == 0) {
+                        if (as.aquaticOnly) {
+                            if (q->material == Material::Water || q->material == Material::Brine) req1Ok = true;
+                        } else if (q->material == Material::Oxygen) {
+                            req1Ok = true;
+                        }
                     }
                 }
             }
-            a.reqMet[1] = o2Ok;
-            if (o2Ok) a.reqTimers[1] = std::min(spec.requirements[1].maxTicks, a.reqTimers[1] + 16);
+            a.reqMet[1] = req1Ok;
+            if (req1Ok) a.reqTimers[1] = std::min(spec.requirements[1].maxTicks, a.reqTimers[1] + 16);
             else a.reqTimers[1] = std::max(0, a.reqTimers[1] - 8);
 
             if (a.reqTimers[0] <= 0) { killAnimal(a, spec.requirements[0].label); continue; }
             if (a.reqTimers[1] <= 0) { killAnimal(a, spec.requirements[1].label); continue; }
         }
 
-        // 5. Respiration: breathe O2 -> exhale CO2
-        if (--a.breathTimer <= 0) {
+        // 5. Respiration: breathe O2 -> exhale CO2 (non-aquatic animals)
+        if (!as.aquaticOnly && --a.breathTimer <= 0) {
             a.breathTimer = 220 + int(rng_() % 100U);
             bool breathed = false;
             for (int dy = -10; dy <= 10 && !breathed; ++dy) {
@@ -453,10 +670,12 @@ void Simulation::updateAnimals() {
             }
         }
 
-        // 6. Growth (Baby -> Adult) & Reproduction
+        // 6. Growth (Baby -> Adult) & Reproduction (strictly requires actual feeding — no zombie reproduction!)
         if (!a.adult) {
-            a.growTimer -= (a.hungerTimer > maxH / 2) ? 2 : 1;
-            if (a.growTimer <= 0) { a.adult = true; ++visualRevision_; }
+            if (a.hasFed) {
+                a.growTimer -= (a.hungerTimer > maxH / 2) ? 2 : 1;
+                if (a.growTimer <= 0) { a.adult = true; ++visualRevision_; }
+            }
         } else if (a.hasFed && a.hungerTimer > int(float(maxH) * 0.65f) && a.reqMet[0] && a.reqMet[1]) {
             if (--a.reproTimer <= 0) {
                 a.reproTimer = spec.reproMinTicks + int(rng_() % static_cast<unsigned>(std::max(1, spec.reproMaxTicks - spec.reproMinTicks + 1)));
@@ -472,8 +691,10 @@ void Simulation::updateAnimals() {
                     const int by = int(std::floor(wy));
                     const SpeciesId childSp = a.species;
                     a.hungerTimer = std::max(400, a.hungerTimer - 700);
+                    a.hasFed = false; // Must eat again before birthing another baby!
                     if (!spawnAnimal(childSp, bx, by, false)) {
                         animals_[ai].hungerTimer = std::min(maxH, animals_[ai].hungerTimer + 700);
+                        animals_[ai].hasFed = true;
                     }
                     continue;
                 }
@@ -594,34 +815,48 @@ void Simulation::updateAnimals() {
                 }
             }
 
-            // Always keep Bees gently tethered 3..10 px above the planetoid surface so they never drift into vacuum!
-            int alt = 0;
-            for (int k = 1; k <= 14; ++k) {
-                const int gx = int(std::floor(wx - ux * float(k)));
-                const int gy = int(std::floor(wy - uy * float(k)));
-                if (!planetoid_.grid.inBounds(gx, gy)) break;
-                const auto* gp = particles_.get(planetoid_.grid.at(gx, gy));
-                if (gp && (!isAnimalPassable(gp) || isSwimWater(gp))) { alt = k; break; }
-            }
-            if (!fleeing && (a.state == AnimalState::Roaming || a.state == AnimalState::Pollinating)) {
-                if (--a.wanderTimer <= 0) {
-                    a.wanderTimer = 50 + int(rng_() % 90U);
-                    if ((rng_() % 100U) < 40U) a.facing = -a.facing;
+            // Always keep Bees gently tethered 3..10 px above the planetoid surface unless blown by wind/blast!
+            const float curBeeSpd = std::hypot(a.vx, a.vy);
+            if (curBeeSpd < 1.1f) {
+                int alt = 0;
+                for (int k = 1; k <= 14; ++k) {
+                    const int gx = int(std::floor(wx - ux * float(k)));
+                    const int gy = int(std::floor(wy - uy * float(k)));
+                    if (!planetoid_.grid.inBounds(gx, gy)) break;
+                    const auto* gp = particles_.get(planetoid_.grid.at(gx, gy));
+                    if (gp && (!isAnimalPassable(gp) || isSwimWater(gp))) { alt = k; break; }
                 }
-                float altBias = 0.0f;
-                if (alt == 0 || alt > 9) altBias = -0.32f;
-                else if (alt < 3) altBias = 0.30f;
-                const float bob = std::sin(float(a.age) * 0.16f + float(a.id) * 1.9f) * 0.15f;
-                a.vx = tx * float(a.facing) * as.walkSpeed * 0.72f + ux * (altBias + bob);
-                a.vy = ty * float(a.facing) * as.walkSpeed * 0.72f + uy * (altBias + bob);
-            } else if (alt == 0 || alt > 11) {
-                // Even while SeekingFood or Fleeing, pull gently back toward atmosphere!
-                a.vx -= ux * 0.35f;
-                a.vy -= uy * 0.35f;
-            } else if (alt < 2) {
-                a.vx += ux * 0.28f;
-                a.vy += uy * 0.28f;
+                if (!fleeing && (a.state == AnimalState::Roaming || a.state == AnimalState::Pollinating)) {
+                    if (--a.wanderTimer <= 0) {
+                        a.wanderTimer = 50 + int(rng_() % 90U);
+                        if ((rng_() % 100U) < 40U) a.facing = -a.facing;
+                    }
+                    float altBias = 0.0f;
+                    if (alt == 0 || alt > 9) altBias = -0.32f;
+                    else if (alt < 3) altBias = 0.30f;
+                    const float bob = std::sin(float(a.age) * 0.16f + float(a.id) * 1.9f) * 0.15f;
+                    const float wantVx = tx * float(a.facing) * as.walkSpeed * 0.72f + ux * (altBias + bob);
+                    const float wantVy = ty * float(a.facing) * as.walkSpeed * 0.72f + uy * (altBias + bob);
+                    a.vx += (wantVx - a.vx) * 0.28f;
+                    a.vy += (wantVy - a.vy) * 0.28f;
+                } else if (alt == 0 || alt > 11) {
+                    // Even while SeekingFood or Fleeing, pull gently back toward atmosphere!
+                    a.vx -= ux * 0.35f;
+                    a.vy -= uy * 0.35f;
+                } else if (alt < 2) {
+                    a.vx += ux * 0.28f;
+                    a.vy += uy * 0.28f;
+                }
+            } else {
+                // Damping while recovering from a strong wind gust / blast
+                a.vx *= 0.90f;
+                a.vy *= 0.90f;
             }
+            // Continuous wind / pressure drift for lightweight flying Bees!
+            a.vx += pr.vx * 0.35f;
+            a.vy += pr.vy * 0.35f;
+            const float bSpd = std::hypot(a.vx, a.vy);
+            if (bSpd > 4.5f) { a.vx *= 4.5f / bSpd; a.vy *= 4.5f / bSpd; }
 
             const float nwx = wx + a.vx, nwy = wy + a.vy;
             const int ncx = int(std::floor(nwx)), ncy = int(std::floor(nwy));
@@ -639,7 +874,476 @@ void Simulation::updateAnimals() {
             continue;
         }
 
-        // --- TERRESTRIAL MAMMAL HELPERS (Critter, Hog, Bear) ---
+        // --- AQUATIC FISH BRANCH (must stay in Water/Brine, grazes Kelp, flees Walruses) ---
+        if (as.aquaticOnly) {
+            auto isFishWater = [&](float px, float py) -> bool {
+                const int cx = int(std::floor(px)), cy = int(std::floor(py));
+                if (!planetoid_.grid.inBounds(cx, cy)) return false;
+                const auto* qp = particles_.get(planetoid_.grid.at(cx, cy));
+                if (isSwimWater(qp)) return true;
+                // Fish can weave right through living Kelp fronds underwater!
+                if (qp && qp->lifeId != 0 && static_cast<SpeciesId>(qp->lifeSpecies) == SpeciesId::Kelp) return true;
+                return false;
+            };
+            if (!isFishWater(wx, wy)) {
+                // Beached out of water: flop helplessly under gravity & hop toward nearby water if any!
+                a.state = AnimalState::Airborne;
+                if (g.strength > 0.0f) { a.vx -= ux * 0.09f; a.vy -= uy * 0.09f; }
+                const float nwx = wx + a.vx, nwy = wy + a.vy;
+                const int ncx = int(std::floor(nwx)), ncy = int(std::floor(nwy));
+                if (planetoid_.grid.inBounds(ncx, ncy) && isAnimalPassable(particles_.get(planetoid_.grid.at(ncx, ncy)))) {
+                    wx = nwx; wy = nwy;
+                } else {
+                    a.vx = 0.0f; a.vy = 0.0f;
+                    if (((a.age + int(a.id)) % 18) == 0) {
+                        a.vx = ux * 0.85f + tx * float(a.facing) * 0.45f;
+                        a.vy = uy * 0.85f + ty * float(a.facing) * 0.45f;
+                        a.facing = -a.facing;
+                    }
+                }
+                setWorldPos(a, wx, wy);
+                continue;
+            }
+
+            a.airborne = false;
+            if (((a.age + int(a.id)) % 7) == 0)
+                a.walkPhase = static_cast<std::uint8_t>((a.walkPhase + 1U) & 3U);
+
+            // 1. Flee nearby Walruses underwater!
+            bool fleeing = false;
+            for (const auto& pred : animals_) {
+                if (!pred.alive || pred.species != SpeciesId::Walrus) continue;
+                float ox = 0.0f, oy = 0.0f;
+                animalWorldPos(pred, ox, oy);
+                const float ddx = wx - ox, ddy = wy - oy;
+                const float d2 = ddx * ddx + ddy * ddy;
+                if (d2 < 18.0f * 18.0f && d2 > 0.01f) {
+                    const float dm = std::sqrt(d2);
+                    a.vx = (ddx / dm) * as.chaseSpeed * 0.45f;
+                    a.vy = (ddy / dm) * as.chaseSpeed * 0.45f;
+                    a.facing = ((ddx * tx + ddy * ty) >= 0.0f) ? 1 : -1;
+                    a.state = AnimalState::Fleeing;
+                    fleeing = true;
+                    break;
+                }
+            }
+
+            // 2. If in deep water and too close to the top surface, gently dive a bit deeper!
+            int waterAbove = 0, waterBelow = 0;
+            for (int k = 1; k <= 5; ++k) {
+                if (isFishWater(wx + ux * float(k), wy + uy * float(k))) ++waterAbove;
+                if (isFishWater(wx - ux * float(k), wy - uy * float(k))) ++waterBelow;
+            }
+            const bool tooShallow = (waterAbove < 3 && waterBelow >= 3);
+
+            // 3. Graze living Kelp (or loose Leaf underwater) when hungry!
+            const bool hungry = (a.hungerTimer < int(float(maxH) * 0.75f));
+            if (!fleeing && hungry && ((a.age + int(a.id * 3U)) % 10) == 0) {
+                bool ate = false;
+                for (int dy = -3; dy <= 3 && !ate; ++dy) {
+                    for (int dx = -3; dx <= 3 && !ate; ++dx) {
+                        if (dx * dx + dy * dy > 9) continue;
+                        const int fx = iwx + dx, fy = iwy + dy;
+                        if (!planetoid_.grid.inBounds(fx, fy)) continue;
+                        const auto* fpq = particles_.get(planetoid_.grid.at(fx, fy));
+                        if (!fpq || fpq->material != Material::Leaf) continue;
+                        if (fpq->lifeId != 0 && static_cast<SpeciesId>(fpq->lifeSpecies) == SpeciesId::Kelp) {
+                            if (nibbleOrganismPixel(fpq->lifeId, fx, fy)) ate = true;
+                        } else if (fpq->lifeId == 0 && fpq->solidGroup == 0) {
+                            if (eraseAt(fx, fy)) ate = true;
+                        }
+                    }
+                }
+                if (ate) {
+                    a.hungerTimer = std::min(maxH, a.hungerTimer + spec.metabolism.feedBonusTicks);
+                    a.hasFed = true;
+                    a.grazeAnimTimer = 20;
+                    a.state = AnimalState::Grazing;
+                } else {
+                    int bestD2 = 22 * 22 + 1;
+                    float bdx = 0.0f, bdy = 0.0f;
+                    for (int dy = -22; dy <= 22; dy += 2) {
+                        for (int dx = -22; dx <= 22; dx += 2) {
+                            const int d2 = dx * dx + dy * dy;
+                            if (d2 > 22 * 22 || d2 >= bestD2) continue;
+                            const int fx = iwx + dx, fy = iwy + dy;
+                            if (!planetoid_.grid.inBounds(fx, fy)) continue;
+                            const auto* fpq = particles_.get(planetoid_.grid.at(fx, fy));
+                            if (!fpq || fpq->material != Material::Leaf) continue;
+                            if (fpq->lifeId != 0) {
+                                if (static_cast<SpeciesId>(fpq->lifeSpecies) != SpeciesId::Kelp) continue;
+                                const Organism* ko = findOrganism(fpq->lifeId);
+                                if (!ko || !ko->alive || ko->body.size() < 2 || ko->grazedCooldown > 0) continue;
+                            }
+                            bestD2 = d2; bdx = float(dx); bdy = float(dy);
+                        }
+                    }
+                    if (bestD2 <= 22 * 22) {
+                        const float dm = std::max(1.0f, std::sqrt(float(bestD2)));
+                        a.vx = (bdx / dm) * as.walkSpeed * 0.42f;
+                        a.vy = (bdy / dm) * as.walkSpeed * 0.42f;
+                        a.facing = ((bdx * tx + bdy * ty) >= 0.0f) ? 1 : -1;
+                        a.state = AnimalState::SeekingFood;
+                    } else {
+                        a.state = AnimalState::Swimming;
+                    }
+                }
+            }
+
+            if (!fleeing && a.state != AnimalState::SeekingFood) {
+                a.state = (a.grazeAnimTimer > 0) ? AnimalState::Grazing : AnimalState::Swimming;
+                if (--a.wanderTimer <= 0) {
+                    a.wanderTimer = 90 + int(rng_() % 160U);
+                    if ((rng_() % 100U) < 42U) a.facing = -a.facing;
+                }
+                const float wave = std::sin(float(a.age) * 0.09f + float(a.id) * 1.7f) * 0.05f;
+                const float depthBias = tooShallow ? -0.14f : wave;
+                a.vx = tx * float(a.facing) * as.walkSpeed * 0.32f + ux * depthBias;
+                a.vy = ty * float(a.facing) * as.walkSpeed * 0.32f + uy * depthBias;
+            } else if (tooShallow) {
+                a.vx -= ux * 0.10f;
+                a.vy -= uy * 0.10f;
+            }
+
+            const float nwx = wx + a.vx, nwy = wy + a.vy;
+            const float fFront = float(len) * 0.45f;
+            const float fTop = float(hgt) * 0.70f;
+            const bool fishClear =
+                isFishWater(nwx, nwy) &&
+                isAnimalPassable(particles_.get(planetoid_.grid.at(
+                    std::clamp(int(std::floor(nwx + tx * float(a.facing) * fFront)), 0, planetoid_.grid.width() - 1),
+                    std::clamp(int(std::floor(nwy + ty * float(a.facing) * fFront)), 0, planetoid_.grid.height() - 1)))) &&
+                isAnimalPassable(particles_.get(planetoid_.grid.at(
+                    std::clamp(int(std::floor(nwx + ux * fTop)), 0, planetoid_.grid.width() - 1),
+                    std::clamp(int(std::floor(nwy + uy * fTop)), 0, planetoid_.grid.height() - 1))));
+            if (fishClear) {
+                wx = nwx; wy = nwy;
+            } else if (isFishWater(wx - ux * 0.35f, wy - uy * 0.35f)) {
+                // Stay submerged below surface / avoid floating Pumice or solid ceilings
+                wx -= ux * 0.35f; wy -= uy * 0.35f;
+                a.facing = -a.facing;
+            } else {
+                a.facing = -a.facing;
+            }
+            setWorldPos(a, wx, wy);
+            continue;
+        }
+
+        // --- BIRD BRANCH: alternates walking on ground, roosting in Trees, and flying! ---
+        // Prefers Seeds (1.5x hunger) over Leaves; flees predators by taking flight!
+        if (as.canFlyAndWalk) {
+            auto cellFreeBird = [&](float px, float py) -> bool {
+                const int cx = int(std::floor(px)), cy = int(std::floor(py));
+                if (!planetoid_.grid.inBounds(cx, cy)) return false;
+                const auto* qp = particles_.get(planetoid_.grid.at(cx, cy));
+                return isAnimalPassable(qp) && !isSwimWater(qp);
+            };
+            auto hasGroundBird = [&](float px, float py) -> bool {
+                for (int off = -1; off <= 1; ++off) {
+                    const int gx = int(std::floor(px - ux + tx * float(off) * 0.7f));
+                    const int gy = int(std::floor(py - uy + ty * float(off) * 0.7f));
+                    if (!planetoid_.grid.inBounds(gx, gy)) continue;
+                    const auto* gp = particles_.get(planetoid_.grid.at(gx, gy));
+                    if (gp && !isAnimalPassable(gp)) return true;
+                }
+                return false;
+            };
+            auto nearLivingTree = [&](int cx, int cy, int rad) -> bool {
+                for (int dy = -rad; dy <= rad; ++dy) {
+                    for (int dx = -rad; dx <= rad; ++dx) {
+                        const int nx = cx + dx, ny = cy + dy;
+                        if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                        const auto* qp = particles_.get(planetoid_.grid.at(nx, ny));
+                        if (qp && qp->lifeId != 0 && static_cast<SpeciesId>(qp->lifeSpecies) == SpeciesId::Tree)
+                            return true;
+                    }
+                }
+                return false;
+            };
+
+            // 1. Proactive flee from nearby Bears -> take flight immediately!
+            bool fleeing = false;
+            for (const auto& pred : animals_) {
+                if (!pred.alive || pred.species != SpeciesId::Bear) continue;
+                float px = 0.0f, py = 0.0f;
+                animalWorldPos(pred, px, py);
+                const float ddx = wx - px, ddy = wy - py;
+                if (ddx * ddx + ddy * ddy <= 18.0f * 18.0f) {
+                    const float awayDot = ddx * tx + ddy * ty;
+                    a.facing = (awayDot >= 0.0f) ? 1 : -1;
+                    a.state = AnimalState::Fleeing;
+                    a.airborne = true;
+                    fleeing = true;
+                    break;
+                }
+            }
+
+            const bool hungryB = (a.hungerTimer < int(float(maxH) * 0.76f));
+
+            // 2. ROOSTING in a living Tree canopy (strong gust / blast blows Bird off its perch!)
+            if (!fleeing && a.state == AnimalState::Roosting) {
+                const bool blownOff = (std::hypot(a.vx, a.vy) > 0.45f || windSpd > 1.2f);
+                const bool stillInTree = nearLivingTree(iwx, iwy, 2);
+                if (blownOff || !stillInTree || hungryB || --a.wanderTimer <= 0) {
+                    a.state = AnimalState::Flying;
+                    a.airborne = true;
+                    a.wanderTimer = 140 + int(rng_() % 160U);
+                } else {
+                    a.airborne = false;
+                    a.vx = 0.0f; a.vy = 0.0f;
+                    if (((a.age + int(a.id)) % 90) == 0 && (rng_() % 100U) < 40U)
+                        a.facing = -a.facing;
+                    setWorldPos(a, wx, wy);
+                    continue;
+                }
+            }
+
+            // 3. FLYING / FLEEING IN FLIGHT (also triggered if wind/blast launches a grounded Bird!)
+            const bool gusted = (std::hypot(a.vx, a.vy) > 0.45f);
+            if (fleeing || gusted || a.state == AnimalState::Flying) {
+                a.airborne = true;
+                if (((a.age + int(a.id)) % 4) == 0)
+                    a.walkPhase = static_cast<std::uint8_t>((a.walkPhase + 1U) & 1U); // Flapping wings!
+
+                int alt = 0;
+                for (int k = 1; k <= 16; ++k) {
+                    const int gx = int(std::floor(wx - ux * float(k)));
+                    const int gy = int(std::floor(wy - uy * float(k)));
+                    if (!planetoid_.grid.inBounds(gx, gy)) break;
+                    const auto* gp = particles_.get(planetoid_.grid.at(gx, gy));
+                    if (gp && (!isAnimalPassable(gp) || isSwimWater(gp))) { alt = k; break; }
+                }
+
+                // If not fleeing and not hungry, roost when passing through a living Tree crown!
+                if (!fleeing && !hungryB && alt >= 2 && nearLivingTree(iwx, iwy, 1)) {
+                    a.state = AnimalState::Roosting;
+                    a.airborne = false;
+                    a.vx = 0.0f; a.vy = 0.0f;
+                    a.wanderTimer = 200 + int(rng_() % 220U);
+                    setWorldPos(a, wx, wy);
+                    continue;
+                }
+
+                // Mid-flight foraging: Birds can nibble high-up Tree leaves right off the branches while flying!
+                if (!fleeing && hungryB && ((a.age + int(a.id * 3U)) % 10) == 0) {
+                    bool ateAir = false;
+                    for (int dy = -3; dy <= 3 && !ateAir; ++dy) {
+                        for (int dx = -3; dx <= 3 && !ateAir; ++dx) {
+                            if (dx * dx + dy * dy > 9) continue;
+                            const int fx = iwx + dx, fy = iwy + dy;
+                            if (!planetoid_.grid.inBounds(fx, fy)) continue;
+                            const auto* fpq = particles_.get(planetoid_.grid.at(fx, fy));
+                            if (fpq && fpq->material == Material::Leaf && fpq->lifeId != 0) {
+                                if (nibbleOrganismPixel(fpq->lifeId, fx, fy)) {
+                                    a.hungerTimer = std::min(maxH, a.hungerTimer + spec.metabolism.feedBonusTicks);
+                                    a.hasFed = true;
+                                    if (a.adult && a.excreteCredits < 4) ++a.excreteCredits;
+                                    a.grazeAnimTimer = 18;
+                                    ateAir = true;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Decide whether to glide down to land (hungry or flight timer expired — but never while clearing a wall!)
+                const bool wantLand = !fleeing && (a.jumpCooldown <= 0) && (hungryB || --a.wanderTimer <= 0);
+                float altBias = 0.0f;
+                if (wantLand) {
+                    altBias = -0.26f;
+                    if (hasGroundBird(wx, wy)) {
+                        a.state = AnimalState::Roaming;
+                        a.airborne = false;
+                        a.vx = 0.0f; a.vy = 0.0f;
+                        a.wanderTimer = 160 + int(rng_() % 180U);
+                        setWorldPos(a, wx, wy);
+                        continue;
+                    }
+                } else if (a.jumpCooldown > 0) {
+                    altBias = 0.32f; // Climb cleanly up and over the obstacle!
+                } else {
+                    if (alt == 0 || alt > 11) altBias = -0.28f;
+                    else if (alt < 5) altBias = 0.28f;
+                    else altBias = std::sin(float(a.age) * 0.14f + float(a.id) * 1.3f) * 0.10f;
+                }
+
+                // Continuous wind / pressure drift for flying Birds!
+                a.vx += pr.vx * 0.30f;
+                a.vy += pr.vy * 0.30f;
+                const float gSpd = std::hypot(a.vx, a.vy);
+                if (gSpd > 4.5f) { a.vx *= 4.5f / gSpd; a.vy *= 4.5f / gSpd; }
+                const float fSpd = fleeing ? (as.chaseSpeed * 0.58f) : (as.walkSpeed * 0.65f);
+                const float selfScale = (gSpd > 1.2f) ? 0.25f : 1.0f;
+                const float nwx = wx + (tx * float(a.facing) * fSpd + ux * altBias) * selfScale + a.vx;
+                const float nwy = wy + (ty * float(a.facing) * fSpd + uy * altBias) * selfScale + a.vy;
+                a.vx *= 0.88f;
+                a.vy *= 0.88f;
+                if (cellFreeBird(nwx, nwy)) {
+                    wx = nwx; wy = nwy;
+                } else if (cellFreeBird(wx + ux * 0.45f, wy + uy * 0.45f)) {
+                    // Wall ahead while flying -> fly upward to clear it!
+                    wx += ux * 0.45f; wy += uy * 0.45f;
+                } else {
+                    a.vx = 0.0f; a.vy = 0.0f;
+                    a.facing = -a.facing;
+                    if (wantLand && hasGroundBird(wx, wy)) {
+                        a.state = AnimalState::Roaming;
+                        a.airborne = false;
+                        a.wanderTimer = 140 + int(rng_() % 160U);
+                    }
+                }
+                setWorldPos(a, wx, wy);
+                continue;
+            }
+
+            // 4. WALKING / FORAGING ON THE GROUND (prefers Seeds 1.5x over Leaves!)
+            a.airborne = false;
+            if (!hasGroundBird(wx, wy) && g.strength > 0.0f) {
+                // Gently flutter down to ground
+                const float nwx = wx - ux * 0.30f, nwy = wy - uy * 0.30f;
+                if (cellFreeBird(nwx, nwy)) { wx = nwx; wy = nwy; }
+            } else if (cellFreeBird(wx - ux * 0.12f, wy - uy * 0.12f)) {
+                wx -= ux * 0.12f; wy -= uy * 0.12f;
+            }
+
+            if (hungryB && ((a.age + int(a.id * 3U)) % 10) == 0) {
+                bool ate = false;
+                bool ateSeed = false;
+                // First pass: check for SEEDS within 4 px (including seeds buried 2-3 px deep underground!)
+                for (int dy = -4; dy <= 4 && !ate; ++dy) {
+                    for (int dx = -4; dx <= 4 && !ate; ++dx) {
+                        if (dx * dx + dy * dy > 16) continue;
+                        const int fx = iwx + dx, fy = iwy + dy;
+                        if (!planetoid_.grid.inBounds(fx, fy)) continue;
+                        const auto* fpq = particles_.get(planetoid_.grid.at(fx, fy));
+                        if (fpq && fpq->lifeId == 0 && isSeedMaterial(fpq->material)) {
+                            if (eraseAt(fx, fy)) { ate = true; ateSeed = true; }
+                        }
+                    }
+                }
+                // Second pass: if no seed, eat loose Leaf or nibble living plant Leaf
+                for (int dy = -3; dy <= 3 && !ate; ++dy) {
+                    for (int dx = -3; dx <= 3 && !ate; ++dx) {
+                        if (dx * dx + dy * dy > 9) continue;
+                        const int fx = iwx + dx, fy = iwy + dy;
+                        if (!planetoid_.grid.inBounds(fx, fy)) continue;
+                        const auto* fpq = particles_.get(planetoid_.grid.at(fx, fy));
+                        if (!fpq || fpq->material != Material::Leaf) continue;
+                        if (fpq->lifeId == 0 && fpq->solidGroup == 0) {
+                            if (eraseAt(fx, fy)) ate = true;
+                        } else if (fpq->lifeId != 0) {
+                            if (nibbleOrganismPixel(fpq->lifeId, fx, fy)) ate = true;
+                        }
+                    }
+                }
+                if (ate) {
+                    const int bonus = ateSeed ? (spec.metabolism.feedBonusTicks * 3 / 2) : spec.metabolism.feedBonusTicks;
+                    a.hungerTimer = std::min(maxH, a.hungerTimer + bonus);
+                    a.hasFed = true;
+                    if (a.adult && a.excreteCredits < 4) ++a.excreteCredits;
+                    a.grazeAnimTimer = 22;
+                    a.state = AnimalState::Grazing;
+                    setWorldPos(a, wx, wy);
+                    continue;
+                }
+
+                // Seek nearest Seed (strongly preferred!) or Leaf within 22 px
+                int bestScore = 999999;
+                float foodDot = 0.0f;
+                float foodUp = 0.0f;
+                for (int dy = -22; dy <= 22; dy += 2) {
+                    for (int dx = -22; dx <= 22; dx += 2) {
+                        const int d2 = dx * dx + dy * dy;
+                        if (d2 > 22 * 22) continue;
+                        const int fx = iwx + dx, fy = iwy + dy;
+                        if (!planetoid_.grid.inBounds(fx, fy)) continue;
+                        const auto* fpq = particles_.get(planetoid_.grid.at(fx, fy));
+                        if (!fpq) continue;
+                        const bool isSeed = (fpq->lifeId == 0 && fpq->solidGroup == 0 && isSeedMaterial(fpq->material));
+                        const bool isLeaf = (fpq->material == Material::Leaf);
+                        if (!isSeed && !isLeaf) continue;
+                        if (isLeaf && fpq->lifeId != 0) {
+                            const Organism* fo = findOrganism(fpq->lifeId);
+                            if (!fo || !fo->alive || fo->body.size() < 2 || fo->grazedCooldown > 0) continue;
+                        }
+                        const int score = isSeed ? d2 : (d2 + 220); // Strongly prefer Seeds over Leaves!
+                        if (score < bestScore) {
+                            bestScore = score;
+                            foodDot = float(dx) * tx + float(dy) * ty;
+                            foodUp  = float(dx) * ux + float(dy) * uy;
+                        }
+                    }
+                }
+                if (bestScore < 999999) {
+                    if (foodUp > 3.2f && std::abs(foodDot) < 6.0f) {
+                        // Food is high up in a Tree canopy overhead -> fly up to eat it instead of pacing underneath!
+                        a.state = AnimalState::Flying;
+                        a.airborne = true;
+                        a.jumpCooldown = 26;
+                        a.wanderTimer = 90 + int(rng_() % 90U);
+                        if (cellFreeBird(wx + ux * 1.2f, wy + uy * 1.2f)) {
+                            wx += ux * 1.2f; wy += uy * 1.2f;
+                        }
+                        setWorldPos(a, wx, wy);
+                        continue;
+                    }
+                    a.state = AnimalState::SeekingFood;
+                    if (std::abs(foodDot) > 1.0f) a.facing = (foodDot > 0.0f) ? 1 : -1;
+                } else {
+                    a.state = AnimalState::Roaming;
+                }
+            } else if (!hungryB) {
+                a.state = (a.grazeAnimTimer > 0) ? AnimalState::Grazing : AnimalState::Roaming;
+            }
+
+            // Periodically take off into Flying to look for a Tree to roost in or cruise around!
+            if (a.state == AnimalState::Roaming && --a.wanderTimer <= 0) {
+                a.wanderTimer = 140 + int(rng_() % 180U);
+                if ((rng_() % 100U) < 48U) {
+                    a.state = AnimalState::Flying;
+                    a.airborne = true;
+                    wx += ux * 1.2f; wy += uy * 1.2f;
+                    setWorldPos(a, wx, wy);
+                    continue;
+                } else if ((rng_() % 100U) < 50U) {
+                    a.facing = -a.facing;
+                }
+            }
+
+            // Smooth 60 Hz walking on ground
+            if (a.grazeAnimTimer <= 6) {
+                const float stepDist = ((a.state == AnimalState::SeekingFood) ? as.chaseSpeed : as.walkSpeed) * 0.22f;
+                const float dirX = tx * float(a.facing) * stepDist;
+                const float dirY = ty * float(a.facing) * stepDist;
+                bool moved = false;
+                constexpr float upTries[7] = {0.0f, 0.12f, -0.12f, 0.25f, 0.50f, 0.85f, 1.05f};
+                for (float upOff : upTries) {
+                    const float nwx = wx + dirX + ux * upOff;
+                    const float nwy = wy + dirY + uy * upOff;
+                    if (cellFreeBird(nwx, nwy) && hasGroundBird(nwx, nwy)) {
+                        wx = nwx; wy = nwy;
+                        if (((a.age + int(a.id)) % 7) == 0)
+                            a.walkPhase = static_cast<std::uint8_t>((a.walkPhase + 1U) & 1U);
+                        moved = true;
+                        break;
+                    }
+                }
+                if (!moved && ((a.age + int(a.id)) % 6) == 0) {
+                    // Blocked by wall on ground -> launch upward into Flying to clear it!
+                    a.state = AnimalState::Flying;
+                    a.airborne = true;
+                    a.jumpCooldown = 22;
+                    a.wanderTimer = 90 + int(rng_() % 100U);
+                    if (cellFreeBird(wx + ux * 1.2f, wy + uy * 1.2f)) {
+                        wx += ux * 1.2f; wy += uy * 1.2f;
+                    }
+                }
+            }
+            setWorldPos(a, wx, wy);
+            continue;
+        }
+
+        // --- TERRESTRIAL & AMPHIBIOUS MAMMAL HELPERS (Critter, Hog, Bear, Walrus) ---
         auto cellFreeForFeet = [&](float px, float py) -> bool {
             const int cx = int(std::floor(px)), cy = int(std::floor(py));
             if (!planetoid_.grid.inBounds(cx, cy)) return false;
@@ -692,8 +1396,149 @@ void Simulation::updateAnimals() {
             }
         }
 
-        // 7. Swimming behavior (buoy to water surface, bob gently, paddle at reduced speed)
+        // 7. Swimming behavior (surface-bobbing for terrestrial mammals; full 2D diving & Fish-hunting for Walrus!)
         const bool inWater = isWaterAt(wx, wy) || (isWaterAt(wx - ux, wy - uy) && !hasGroundAt(wx, wy));
+        if (inWater && as.divesInWater) {
+            // AMPHIBIOUS WALRUS UNDERWATER: can dive downward to chase Fish, eat fallen Meat, and surface for air!
+            a.airborne = false;
+            a.vx = 0.0f; a.vy = 0.0f;
+            if (((a.age + int(a.id)) % 7) == 0)
+                a.walkPhase = static_cast<std::uint8_t>((a.walkPhase + 1U) & 3U);
+
+            const bool hungryW = (a.hungerTimer < int(float(maxH) * 0.85f));
+            // Walrus visibly swims all the way up to the water surface to breathe when breathTimer gets low!
+            const bool headSubmerged = isWaterAt(wx + ux * float(hgt) * 0.85f, wy + uy * float(hgt) * 0.85f);
+            if (!headSubmerged && a.breathTimer < 120) {
+                // Head poked into air at the surface -> take a fresh breath!
+                a.breathTimer = 260 + int(rng_() % 140U);
+                a.reqTimers[1] = spec.requirements[1].maxTicks;
+            }
+            const bool needAir = (a.reqTimers[1] < 240) || (headSubmerged && a.breathTimer < 55);
+            float moveX = 0.0f, moveY = 0.0f;
+            bool acted = false;
+
+            // Eat loose Meat right underwater (including off the seafloor)!
+            if (hungryW && ((a.age + int(a.id * 3U)) % 8) == 0) {
+                for (int dy = -4; dy <= 4 && !acted; ++dy) {
+                    for (int dx = -4; dx <= 4 && !acted; ++dx) {
+                        if (dx * dx + dy * dy > 16) continue;
+                        const int fx = iwx + dx, fy = iwy + dy;
+                        if (!planetoid_.grid.inBounds(fx, fy)) continue;
+                        const auto* fpq = particles_.get(planetoid_.grid.at(fx, fy));
+                        if (fpq && fpq->material == Material::Meat && fpq->lifeId == 0 && fpq->solidGroup == 0) {
+                            if (eraseAt(fx, fy)) {
+                                a.hungerTimer = std::min(maxH, a.hungerTimer + spec.metabolism.feedBonusTicks);
+                                a.hasFed = true;
+                                a.grazeAnimTimer = 18;
+                                a.state = AnimalState::Grazing;
+                                acted = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (needAir) {
+                // Swim all the way upward to the surface to take a breath!
+                moveX = ux * as.chaseSpeed * 0.45f;
+                moveY = uy * as.chaseSpeed * 0.45f;
+                a.state = AnimalState::Swimming;
+            } else if (hungryW && !acted) {
+                // First dive down to any fallen Meat (up to 32 px deep on the seafloor!); else hunt nearest Fish!
+                int bestMeatD2 = 32 * 32 + 1;
+                float mdx = 0.0f, mdy = 0.0f;
+                for (int dy = -32; dy <= 32; dy += 2) {
+                    for (int dx = -32; dx <= 32; dx += 2) {
+                        const int d2 = dx * dx + dy * dy;
+                        if (d2 > 32 * 32 || d2 >= bestMeatD2) continue;
+                        const int fx = iwx + dx, fy = iwy + dy;
+                        if (!planetoid_.grid.inBounds(fx, fy)) continue;
+                        const auto* fpq = particles_.get(planetoid_.grid.at(fx, fy));
+                        if (fpq && fpq->material == Material::Meat && fpq->lifeId == 0) {
+                            bestMeatD2 = d2; mdx = float(dx); mdy = float(dy);
+                        }
+                    }
+                }
+                if (bestMeatD2 <= 32 * 32) {
+                    const float dm = std::max(1.0f, std::sqrt(float(bestMeatD2)));
+                    moveX = (mdx / dm) * as.chaseSpeed * 0.44f;
+                    moveY = (mdy / dm) * as.chaseSpeed * 0.44f;
+                    if (std::abs(mdx * tx + mdy * ty) > 0.5f) a.facing = ((mdx * tx + mdy * ty) >= 0.0f) ? 1 : -1;
+                    a.state = AnimalState::SeekingFood;
+                } else {
+                    // Hunt nearest Fish underwater (swimming downward/diagonally as needed!)
+                    float bestFishD2 = 30.0f * 30.0f;
+                    int fishIdx = -1;
+                    for (std::size_t fi = 0; fi < animals_.size(); ++fi) {
+                        if (!animals_[fi].alive || animals_[fi].species != SpeciesId::Fish) continue;
+                        float fx = 0.0f, fy = 0.0f;
+                        animalWorldPos(animals_[fi], fx, fy);
+                        const float d2 = (fx - wx) * (fx - wx) + (fy - wy) * (fy - wy);
+                        if (d2 < bestFishD2) { bestFishD2 = d2; fishIdx = int(fi); }
+                    }
+                    if (fishIdx >= 0) {
+                        auto& fish = animals_[fishIdx];
+                        float fx = 0.0f, fy = 0.0f;
+                        animalWorldPos(fish, fx, fy);
+                        const float ddx = fx - wx, ddy = fy - wy;
+                        const float dist = std::max(0.5f, std::hypot(ddx, ddy));
+                        moveX = (ddx / dist) * as.chaseSpeed * 0.48f;
+                        moveY = (ddy / dist) * as.chaseSpeed * 0.48f;
+                        if (std::abs(ddx * tx + ddy * ty) > 0.5f) a.facing = ((ddx * tx + ddy * ty) >= 0.0f) ? 1 : -1;
+                        a.state = AnimalState::Hunting;
+                        // Bite Fish when in reach!
+                        if (dist <= float(len) * 0.55f + 2.5f && a.attackCooldown <= 0) {
+                            a.attackCooldown = 34 + int(rng_() % 14U);
+                            if ((rng_() % 100U) < 72U) {
+                                const auto fs = animalSpec(fish.species);
+                                const int dmg = std::max(80, as.attack - fs.robustness);
+                                fish.hungerTimer -= dmg;
+                                fish.hurtFlashTimer = 14;
+                                if (fish.hungerTimer <= 0) killAnimal(fish, "Hunted by Walrus");
+                            }
+                        }
+                    } else {
+                        // Patrol deeper into the water looking for Fish!
+                        if (--a.wanderTimer <= 0) {
+                            a.wanderTimer = 100 + int(rng_() % 140U);
+                            if ((rng_() % 100U) < 40U) a.facing = -a.facing;
+                        }
+                        const float diveBias = isWaterAt(wx - ux * 2.0f, wy - uy * 2.0f) ? -0.06f : 0.06f;
+                        moveX = tx * float(a.facing) * as.walkSpeed * 0.36f + ux * diveBias;
+                        moveY = ty * float(a.facing) * as.walkSpeed * 0.36f + uy * diveBias;
+                        a.state = AnimalState::Swimming;
+                    }
+                }
+            } else {
+                // Full Walrus: drift gently upward toward surface & shoreline to lounge!
+                if (--a.wanderTimer <= 0) {
+                    a.wanderTimer = 120 + int(rng_() % 160U);
+                    if ((rng_() % 100U) < 35U) a.facing = -a.facing;
+                }
+                const float upBias = isWaterAt(wx + ux, wy + uy) ? 0.14f : 0.0f;
+                moveX = tx * float(a.facing) * as.walkSpeed * 0.28f + ux * upBias;
+                moveY = ty * float(a.facing) * as.walkSpeed * 0.28f + uy * upBias;
+                a.state = AnimalState::Swimming;
+            }
+
+            const float nwx = wx + moveX, nwy = wy + moveY;
+            const bool swimOk = footprintClear(wx, wy) ? footprintClear(nwx, nwy) : cellFreeForFeet(nwx, nwy);
+            if (swimOk) {
+                wx = nwx; wy = nwy;
+            } else if (needAir && footprintClear(wx + tx * float(a.facing) * 0.45f, wy + ty * float(a.facing) * 0.45f)) {
+                // Blocked overhead (e.g., floating Pumice!) while surfacing for air -> swim sideways around it!
+                wx += tx * float(a.facing) * 0.45f;
+                wy += ty * float(a.facing) * 0.45f;
+            } else if (!isWaterAt(wx + ux, wy + uy) && footprintClear(wx + tx * float(a.facing) * 0.5f + ux, wy + ty * float(a.facing) * 0.5f + uy)) {
+                // Climb back out onto the beach!
+                wx += tx * float(a.facing) * 0.5f + ux;
+                wy += ty * float(a.facing) * 0.5f + uy;
+            } else {
+                a.facing = -a.facing;
+            }
+            setWorldPos(a, wx, wy);
+            continue;
+        }
         if (inWater) {
             a.airborne = false;
             a.vx = 0.0f; a.vy = 0.0f;
@@ -751,7 +1596,7 @@ void Simulation::updateAnimals() {
             a.state = AnimalState::Airborne;
             if (g.strength > 0.0f) { a.vx -= ux * 0.095f; a.vy -= uy * 0.095f; }
             const float spd = std::hypot(a.vx, a.vy);
-            if (spd > 2.4f) { a.vx *= 2.4f / spd; a.vy *= 2.4f / spd; }
+            if (spd > 4.5f) { a.vx *= 4.5f / spd; a.vy *= 4.5f / spd; }
             const int subSteps = std::max(1, int(std::ceil(spd * 1.5f)));
             const float svx = a.vx / float(subSteps), svy = a.vy / float(subSteps);
             for (int st = 0; st < subSteps; ++st) {
@@ -919,8 +1764,11 @@ void Simulation::updateAnimals() {
                     if (!fh) continue;
                     const auto* fpq = particles_.get(fh);
                     if (!fpq) continue;
-                    const bool isMeatBone = (fpq->material == Material::Meat || fpq->material == Material::Bone);
-                    const bool isPlantFood = (fpq->material == Material::Leaf || fpq->material == Material::Fungus);
+                    const bool isMeatBone = (a.species == SpeciesId::Walrus)
+                        ? (fpq->material == Material::Meat)
+                        : (fpq->material == Material::Meat || fpq->material == Material::Bone);
+                    const bool isPlantFood = (fpq->material == Material::Leaf || fpq->material == Material::Fungus ||
+                                              fpq->material == Material::Spaghetti);
                     if (as.eatsCarrion && isMeatBone && fpq->lifeId == 0 && fpq->solidGroup == 0) {
                         if (eraseAt(fx, fy)) ate = true;
                     } else if (as.eatsPlants && isPlantFood) {
@@ -954,11 +1802,16 @@ void Simulation::updateAnimals() {
                     const auto* fpq = particles_.get(planetoid_.grid.at(fx, fy));
                     if (!fpq) continue;
                     const bool okCarrion = as.eatsCarrion && fpq->lifeId == 0 &&
-                        (fpq->material == Material::Meat || fpq->material == Material::Bone);
+                        ((a.species == SpeciesId::Walrus)
+                            ? (fpq->material == Material::Meat)
+                            : (fpq->material == Material::Meat || fpq->material == Material::Bone));
                     const bool okPlant = as.eatsPlants &&
-                        (fpq->material == Material::Leaf || fpq->material == Material::Fungus);
+                        (fpq->material == Material::Leaf || fpq->material == Material::Fungus ||
+                         fpq->material == Material::Spaghetti);
                     if (!okCarrion && !okPlant) continue;
                     if (okPlant && fpq->lifeId != 0) {
+                        // Ground mammals skip high-up canopy leaves (> 4.5 px overhead) so they don't pace beneath tall trees!
+                        if (float(dx) * ux + float(dy) * uy > 4.5f) continue;
                         const Organism* fo = findOrganism(fpq->lifeId);
                         if (!fo || !fo->alive || fo->body.size() < 2 || fo->grazedCooldown > 0) continue;
                     }
@@ -978,7 +1831,11 @@ void Simulation::updateAnimals() {
                 for (const auto& prey : animals_) {
                     if (!prey.alive || prey.id == a.id || prey.species == a.species) continue;
                     const auto ps = animalSpec(prey.species);
-                    if (ps.flies) continue; // Bears hunt ground mammals, not tiny flying Bees!
+                    if (a.species == SpeciesId::Walrus) {
+                        if (prey.species != SpeciesId::Fish) continue; // Walrus ONLY hunts Fish!
+                    } else {
+                        if (ps.flies || ps.aquaticOnly) continue; // Bears hunt ground mammals, not flying Bees or underwater Fish!
+                    }
                     const int preySize = (prey.adult ? ps.adultLen * ps.adultHgt : ps.babyLen * ps.babyHgt);
                     if (preySize >= mySize) continue; // Only hunt smaller animals!
                     float px = 0.0f, py = 0.0f;
@@ -1002,7 +1859,29 @@ void Simulation::updateAnimals() {
 
         if (a.state == AnimalState::Roaming && --a.wanderTimer <= 0) {
             a.wanderTimer = 140 + int(rng_() % 200U);
-            if ((rng_() % 100U) < 42U) a.facing = -a.facing;
+            if (a.species == SpeciesId::Walrus) {
+                // Walruses love hanging out near Water/Brine (where the Fish are!)
+                int bestWD2 = 28 * 28 + 1;
+                float wDot = 0.0f;
+                for (int dy = -28; dy <= 28; dy += 4) {
+                    for (int dx = -28; dx <= 28; dx += 4) {
+                        const int d2 = dx * dx + dy * dy;
+                        if (d2 > 28 * 28 || d2 >= bestWD2) continue;
+                        const int nx = iwx + dx, ny = iwy + dy;
+                        if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                        if (isSwimWater(particles_.get(planetoid_.grid.at(nx, ny)))) {
+                            bestWD2 = d2; wDot = float(dx) * tx + float(dy) * ty;
+                        }
+                    }
+                }
+                if (bestWD2 <= 28 * 28 && bestWD2 > 6 * 6 && std::abs(wDot) > 1.0f) {
+                    a.facing = (wDot > 0.0f) ? 1 : -1;
+                } else if ((rng_() % 100U) < 42U) {
+                    a.facing = -a.facing;
+                }
+            } else if ((rng_() % 100U) < 42U) {
+                a.facing = -a.facing;
+            }
         }
 
         // 11. Smooth 60 Hz continuous walking (no 5-tick stutter on moving planetoids!)
@@ -1073,7 +1952,7 @@ std::vector<AnimalRenderInfo> Simulation::animalRenderList() const {
             a.adult ? as.adultHgt : as.babyHgt,
             a.facing, a.variant, a.walkPhase,
             a.adult, a.airborne, a.grazeAnimTimer > 0,
-            a.hurtFlashTimer > 0
+            a.hurtFlashTimer > 0, a.frozen
         });
     }
     return out;

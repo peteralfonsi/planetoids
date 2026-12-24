@@ -386,6 +386,68 @@ inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsign
         case sim::Material::FlowerPetal:      return rgb(232 + v / 3, 92 + v / 3, 148 + v / 3);
         case sim::Material::PodSeed:          return rgb(238 + v / 3, 78 + v / 3, 174 + v / 3);
         case sim::Material::FleshSeed:        return rgb(196 + v / 3, 62 + v / 3, 78 + v / 3);
+        case sim::Material::CosmicDust: {
+            const int ph = int((frame + unsigned(seed) * 37U) % 240U);
+            if (ph < 26) {
+                const float g = std::sin(float(ph) / 26.0f * 3.14159265f);
+                const float h = float((unsigned(seed) * 29U + frame / 8U) % 360U) / 60.0f;
+                const int hi = int(h) % 6;
+                const float f = h - std::floor(h);
+                const float q = 1.0f - f;
+                float r = 1, gr = 1, b = 1;
+                if (hi == 0) { r = 1; gr = f; b = 0.25f; }
+                else if (hi == 1) { r = q; gr = 1; b = 0.25f; }
+                else if (hi == 2) { r = 0.25f; gr = 1; b = f; }
+                else if (hi == 3) { r = 0.25f; gr = q; b = 1; }
+                else if (hi == 4) { r = f; gr = 0.25f; b = 1; }
+                else { r = 1; gr = 0.25f; b = q; }
+                const float br = 136.0f + float(v);
+                return rgb(int(br + (r * 255.0f - br) * g * 0.85f),
+                           int(br + (gr * 255.0f - br) * g * 0.85f),
+                           int(br + 6.0f + (b * 255.0f - br - 6.0f) * g * 0.85f));
+            }
+            return rgb(136 + v, 138 + v, 146 + v);
+        }
+        case sim::Material::Strangelet: {
+            const int ph = int((frame * 2U + unsigned(seed) * 19U) % 90U);
+            if (ph < 14) return rgb(186, 255, 196);
+            return rgb(42 + v / 2, std::clamp(238 + v / 2, 0, 255), 62 + v / 2);
+        }
+        case sim::Material::Spaghetti: {
+            const bool strand = ((x % 3U) == 0U);
+            return strand ? rgb(246 + v / 3, 214 + v / 3, 98 + v / 2)
+                          : rgb(228 + v / 3, 188 + v / 3, 74 + v / 2);
+        }
+        case sim::Material::BlackHole: return rgb(10, 8, 18);
+        case sim::Material::WhiteHole: return rgb(238, 252, 255);
+        case sim::Material::Antisand: {
+            // Unnatural inverted sand: electric cobalt-indigo with subtle lavender-violet shimmer
+            const int ph = int((frame + unsigned(seed) * 23U) % 210U);
+            if (ph < 6) return rgb(154, 96, 236);
+            return rgb(38 + v / 2, 56 + v / 2, std::clamp(212 + v / 2, 0, 255));
+        }
+        case sim::Material::Antiwater: {
+            // Unnatural inverted ocean: luminous burnt-amber / fiery orange with eerie cyan-white inverted glints
+            const int wave = int(std::lround(14.0f * std::sin((liquidFrame + (x % 17) * 2) * 0.28f)));
+            const int ph = int((frame * 2U + unsigned(seed) * 19U) % 72U);
+            if (ph < 7) return rgb(255, 244, 210);
+            return rgb(std::clamp(242 + v / 3 + wave / 2, 0, 255),
+                       std::clamp(132 + v / 2 + wave, 0, 255),
+                       std::clamp(26 + v / 2, 0, 255));
+        }
+        case sim::Material::Antihydrogen: {
+            // Unnatural inverted hydrogen: ghostly hot-magenta / neon-coral shimmer gas
+            const int ph = int((frame * 3U + unsigned(seed) * 31U) % 64U);
+            if (ph < 6) return rgba(255, 210, 245, 145);
+            return rgba(std::clamp(235 + v / 3, 0, 255),
+                        std::clamp(64 + v / 2, 0, 255),
+                        std::clamp(168 + v / 2, 0, 255), 96);
+        }
+        case sim::Material::VacuumSeed: {
+            const int ph = int((frame * 2U + unsigned(seed) * 17U) % 48U);
+            if (ph < 8) return rgb(255, 196, 208);
+            return rgb(244, 34, 62);
+        }
         case sim::Material::Plastic: {
             // Glossy satin bluish-white with crisp pearlescent highlight streaks (distinct from Salt/Ice/Quartz)
             const bool gloss = ((x % 9U) == 0U);
@@ -509,6 +571,9 @@ constexpr LifeEntry LifeEntries[] = {
     {sim::SpeciesId::Hog,           "HOG"},
     {sim::SpeciesId::Bear,          "BEAR"},
     {sim::SpeciesId::Bee,           "BEE"},
+    {sim::SpeciesId::Fish,          "FISH"},
+    {sim::SpeciesId::Walrus,        "WALRUS"},
+    {sim::SpeciesId::Bird,          "BIRD"},
 };
 struct Element {
     sim::Material material;
@@ -516,83 +581,97 @@ struct Element {
     const char* name;
 };
 constexpr Element Elements[] = {
-    {sim::Material::Sand, Powders, "SAND"},
-    {sim::Material::Iron, Powders, "IRON"},
-    {sim::Material::Rust, Powders, "RUST"},
-    {sim::Material::Clay, Powders, "CLAY"},
-    {sim::Material::Slurry, Powders, "SLURRY"},
-    {sim::Material::Water, Liquids, "WATER"},
-    {sim::Material::Oil, Liquids, "OIL"},
-    {sim::Material::Adamantite, Special, "ADAMANTITE"},
-    {sim::Material::Grail, Special, "GRAIL"},
-    {sim::Material::Chronite, Special, "CHRONITE"},
-    {sim::Material::Gold, Powders, "GOLD"}, {sim::Material::Olivine, Powders, "OLIVINE"},
-    {sim::Material::Basalt, Powders, "BASALT"}, {sim::Material::Granite, Powders, "GRANITE"},
-    {sim::Material::Sandstone, Powders, "SANDSTONE"}, {sim::Material::Pumice, Powders, "PUMICE"},
-    {sim::Material::Quartz, Powders, "QUARTZ"}, {sim::Material::Anar, Powders, "ANAR"},
-    {sim::Material::Soil, Powders, "SOIL"},
-    {sim::Material::Ice, Powders, "ICE"},
-    {sim::Material::Carbon, Powders, "CARBON"},
-    {sim::Material::Glass, Powders, "GLASS"},
-    {sim::Material::Obsidian, Powders, "OBSIDIAN"},
-    {sim::Material::Lava, Liquids, "LAVA"},
-    {sim::Material::Bremsstrahlite, Radioactive, "BREMS"},
-    {sim::Material::Iridium, Powders, "IRIDIUM"},
-    {sim::Material::Osmium, Powders, "OSMIUM"},
-    {sim::Material::Lead, Powders, "LEAD"},
-    {sim::Material::Sulfur, Powders, "SULFUR"},
-    {sim::Material::Cryolite, Radioactive, "CRYOLITE"},
-    {sim::Material::Steam, Gases, "STEAM"},
-    {sim::Material::Oxygen, Gases, "OXYGEN"},
-    {sim::Material::Nitrogen, Gases, "NITROGEN"},
-    {sim::Material::Hydrogen, Gases, "HYDROGEN"},
-    {sim::Material::CO2, Gases, "CO2"},
-    {sim::Material::Helium, Gases, "HELIUM"},
-    {sim::Material::Fire, Gases, "FIRE"},
-    {sim::Material::Smoke, Gases, "SMOKE"},
-    {sim::Material::Plasma, Gases, "PLASMA"},
-    {sim::Material::Soot, Powders, "SOOT"},
-    {sim::Material::Bomb, Explosives, "BOMB"},
-    {sim::Material::Nova, Explosives, "NOVA"},
-    {sim::Material::Quake, Explosives, "QUAKE"},
-    {sim::Material::Thermite, Explosives, "THERMITE"},
-    {sim::Material::Frost, Explosives, "FROST"},
-    {sim::Material::Ammonia, Gases, "AMMONIA"},
-    {sim::Material::Methane, Gases, "METHANE"},
-    {sim::Material::Chlorine, Gases, "CHLORINE"},
-    {sim::Material::Gallium, Powders, "GALLIUM"},
-    {sim::Material::Calorite, Radioactive, "CALORITE"},
-    {sim::Material::Wood, Organics, "WOOD"},
-    {sim::Material::Platinum, Powders, "PLATINUM"},
-    {sim::Material::Nitroglycerin, Explosives, "NITRO"},
-    {sim::Material::SulfuricAcid, Liquids, "ACID"},
-    {sim::Material::Soap, Liquids, "SOAP"},
-    {sim::Material::Glue, Liquids, "GLUE"},
-    {sim::Material::Sponge, Powders, "SPONGE"},
-    {sim::Material::Phosphor, Radioactive, "PHOSPHOR"},
-    {sim::Material::Fuse, Explosives, "FUSE"},
-    {sim::Material::Mirror, Powders, "MIRROR"},
-    {sim::Material::Mercury, Liquids, "MERCURY"},
-    {sim::Material::Salt, Powders, "SALT"},
-    {sim::Material::Plastic, Powders, "PLASTIC"},
-    {sim::Material::Glitter, Powders, "GLITTER"},
-    {sim::Material::Limestone, Powders, "LIMESTONE"},
-    {sim::Material::Brine, Liquids, "BRINE"},
-    {sim::Material::Leaf, Organics, "LEAF"},
-    {sim::Material::BlackPetal, Organics, "BLK PETAL"},
-    {sim::Material::WhitePetal, Organics, "WHT PETAL"},
-    {sim::Material::FlowerPetal, Organics, "PETAL"},
-    {sim::Material::Fungus, Organics, "FUNGUS"},
-    {sim::Material::Rot, Organics, "ROT"},
-    {sim::Material::Meat, Organics, "MEAT"},
-    {sim::Material::Bone, Organics, "BONE"},
+    {sim::Material::Sand, Powders, "SAND"},                   // 1
+    {sim::Material::Water, Liquids, "WATER"},                 // 2
+    {sim::Material::Adamantite, Special, "ADAMANTITE"},       // 3
+    {sim::Material::Oil, Liquids, "OIL"},                     // 4
+    {sim::Material::Iron, Powders, "IRON"},                   // 5
+    {sim::Material::Clay, Powders, "CLAY"},                   // 6
+    {sim::Material::Slurry, Powders, "SLURRY"},               // 7
+    {sim::Material::Grail, Special, "GRAIL"},                 // 8
+    {sim::Material::Gold, Powders, "GOLD"},                   // 9
+    {sim::Material::Olivine, Powders, "OLIVINE"},             // 10
+    {sim::Material::Basalt, Powders, "BASALT"},               // 11
+    {sim::Material::Granite, Powders, "GRANITE"},             // 12
+    {sim::Material::Sandstone, Powders, "SANDSTONE"},         // 13
+    {sim::Material::Pumice, Powders, "PUMICE"},               // 14
+    {sim::Material::Quartz, Powders, "QUARTZ"},               // 15
+    {sim::Material::Anar, Powders, "ANAR"},                   // 16
+    {sim::Material::Soil, Powders, "SOIL"},                   // 17
+    {sim::Material::Ice, Powders, "ICE"},                     // 18
+    {sim::Material::Carbon, Powders, "CARBON"},               // 19
+    {sim::Material::Glass, Powders, "GLASS"},                 // 20
+    {sim::Material::Obsidian, Powders, "OBSIDIAN"},           // 21
+    {sim::Material::Lava, Liquids, "LAVA"},                   // 22
+    {sim::Material::Bremsstrahlite, Radioactive, "BREMS"},    // 23 (Photon = 24)
+    {sim::Material::Iridium, Powders, "IRIDIUM"},             // 25
+    {sim::Material::Osmium, Powders, "OSMIUM"},               // 26
+    {sim::Material::Lead, Powders, "LEAD"},                   // 27
+    {sim::Material::Sulfur, Powders, "SULFUR"},               // 28
+    {sim::Material::Cryolite, Radioactive, "CRYOLITE"},       // 29
+    {sim::Material::Steam, Gases, "STEAM"},                   // 30
+    {sim::Material::Oxygen, Gases, "OXYGEN"},                 // 31
+    {sim::Material::Nitrogen, Gases, "NITROGEN"},             // 32
+    {sim::Material::Hydrogen, Gases, "HYDROGEN"},             // 33
+    {sim::Material::CO2, Gases, "CO2"},                       // 34
+    {sim::Material::Helium, Gases, "HELIUM"},                 // 35
+    {sim::Material::Fire, Gases, "FIRE"},                     // 36
+    {sim::Material::Smoke, Gases, "SMOKE"},                   // 37
+    {sim::Material::Soot, Powders, "SOOT"},                   // 38
+    {sim::Material::Bomb, Explosives, "BOMB"},                // 39
+    {sim::Material::Plasma, Gases, "PLASMA"},                 // 40
+    {sim::Material::Nova, Explosives, "NOVA"},                // 41
+    {sim::Material::Ammonia, Gases, "AMMONIA"},               // 42
+    {sim::Material::Methane, Gases, "METHANE"},               // 43
+    {sim::Material::Chlorine, Gases, "CHLORINE"},             // 44
+    {sim::Material::Gallium, Powders, "GALLIUM"},             // 45
+    {sim::Material::Calorite, Radioactive, "CALORITE"},       // 46
+    {sim::Material::Quake, Explosives, "QUAKE"},              // 47
+    {sim::Material::Thermite, Explosives, "THERMITE"},        // 48
+    {sim::Material::Frost, Explosives, "FROST"},              // 49
+    {sim::Material::Wood, Organics, "WOOD"},                  // 50
+    {sim::Material::Platinum, Powders, "PLATINUM"},           // 51
+    {sim::Material::Nitroglycerin, Explosives, "NITRO"},      // 52
+    {sim::Material::SulfuricAcid, Liquids, "ACID"},           // 53
+    {sim::Material::Soap, Liquids, "SOAP"},                   // 54
+    {sim::Material::Glue, Liquids, "GLUE"},                   // 55
+    {sim::Material::Sponge, Powders, "SPONGE"},               // 56
+    {sim::Material::Phosphor, Radioactive, "PHOSPHOR"},       // 57
+    {sim::Material::Fuse, Explosives, "FUSE"},                // 58
+    {sim::Material::Mirror, Powders, "MIRROR"},               // 59
+    {sim::Material::Mercury, Liquids, "MERCURY"},             // 60
+    {sim::Material::Salt, Powders, "SALT"},                   // 61
+    {sim::Material::Brine, Liquids, "BRINE"},                 // 62
+    {sim::Material::Leaf, Organics, "LEAF"},                  // 63
+    {sim::Material::Rot, Organics, "ROT"},                    // 64
+    {sim::Material::Fungus, Organics, "FUNGUS"},              // 65
+    {sim::Material::Ethanol, Liquids, "ETHANOL"},             // 66
+    {sim::Material::Chronite, Special, "CHRONITE"},           // 67
+    {sim::Material::BlackPetal, Organics, "BLK PETAL"},       // 68
+    {sim::Material::WhitePetal, Organics, "WHT PETAL"},       // 69
+    {sim::Material::Rust, Powders, "RUST"},                   // 70
+    {sim::Material::FlowerPetal, Organics, "PETAL"},          // 71
+    {sim::Material::Plastic, Powders, "PLASTIC"},             // 72
+    {sim::Material::Glitter, Powders, "GLITTER"},             // 73
+    {sim::Material::Meat, Organics, "MEAT"},                  // 74
+    {sim::Material::Bone, Organics, "BONE"},                  // 75
+    {sim::Material::Limestone, Powders, "LIMESTONE"},         // 76
+    {sim::Material::CosmicDust, Radioactive, "COSM DUST"},    // 77
+    {sim::Material::Strangelet, Radioactive, "STRANGELET"},   // 79 (after NEUTRON 78)
+    {sim::Material::Spaghetti, Organics, "SPAGHETTI"},        // 80
+    {sim::Material::BlackHole, Special, "BLACK HOLE"},        // 81
+    {sim::Material::WhiteHole, Special, "WHITE HOLE"},        // 82
+    {sim::Material::Antisand, Radioactive, "ANTISAND"},       // 83
+    {sim::Material::Antiwater, Radioactive, "ANTIWATER"},     // 84
+    {sim::Material::Antihydrogen, Radioactive, "ANTI-H2"},    // 85
+    {sim::Material::VacuumSeed, Special, "VACUUM SEED"},      // 86
+    // Seeds & Spores (negative IDs — numbers hidden in dispenser UI)
     {sim::Material::GrassSeed, Seeds, "GRASS SEED"},
     {sim::Material::TreeSeed, Seeds, "TREE SEED"},
     {sim::Material::KelpSeed, Seeds, "KELP SEED"},
     {sim::Material::Spore, Seeds, "SPORE"},
     {sim::Material::MossSeed, Seeds, "MOSS SEED"},
     {sim::Material::MoldSpore, Seeds, "MOLD SPORE"},
-    {sim::Material::Ethanol, Liquids, "ETHANOL"},
     {sim::Material::YeastSpore, Seeds, "YEAST SPORE"},
     {sim::Material::MethanSpore, Seeds, "METHAN SPORE"},
     {sim::Material::ThermoSpore, Seeds, "THERMO SPORE"},
@@ -689,13 +768,14 @@ inline const char* materialName(sim::Material m) {
 }
 
 class Palette {
-    static constexpr const char* ToolNames[] = {"HEAT", "COOL", "MIX", "PGRV  +", "NGRV  -", "PUSH", "STOP", "PLANET", "SET TEMP", "METEORS", "PRESS +", "PRESS -", "WIND", "COMET", "BOULDER", "CRYSTAL"};
+    static constexpr const char* ToolNames[] = {"HEAT", "COOL", "MIX", "PGRV  +", "NGRV  -", "PUSH", "STOP", "PLANET", "SET TEMP", "METEORS", "PRESS +", "PRESS -", "WIND", "COMET", "BOULDER", "CRYSTAL", "LINK"};
     int category = Powders;
     std::array<int, std::size(Categories)> selected{};
     std::array<Texture2D, std::size(Elements)> tiles{};
     int scroll = 0;
     int phase=0;
     bool photonSelected_=false;
+    bool neutronSelected_=false;
     float targetTemperature_=20.f;
     double photonWeight_=1.;
     bool photonBeam_=false;
@@ -784,6 +864,7 @@ public:
     }
     bool fusedSelected() const { return phase==4; }
     bool photonTool() const { return category==Radioactive && photonSelected_; }
+    bool neutronTool() const { return category==Radioactive && neutronSelected_; }
     bool setTemperatureTool() const { return category==Tools && selected[Tools]==8; }
     float targetTemperature() const { return targetTemperature_; }
     void setTargetTemperature(float t) { targetTemperature_=std::clamp(t,sim::MinTemperature,sim::MaxTemperature); }
@@ -806,7 +887,7 @@ public:
     int soapBubbleSize() const { return soapBubbleSize_; }
     void setSoapBubbleSize(int n) { soapBubbleSize_=std::clamp(n,4,16); }
     bool soapBubbleActive() const {
-        return category==Liquids && !photonSelected_ && paintMaterial()==sim::Material::Soap && soapBubbleMode_;
+        return category==Liquids && !photonSelected_ && !neutronSelected_ && paintMaterial()==sim::Material::Soap && soapBubbleMode_;
     }
     bool animalAdultMode() const { return animalAdultMode_; }
     void setAnimalAdultMode(bool b) { animalAdultMode_ = b; }
@@ -868,7 +949,10 @@ public:
             int idx=0;
             for(const auto& e:Elements) {
                 if(e.category!=Special) continue;
-                if(e.material==sim::Material::Chronite && CheckCollisionPointRec(mouse,tile(idx,h))) return 13;
+                if(e.material==sim::Material::Chronite  && CheckCollisionPointRec(mouse,tile(idx,h))) return 13;
+                if(e.material==sim::Material::BlackHole && CheckCollisionPointRec(mouse,tile(idx,h))) return 16;
+                if(e.material==sim::Material::WhiteHole && CheckCollisionPointRec(mouse,tile(idx,h))) return 17;
+                if(e.material==sim::Material::VacuumSeed && CheckCollisionPointRec(mouse,tile(idx,h))) return 19;
                 ++idx;
             }
         }
@@ -886,6 +970,7 @@ public:
     bool cometTool() const { return category == Tools && selected[Tools] == 13; }
     bool boulderTool() const { return category == Tools && selected[Tools] == 14; }
     bool crystalTool() const { return category == Tools && selected[Tools] == 15; }
+    bool linkTool() const { return category == Tools && selected[Tools] == 16; }
     int gravitySign() const {
         if (category != Tools) return 0;
         return selected[Tools] == 3 ? 1 : selected[Tools] == 4 ? -1 : 0;
@@ -904,7 +989,7 @@ public:
         UnloadImage(image);
     }
     void unload() { for (auto texture : tiles) UnloadTexture(texture); }
-    sim::Material paintBase() const { return Elements[selected[(category == Tools || category == Life || photonTool()) ? Powders : category]].material; }
+    sim::Material paintBase() const { return Elements[selected[(category == Tools || category == Life || photonTool() || neutronTool()) ? Powders : category]].material; }
     sim::Material paintMaterial() const { return variant(paintBase()); }
     sim::Material paintOrigin() const {
         const auto m=paintMaterial();
@@ -928,7 +1013,7 @@ public:
         }
         int count = category == Tools ? int(std::size(ToolNames))
                   : category == Life  ? int(std::size(LifeEntries))
-                  : category == Radioactive ? 1 : 0;
+                  : category == Radioactive ? 2 : 0;
         if (category != Tools && category != Life) {
             for (auto e : Elements) if (e.category == category) ++count;
         }
@@ -940,7 +1025,8 @@ public:
             const auto wheel = GetMouseWheelMoveV();
             scroll = std::clamp(scroll - int(std::round((wheel.x + wheel.y) * 52)), 0, overflow);
         }
-        if(category==Radioactive && click && CheckCollisionPointRec(mouse,tile(1,h))) { photonSelected_=true; return; }
+        if(category==Radioactive && click && CheckCollisionPointRec(mouse,tile(1,h))) { photonSelected_=true; neutronSelected_=false; return; }
+        if(category==Radioactive && click && CheckCollisionPointRec(mouse,tile(6,h))) { neutronSelected_=true; photonSelected_=false; return; }
         if (category == Tools) {
             for (int i = 0; i < count; ++i)
                 if (click && CheckCollisionPointRec(mouse, tile(i, h))) selected[Tools] = i;
@@ -954,8 +1040,11 @@ public:
         int slot = 0;
         for (int i = 0; i < int(tiles.size()); ++i) {
             if (Elements[i].category != category) continue;
-            if (category == Radioactive && slot == 1) ++slot; // reserve slot 1 for PHOTON (24) after BREMS (23)
-            if (click && CheckCollisionPointRec(mouse, tile(slot, h))) { selected[category] = i; if(category==Radioactive) photonSelected_=false; }
+            if (category == Radioactive && (slot == 1 || slot == 6)) ++slot; // reserve slot 1 for PHOTON (24), slot 6 for NEUTRON (78)
+            if (click && CheckCollisionPointRec(mouse, tile(slot, h))) {
+                selected[category] = i;
+                if(category==Radioactive) { photonSelected_=false; neutronSelected_=false; }
+            }
             ++slot;
         }
     }
@@ -966,7 +1055,7 @@ public:
         DrawLine(Sidebar - 1, 0, Sidebar - 1, h, PanelEdge);
         DrawLine(Sidebar, h - Strip, w, h - Strip, PanelEdge);
         label("PLANETOIDS", 16, 14, TextMain, 26);
-        label("0.30.2", 148, 19, Accent, 18);
+        label("0.31.7", 148, 19, Accent, 18);
         label("PALETTE", 16, 51, TextMuted);
         for (int i = 0; i < int(selected.size()); ++i) {
             auto rect = tab(i);
@@ -1028,20 +1117,32 @@ public:
             if (hov) hoveredDesc = photonDescription();
             if(photonSelected_) DrawRectangleLinesEx({r.x-2,r.y-2,Tile+4,TileHeight+4},2,Accent);
             else if(hov) DrawRectangleLinesEx(r,1,Accent);
+
+            const auto nr = tile(6, h);
+            DrawRectangleRec(nr, Color{18, 118, 138, 255});
+            const char* nCaption = TextFormat("NEUTRON %d", sim::NeutronElementId);
+            const int nfs = fitFont(nCaption, Tile - 4);
+            label(nCaption, int(nr.x) + (Tile - width(nCaption, nfs)) / 2, int(nr.y) + (TileHeight - nfs) / 2, Color{210, 254, 255, 255}, nfs);
+            const bool nhov = inTileStrip && CheckCollisionPointRec(mouse, nr);
+            if (nhov) hoveredDesc = "Cyan radiation particle carrying a fixed +-1..+-5 element shift and 5-20 charges; transmutes matter without changing temperature.";
+            if (neutronSelected_) DrawRectangleLinesEx({nr.x - 2, nr.y - 2, Tile + 4, TileHeight + 4}, 2, Accent);
+            else if (nhov) DrawRectangleLinesEx(nr, 1, Accent);
         }
         int slot = 0;
         for (int i = 0; i < int(tiles.size()); ++i) {
             const auto& e = Elements[i];
             if (e.category != category) continue;
-            if (category == Radioactive && slot == 1) ++slot;
-            if ((e.material == sim::Material::Adamantite || e.material == sim::Material::Quartz || e.material == sim::Material::Glass || e.material == sim::Material::Obsidian || e.material == sim::Material::Iridium || e.material == sim::Material::Osmium || e.material == sim::Material::Nova || e.material == sim::Material::Quake || e.material == sim::Material::Thermite || e.material == sim::Material::Frost || e.material == sim::Material::Gallium || e.material == sim::Material::Calorite || e.material == sim::Material::Phosphor || e.material == sim::Material::Mirror || e.material == sim::Material::Soap || e.material == sim::Material::Chronite) && frame != lastFrame) refresh(i, frame);
+            if (category == Radioactive && (slot == 1 || slot == 6)) ++slot;
+            if ((e.material == sim::Material::Adamantite || e.material == sim::Material::Quartz || e.material == sim::Material::Glass || e.material == sim::Material::Obsidian || e.material == sim::Material::Iridium || e.material == sim::Material::Osmium || e.material == sim::Material::Nova || e.material == sim::Material::Quake || e.material == sim::Material::Thermite || e.material == sim::Material::Frost || e.material == sim::Material::Gallium || e.material == sim::Material::Calorite || e.material == sim::Material::Phosphor || e.material == sim::Material::Mirror || e.material == sim::Material::Soap || e.material == sim::Material::Chronite || e.material == sim::Material::CosmicDust || e.material == sim::Material::Strangelet || sim::isAntimatter(e.material) || e.material == sim::Material::VacuumSeed) && frame != lastFrame) refresh(i, frame);
             const Rectangle r = tile(slot++, h);
             const int x = int(r.x), y = int(r.y);
             DrawTextureEx(tiles[i], {r.x, r.y}, 0, 2, WHITE);
             const auto shown=variant(e.material);
             const Color c = grain(shown, 1, 0);
             const bool dark = (c.r * 3 + c.g * 6 + c.b) < 1300;
-            const char* text = shown==e.material ? TextFormat("%s %d",e.name,int(e.material)) : materialName(shown);
+            const char* text = shown==e.material
+                ? (int(e.material) > 0 ? TextFormat("%s %d", e.name, int(e.material)) : e.name)
+                : materialName(shown);
             const int fs = fitFont(text, Tile - 4);
             const int left = x + (Tile - width(text, fs)) / 2;
             const int top = y + (TileHeight - fs) / 2;
@@ -1049,7 +1150,7 @@ public:
             label(text, left, top, dark ? WHITE : Color{14, 17, 24, 255}, fs);
             const bool hov = inTileStrip && CheckCollisionPointRec(mouse, r);
             if (hov) hoveredDesc = elementDescription(e.material);
-            if (i == selected[category] && (category!=Radioactive || !photonSelected_)) DrawRectangleLinesEx({r.x - 2, r.y - 2, Tile + 4, TileHeight + 4}, 2, Accent);
+            if (i == selected[category] && (category!=Radioactive || (!photonSelected_ && !neutronSelected_))) DrawRectangleLinesEx({r.x - 2, r.y - 2, Tile + 4, TileHeight + 4}, 2, Accent);
             else if (hov) DrawRectangleLinesEx(r, 2, WHITE);
         }
         lastFrame = frame;

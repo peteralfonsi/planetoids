@@ -1,6 +1,93 @@
 # Planetoids changelog
 
+## 0.31 Whimsical Interplanetary Space
+
+### 0.31.7
+- **8 More False Vacuum Decay Laws** (`src/Simulation.hpp`, `src/Simulation.cpp`, `src/Orbits.cpp`, `src/main.cpp`):
+  - **`Elem-Drift`**: Unstable elements stochastically decay (`-1`) or ascend (`+1`) element IDs over time (skipping `Adamantite`, `Grail`, `Chronite`, singularities, and `VacuumSeed`).
+  - **`Zero-G`**: Turns gravity completely off inside the bubble (both inner and outer radii).
+  - **`Game-Of-Life`**: Runs Conway's Game of Life (`B3/S23`) on non-gas matter inside the bubble every 10 ticks!
+  - **`Invert-Colors`** *(visual-only)*: Hardware-inverts every pixel inside the bubble, including the deep-space background!
+  - **`Circle-Pixels`** *(visual-only)*: Renders pixels inside the bubble as crisp round circles!
+  - **`Rainbow-Tint`** *(visual-only)*: Cycling psychedelic HSV rainbow overlay inside the bubble.
+  - **`Turbulence`**: Miniature hurricane pressure gusts and whirlwinds inside the bubble.
+  - **`Auto-Garden`**: Spontaneous abiogenesis sprouting random flowers, mushrooms, and glitter on surfaces inside the bubble.
+
+### 0.31.6
+- **Expanded False Vacuum Decay Laws** (`src/Simulation.hpp`, `src/Simulation.cpp`, `src/Density.cpp`, `src/Thermal.cpp`, `src/Radiation.cpp`):
+  - **Outward-swirling `Vortex`**: Vortex gravity now includes an outward radial swirl (`-0.35`) so tightly packed planets visibly peel and spiral.
+  - **Shape-warping Gravity Laws**: Added **`Square-Grav`** (both radii), **`Quadrupole`**, **`Spring-Grav`** (both radii), and **`Checker-Grav`** (16×16 checkerboard gravity sign flip into floating polka-dot droplets).
+  - **Motion & Buoyancy Laws**: Added **`Axis-Lock`**, **`Anti-Buoy`**, **`Self-Repel`**, and **`Popcorn`** (super-elastic bouncing off surfaces).
+  - **Wavefront `Elem-Remap`**: Per-seed 10-element transmutation table (sources biased toward planet-forming rocks/metals/liquids/gases → truly random non-indestructible target elements) as the bubble sweeps over them.
+  - **Thermodynamics, Time-Warp, & Optics**: Added **`Maxwell-Heat`** (inverted heat conduction), **`Heat-Diode`** (heat flows only in one cardinal direction), **`Slow-Mo`** (`0.25×`), **`Fast-Mo`** (`3.0×`), **`Self-Repel`** (short-range ~3 px powder/liquid repulsion into sparse lattices), **`Liquid-Light`** (photons clamp to `>= 630 nm` red and pool like a glowing liquid on surfaces without being absorbed), **`Snowglobe`** (reflective optical bubble wall), **`Spring-Grav`** across both gravity radii, and capped **`Light-Shift`** blueshifting at **`1.5 nm`** (low X-ray).
+
+### 0.31.5
+- **False Vacuum Decay (`VACUUM SEED 86`, `Special`)** (`src/Types.hpp`, `src/Simulation.hpp`, `src/Simulation.cpp`, `src/Thermal.cpp`, `src/Radiation.cpp`, `src/Palette.hpp`, `src/ToolEditor.hpp`, `src/Brush.hpp`, `src/main.cpp`):
+  - **Expanding Vacuum Bubble**: Rapidly expands (`2.4 px/tick`) a round, shimmery crimson-red overlay (feathered over the outer `~20 px` into transparent, with pulsing internal ripples) up to its configured range (`120 px` default, Shift-click dispenser menu for custom range `20–4000 px` or **Unlimited**). The seed pixel stays intact; deleting it immediately removes the bubble and restores normal physics.
+  - **Drastic Local Physics Rewrites (zero overhead when inactive)**: Each seed randomly rolls 2–3 non-conflicting Vacuum Laws (shown on hover):
+    - `Liquefy` (powders flow like liquids) / `Solidify` (liquids pile like powders)
+    - `Anti-Grav` (gravity flips upward) / `Vortex-Grav` (gravity rotates 90° into a swirling carousel)
+    - `Phase-Scramble` (per-seed scrambled melting/boiling/freezing points and exotic phase products)
+    - `Light-Shift` (photons sharply blueshift or redshift as they cross the bubble)
+
+### 0.31.4
+- **Antimatter (`ANTISAND 83`, `ANTIWATER 84`, `ANTI-H2 85`) & Anti-Planetoids** (`src/Types.hpp`, `src/Palette.hpp`, `src/ChunkRenderer.hpp`, `src/Simulation.hpp`, `src/Simulation.cpp`, `src/Solids.cpp`, `src/Radiation.cpp`, `src/Planetoids.cpp`, `src/main.cpp`):
+  - **3 Antimatter Elements (`Radioactive` category)**: `Antisand` (inverted cobalt-indigo powder with magenta-white shimmer), `Antiwater` (inverted burnt-amber liquid with eerie bright glints), and `Antihydrogen` (inverted hot-magenta buoyant gas). All obey normal gravity, flow, gas, and fusing physics and coexist stably with each other.
+  - **Matter–Antimatter Annihilation**: Any antimatter pixel touching any normal-matter pixel (powder, liquid, gas, fused solid, or organism — no 1:1 element match required) annihilates both pixels with a localized pressure burst and emits **2 low-energy gamma rays (`9.8 pm`) in exact opposite directions**.
+  - **Anti-Planetoids & Anti-Asteroids**: Generated planetoids/moons have a **1%** chance of forming as Anti-Planetoids (`Antisand`, `Antiwater`, `Antihydrogen`), while drifting asteroids have a **5%** chance of being fused `Antisand` Anti-Asteroids.
+
+### 0.31.3
+- **Black Holes (`BLACK HOLE 81`), White Holes (`WHITE HOLE 82`), & Wormhole Linking** (`src/Types.hpp`, `src/Gravity.hpp`, `src/Gravity.cpp`, `src/Orbits.cpp`, `src/SelfGravity.cpp`, `src/Radiation.cpp`, `src/Simulation.hpp`, `src/Simulation.cpp`, `src/Palette.hpp`, `src/ToolEditor.hpp`, `src/Brush.hpp`, `src/main.cpp`):
+  - **Black Holes**: Unbounded-density singularities (`1000` default mass; Shift-click dispenser to set mass & toggle **Spaghettification**, ON by default) that always form gravicenters, merge with adjacent/incoming Black Holes, render with a blocky dark event horizon (`~1/3` of `inner()` radius) that consumes falling matter & light (adding matter mass to the singularity), and proactively unfuse nearby solids.
+  - **Spaghettification & `Spaghetti` (`SPAGHETTI 80`)**: When Spaghettification is enabled on a Black Hole, non-gas matter within its `inner()` gravity radius turns into golden organic `Spaghetti` — edible by herbivores (`Critter`, `Hog`, `Bird`), chars into `Carbon` at `260 °C`, and eventually rots into `Rot`.
+  - **White Holes**: Negative-mass singularities (`-1000` default mass; Shift-click dispenser to set mass) that always form gravicenters, repel matter, planetoids, and light, merge with touching White Holes, and render with a bright blocky event horizon that blocks placement and ejects intruding matter.
+  - **Gravitational Lensing**: Black Holes bend passing photons & neutrons inward (capturing or wormhole-teleporting those hitting the event horizon) and White Holes deflect photons & neutrons outward within their `outer()` gravity radius.
+  - **Wormhole Linking (`LINK` tool & Shift-click partner menu)**: Click a Black Hole then a White Hole with the new `LINK` tool (or Shift-click either in the world and type its partner's name) to link them so matter, animals, photons, and neutrons entering the Black Hole's event horizon emerge from the linked White Hole's event horizon!
+- **Proactive Solid Unfusing**: Planetoids actively being consumed by Strangelets (`>= 12` Strangelets on that body) or inside a Black Hole's `inner()` radius proactively unfuse their remaining solid clusters so terrain crumbles smoothly into the core.
+
+### 0.31.2
+- **New Radioactive Element — `Strangelet` (`STRANGELET 79`)** (`src/Types.hpp`, `src/Simulation.hpp`, `src/Simulation.cpp`, `src/SelfGravity.cpp`, `src/Radiation.cpp`, `src/Palette.hpp`, `src/ChunkRenderer.hpp`, `src/main.cpp`):
+  - **Contagious strange matter**: Neon-green element with a permanent additive neon-green glowing aura and no blackbody radiation. Appears at the end of the `Radioactive` palette (`79`, right after `NEUTRON 78`).
+  - **Mass-conserving conversion & coalescing**: Dispenses at target density `1000/px` and automatically fuses with adjacent Strangelets. Contacted normal matter converts into Strangelet at its **original density/mass** (releasing a green–near-UV `340–540 nm` photon per conversion), and nearby low-density Strangelets coalesce up to `1000/px` without creating mass.
+  - **100k Gravicenter rule**: Standalone Strangelets do not form new gravicenters below `100,000` mass, while existing gravicenters below `100,000` are preserved intact even if fully consumed and compressed into a tiny Strangelet core.
+  - **Neutron transmutation**: Neutrons skip `NeutronElementId = 78` and have a `0.5%` chance of transmuting matter into a Strangelet (preserving mass).
+
+### 0.31.1
+- **Neutrons & Cosmic Dust Radioactivity** (`src/Types.hpp`, `src/Simulation.hpp`, `src/Simulation.cpp`, `src/Radiation.cpp`, `src/main.cpp`):
+  - **Neutrons (`NeutronElementId = 78`)**: New radiation-grid particle moving slower than photons (`0.62×` photon speed), rendered in bright cyan (`#24F4FF`) with a UV/X-ray/gamma-sized `16×16` glow aura.
+  - **Charged Alchemical Transmutation**: Each Neutron rolls a fixed element-ID offset (`±1`: 55%, `±2`: 23%, `±3`: 12%, `±4`: 6%, `±5`: 4%) and `5–20` charges at creation. On each matter interaction (`94%` solids/liquids/powders, `28%` gases), it applies that same offset — clamped to `[1, 77]`, skipping `PhotonElementId = 24` and negative-ID seeds/spores/phases, sparing indestructible `Adamantite`/`Grail`/`Chronite`, and preserving temperature — consuming one charge per hit before being absorbed.
+  - **Exotic Target Downweighting**: Transmutations into `Grail`/`Adamantite` (`0%`), `Chronite` (`1%`), `Bremsstrahlite` (`2%`), `Cryolite`/`Calorite` (`5%`), and `Bomb`/`Nova`/`Frost` (`50%`) are downweighted (consuming a charge without transmuting on a miss).
+  - **Radioactive `Cosmic Dust`**: Registered as a gentle radioactive emitter (`1600–4400` tick cadence; `90%` visible rainbow photons at `410–680 nm`, `10%` cyan Neutrons) and moved to the `Radioactive` palette category.
+- **Negative Seed/Spore IDs & Numerically Ordered Menus** (`src/Types.hpp`, `src/Palette.hpp`):
+  - Reassigned all 27 seed & spore materials to negative IDs (`-65..-91`), compacted all non-seed elements into `1..77`, hid negative numbers in the dispenser UI, and ordered every palette tab in ascending element-number order.
+
+### 0.31.0
+- **New Element — `Cosmic Dust` (`COSM DUST`)** (`src/Types.hpp`, `src/Palette.hpp`, `src/WorldPixels.hpp`, `src/ChunkRenderer.hpp`, `src/Planetoids.cpp`):
+  - Ethereal light powder (`density = 0.68`, melts at `1600 °C` into `MoltenGlass`) forming the foundation of the interplanetary ecosystem.
+  - **Dynamic shimmer visuals**: Silvery-gray with slow, occasional rainbow sparkles when at rest (like Chronite's pulse), blooming into vivid directional rainbow hues (angle → hue, speed → glow intensity) when drifting or swept into motion.
+  - **Nebula cloud worldgen**: Sprinkled in wispy, gently drifting diffuse clouds across open interplanetary space in `Living Planetoids`, `Eden`, and `Ecosystems`.
+
 ## 0.30 Animals & Ecosystems
+
+### 0.30.5
+- **Space Cryobiosis & Blast-Flung Animal Panspermia** (`src/Animals.cpp`, `src/AnimalSprites.hpp`, `src/Life.hpp`, `src/Simulation.hpp`):
+  - **Tougher blast survival**: Raised animal instant-disruption threshold (`22 → 75` pressure, `6.5 → 18` wind) and increased launch speed cap (`2.4 → 4.5 px/tick`) so strong explosions and pressure bursts can hurl intact animals into space instead of killing them.
+  - **`Frozen` state in space**: Animals exiting every planetoid's first gravity radius have a **50% chance** (or **100%** when lifted by a Balloon) to enter `AnimalState::Frozen` (frosty icy-blue tint), pausing aging, hunger, metabolism, and all requirements indefinitely while drifting through space.
+  - **Atmospheric thawing & Migration tracking**: When a frozen animal re-enters a planetoid's first gravity radius with a gas atmosphere, it thaws out and resumes normal life (and logs a cross-planet migration arrow in Migration View!).
+- **Balloon String Tangling (`Tangled`)**: Walking/flying past a tethered `Balloon` string has a **25% chance** to tangle the animal in the string, snapping the string below it so the Balloon lifts the animal straight into space (with a **100% freeze chance** upon exiting the first gravity radius) and sails it toward other planetoids!
+
+### 0.30.4
+- **Multicolored Songbirds — `Bird` (`BIRD`)** (`src/Life.hpp`, `src/Animals.cpp`, `src/AnimalSprites.hpp`, `src/Palette.hpp`, `src/main.cpp`):
+  - **5 vibrant plumage colors**: Cardinal red, bluejay blue, canary gold, emerald parakeet, and robin slate-orange (`2×2` baby chick / `3×3` adult songbird) with walking, flapping-wing flight, and pecking 3× chunky sprites.
+  - **Walk / Fly / Roost cycle**: Alternates smoothly between foraging on the ground, taking wing in altitude-tethered flight (`Flying`), and perching cozily inside living `Tree` canopies (`Roosting`).
+  - **Seed preference & flight-fleeing**: Eats `Leaf` pixels, but strongly prefers loose **Seeds** (granting 1.5× hunger bonus); immediately takes wing to fly away (`Fleeing`) whenever a Bear approaches. Breathes `O2 -> CO2`, excretes `Soil`/`Water`, and drops `Meat`/`Bone`/`Water` on death.
+
+### 0.30.3
+- **Aquatic Animal — `Fish`** (`src/Life.hpp`, `src/Animals.cpp`, `src/AnimalSprites.hpp`, `src/Palette.hpp`):
+  - Strictly aquatic swimmer (must stay in `Water` or `Brine`; flops helplessly and suffocates if beached) that weaves through underwater `Kelp` forests, grazes living `Kelp` (and loose underwater `Leaf`), flees nearby `Walrus`es, and drops `Meat`/`Bone`/`Water` on death.
+  - **5 tropical color palettes** (clownfish orange, tropical blue, sunburst yellow, coral pink, reef green) × **3 individual size scales** (`0.82×`, `1.0×`, `1.22×`) in the 3× chunky square sprite style.
+- **Amphibious Diver — `Walrus`**:
+  - Chunky tusked marine mammal (`3×4` baby / `4×6` adult, 3 coat variants) that lounges near shorelines (`Water`/`Brine` attraction when roaming on land), breathes `O2 -> CO2` with a generous diving breath timer, **dives freely downward underwater** to chase and hunt **only `Fish`** (peaceful toward terrestrial animals like Critters), and eats `Meat` on land or underwater.
 
 ### 0.30.2
 - **New Plant — `Fleshflower` (`FLESHFLWR` / `FleshSeed`)** (`src/Life.hpp`, `src/Life.cpp`, `src/Reactions.cpp`, `src/Types.hpp`, `src/Palette.hpp`, `src/WorldPixels.hpp`, `src/ChunkRenderer.hpp`):

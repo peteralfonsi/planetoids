@@ -1449,10 +1449,12 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
     // 1c. Non-living Leaf/Petal/Fungus/Wood decays -> Rot; Rot decomposes -> Soil; Seeds/Spores germinate or rot if crowded!
     if ((particle.material == Material::Leaf || particle.material == Material::Fungus ||
          particle.material == Material::BlackPetal || particle.material == Material::WhitePetal ||
-         particle.material == Material::FlowerPetal) &&
+         particle.material == Material::FlowerPetal || particle.material == Material::Spaghetti) &&
         particle.lifeId == 0 && particle.pendingReaction < 0) {
         particle.pendingReaction = RxLeafRot;
-        particle.countdown = 600 + int(rng_() % 601U);
+        particle.countdown = (particle.material == Material::Spaghetti)
+            ? (1200 + int(rng_() % 1201U))
+            : (600 + int(rng_() % 601U));
     } else if (particle.material == Material::Wood && particle.lifeId == 0 && particle.pendingReaction < 0) {
         // Dead wood decays much more slowly than leaves (~3600-6600 ticks) before turning into Rot.
         particle.pendingReaction = RxLeafRot;
@@ -1795,7 +1797,7 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
                         if (!planetoid_.grid.inBounds(nx, ny)) continue;
                         const auto* q = particles_.get(planetoid_.grid.at(nx, ny));
                         if (!q) continue;
-                        if (isTree && q->material == Material::Wood) tooClose = true;
+                        if (isTree && q->lifeId != 0 && static_cast<SpeciesId>(q->lifeSpecies) == SpeciesId::Tree) tooClose = true;
                         if (isKelp && q->lifeId != 0 && static_cast<SpeciesId>(q->lifeSpecies) == SpeciesId::Kelp) tooClose = true;
                     }
                 }

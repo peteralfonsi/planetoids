@@ -162,7 +162,12 @@ void Simulation::splitSolidCluster(std::size_t idx) {
     });
     if (cluster.members.size() <= 1) {
         for (ParticleHandle h : cluster.members) {
-            if (auto* p = particles_.get(h)) p->solidGroup = 0;
+            if (auto* p = particles_.get(h)) {
+                p->solidGroup = 0;
+                p->blockedTicks = 0;
+                planetoid_.grid.layer(p->owner).disturb(p->local.x, p->local.y);
+                scheduleUnfused(h, *p);
+            }
         }
         cluster.members.clear();
         return;
@@ -268,41 +273,82 @@ bool Simulation::tryShiftSolidCluster(SolidCluster& cluster, int dx, int dy, flo
     // coherently instead of deadlocking each other in mid-air!
     std::vector<std::size_t> groupIdx;
     std::unordered_set<std::uint32_t> groupIds;
+    std::vector<ParticleHandle> riders;
+    std::unordered_set<ParticleHandle> riderSet;
+    constexpr std::size_t MaxRiders = 24;
     groupIds.insert(cluster.id);
     for (std::size_t i = 0; i < solidClusters_.size(); ++i) {
         if (solidClusters_[i].id == cluster.id) { groupIdx.push_back(i); break; }
     }
     if (groupIdx.empty()) return false;
 
-    for (std::size_t gi = 0; gi < groupIdx.size(); ++gi) {
-        const auto& c = solidClusters_[groupIdx[gi]];
-        for (ParticleHandle h : c.members) {
-            const auto* p = particles_.get(h);
-            if (!p) return false;
-            const int nx = p->x() + dx, ny = p->y() + dy;
-            if (!grid.inBounds(nx, ny)) return false;
-            const ParticleHandle th = grid.at(nx, ny);
-            if (!th) continue;
-            const auto* q = particles_.get(th);
-            if (!q) return false;
-            if (groupIds.count(q->solidGroup)) continue;
-            if (q->solidGroup != 0) {
-                if (groupIdx.size() >= 128) return false;
-                bool foundOther = false;
-                for (std::size_t oi = 0; oi < solidClusters_.size(); ++oi) {
-                    if (solidClusters_[oi].id == q->solidGroup) {
-                        groupIds.insert(q->solidGroup);
-                        groupIdx.push_back(oi);
-                        foundOther = true;
-                        break;
-                    }
+    auto checkCell = [&](int nx, int ny) -> bool {
+        if (!grid.inBounds(nx, ny)) return false;
+        const ParticleHandle th = grid.at(nx, ny);
+        if (!th) return true;
+        const auto* q = particles_.get(th);
+        if (!q) return false;
+        if (q->solidGroup != 0 && groupIds.count(q->solidGroup)) return true;
+        if (riderSet.count(th)) return true;
+        if (q->solidGroup != 0) {
+            if (groupIdx.size() >= 128) return false;
+            for (std::size_t oi = 0; oi < solidClusters_.size(); ++oi) {
+                if (solidClusters_[oi].id == q->solidGroup) {
+                    groupIds.insert(q->solidGroup);
+                    groupIdx.push_back(oi);
+                    return true;
                 }
-                if (!foundOther) return false;
-                continue;
             }
-            const bool displaceable = (isGas(q->material) && q->membraneId == 0) ||
-                (isLiquidLike(*q) && properties(q->material).density < meanDensity);
-            if (!displaceable) return false;
+            return false;
+        }
+        const bool displaceable = (isGas(q->material) && q->membraneId == 0) ||
+            (isLiquidLike(*q) && properties(q->material).density < meanDensity);
+        if (displaceable) return true;
+        // Allow loose powder grains (and unfused living Moss/Mold/microbe pixels)
+        // trapped in concave pockets or thin <=3-px floating crusts to ride along
+        // in lockstep so falling chunks never deadlock in mid-air, while never
+        // letting boulders/plants sink into planetary ground!
+        if (!isSolid(q->material) && !isGas(q->material) && !isLiquidLike(*q) &&
+            q->membraneId == 0 && riders.size() < MaxRiders) {
+            bool trappedOrFreeAhead = false;
+            for (int step = 1; step <= 3; ++step) {
+                const int ax = nx + dx * step, ay = ny + dy * step;
+                if (!grid.inBounds(ax, ay)) break;
+                const ParticleHandle ah = grid.at(ax, ay);
+                if (!ah) {
+                    trappedOrFreeAhead = true;
+                    break;
+                }
+                const auto* aq = particles_.get(ah);
+                if (!aq) break;
+                if ((aq->solidGroup != 0 && groupIds.count(aq->solidGroup)) ||
+                    (isGas(aq->material) && aq->membraneId == 0)) {
+                    trappedOrFreeAhead = true;
+                    break;
+                }
+                if (isSolid(aq->material) || aq->solidGroup != 0 || aq->membraneId != 0) break;
+            }
+            if (trappedOrFreeAhead) {
+                riderSet.insert(th);
+                riders.push_back(th);
+                return true;
+            }
+        }
+        return false;
+    };
+
+    std::size_t gi = 0, ri = 0;
+    while (gi < groupIdx.size() || ri < riders.size()) {
+        while (gi < groupIdx.size()) {
+            const auto& c = solidClusters_[groupIdx[gi++]];
+            for (ParticleHandle h : c.members) {
+                const auto* p = particles_.get(h);
+                if (!p || !checkCell(p->x() + dx, p->y() + dy)) return false;
+            }
+        }
+        while (ri < riders.size()) {
+            const auto* p = particles_.get(riders[ri++]);
+            if (!p || !checkCell(p->x() + dx, p->y() + dy)) return false;
         }
     }
 
@@ -310,7 +356,7 @@ bool Simulation::tryShiftSolidCluster(SolidCluster& cluster, int dx, int dy, flo
         ParticleHandle h;
         int ox, oy, nx, ny;
         int oldOwner;
-        std::size_t clusterIdx;
+        std::size_t clusterIdx; // SIZE_MAX for loose riders
     };
     std::vector<MoveEntry> moves;
     for (std::size_t ci : groupIdx) {
@@ -321,8 +367,14 @@ bool Simulation::tryShiftSolidCluster(SolidCluster& cluster, int dx, int dy, flo
             moves.push_back({h, ox, oy, ox + dx, oy + dy, p->owner, ci});
         }
     }
+    for (ParticleHandle h : riders) {
+        const auto* p = particles_.get(h);
+        if (!p) continue;
+        const int ox = p->x(), oy = p->y();
+        moves.push_back({h, ox, oy, ox + dx, oy + dy, p->owner, std::numeric_limits<std::size_t>::max()});
+    }
 
-    // 2. Vacate all participating cluster cells first.
+    // 2. Vacate all participating cluster & rider cells first.
     for (const auto& m : moves) {
         auto* p = particles_.get(m.h);
         grid.remove(*p, m.h);
@@ -341,19 +393,28 @@ bool Simulation::tryShiftSolidCluster(SolidCluster& cluster, int dx, int dy, flo
         }
     }
 
-    // 4. Place all participating cluster members at their shifted destinations,
+    // 4. Place all participating cluster members & riders at their shifted destinations,
     //    preserving each particle's true owner layer so moving moons never lose chunks!
     for (const auto& m : moves) {
         auto* p = particles_.get(m.h);
-        auto& mc = solidClusters_[m.clusterIdx];
-        const int targetOwner = (m.oldOwner >= 0) ? m.oldOwner : mc.owner;
-        p->place(m.nx, m.ny, -1, nullptr);
-        if (!grid.insert(*p, m.h, targetOwner)) {
+        if (m.clusterIdx != std::numeric_limits<std::size_t>::max()) {
+            auto& mc = solidClusters_[m.clusterIdx];
+            const int targetOwner = (m.oldOwner >= 0) ? m.oldOwner : mc.owner;
             p->place(m.nx, m.ny, -1, nullptr);
-            grid.insert(*p, m.h, -1);
-            mc.owner = -1;
+            if (!grid.insert(*p, m.h, targetOwner)) {
+                p->place(m.nx, m.ny, -1, nullptr);
+                grid.insert(*p, m.h, -1);
+                mc.owner = -1;
+            } else {
+                mc.owner = p->owner;
+            }
         } else {
-            mc.owner = p->owner;
+            p->place(m.nx, m.ny, -1, nullptr);
+            if (!grid.insert(*p, m.h, m.oldOwner)) {
+                p->place(m.nx, m.ny, -1, nullptr);
+                grid.insert(*p, m.h, -1);
+            }
+            p->blockedTicks = 0;
         }
         grid.layer(p->owner).disturb(p->local.x, p->local.y);
     }
@@ -610,28 +671,43 @@ void Simulation::updateSolids() {
             sumStrength += fractureStrength(p->material);
         }
         cluster.members.resize(write);
-        // Run generic reactions on any reactive fused pixels (e.g. fused Wood, Platinum, Thermite)
+        // Run generic reactions & antimatter annihilation on fused pixels
         // since fused pixels are intentionally excluded from scheduled_.
         {
             bool anyReactive = false;
+            bool anyAnti = false;
             for (ParticleHandle h : cluster.members) {
-                if (const auto* p = particles_.get(h); p && (p->pendingReaction >= 0 || materialHasActiveReactions(p->material))) {
-                    anyReactive = true;
-                    break;
+                if (const auto* p = particles_.get(h)) {
+                    if (p->pendingReaction >= 0 || materialHasActiveReactions(p->material)) anyReactive = true;
+                    if (isAntimatter(p->material)) anyAnti = true;
                 }
             }
-            if (anyReactive) {
+            if (anyReactive || anyAnti) {
                 const auto snapshot = cluster.members;
                 for (ParticleHandle h : snapshot) {
-                    if (auto* p = particles_.get(h); p && (p->pendingReaction >= 0 || materialHasActiveReactions(p->material))) {
+                    auto* p = particles_.get(h);
+                    if (!p) continue;
+                    if (anyAnti && isAntimatter(p->material) && tryAnnihilate(h, *p)) continue;
+                    if (anyReactive && (p->pendingReaction >= 0 || materialHasActiveReactions(p->material))) {
                         stepParticleReactions(h, *p);
                     }
+                }
+                if (anyAnti) {
+                    std::erase_if(cluster.members, [&](ParticleHandle h) {
+                        const auto* p = particles_.get(h);
+                        return !p || p->solidGroup != cluster.id;
+                    });
                 }
             }
         }
         if (cluster.members.size() <= 1) {
             for (ParticleHandle h : cluster.members) {
-                if (auto* p = particles_.get(h)) p->solidGroup = 0;
+                if (auto* p = particles_.get(h)) {
+                    p->solidGroup = 0;
+                    p->blockedTicks = 0;
+                    planetoid_.grid.layer(p->owner).disturb(p->local.x, p->local.y);
+                    scheduleUnfused(h, *p);
+                }
             }
             cluster.members.clear();
             continue;
@@ -762,7 +838,19 @@ void Simulation::updateSolids() {
             const float amag = std::hypot(acc.x, acc.y);
             if (amag > 1e-5f) { gx = acc.x / amag; gy = acc.y / amag; }
         } else {
-            if (gSample.strength > 0.0f) {
+            // If this cluster's center of mass is already centered on its own gravicenter
+            // (e.g. a compact fused Strangelet core), damp motion so it doesn't oscillate
+            // back and forth across the 1-pixel gravicenter!
+            bool atGraviCenter = false;
+            if (c.owner >= 0 && c.owner < int(field().grids.size())) {
+                const auto gc = field().grids[c.owner].center;
+                if (std::hypot(comX - float(gc.x), comY - float(gc.y)) < 1.35f) {
+                    atGraviCenter = true;
+                    c.motionX *= 0.2f;
+                    c.motionY *= 0.2f;
+                }
+            }
+            if (!atGraviCenter && gSample.strength > 0.0f) {
                 const float gmag = std::hypot(gSample.x, gSample.y);
                 if (gmag > 1e-4f) {
                     gx = gSample.x / gmag;

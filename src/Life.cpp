@@ -328,7 +328,9 @@ std::optional<SeedInspectInfo> Simulation::inspectSeed(int x, int y) const {
         addCrit("Temp (-30..50 C)", p->temperature >= -30.0f && p->temperature <= 50.0f);
         addCrit("Near Soil/Rock", hasNear(2, [](const Particle& q) { return isTreeGround(q.material); }));
         addCrit("Atmo (O2/CO2)", hasNear(12, [](const Particle& q) { return q.material == Material::Oxygen || q.material == Material::CO2; }));
-        addCrit("No Wood (2 px)", !hasNear(2, [](const Particle& q) { return q.material == Material::Wood; }));
+        addCrit("No Living Tree (2 px)", !hasNear(2, [](const Particle& q) {
+            return q.lifeId != 0 && static_cast<SpeciesId>(q.lifeSpecies) == SpeciesId::Tree;
+        }));
     } else if (m == Material::KelpSeed) {
         info.targetSpecies = SpeciesId::Kelp;
         addCrit("Temp (-5..45 C)", p->temperature >= -5.0f && p->temperature <= 45.0f);
@@ -1813,8 +1815,21 @@ bool Simulation::growOrganismStep(Organism& org, bool consumeSubstrate) {
             });
             int placed = 0;
             bool anyRemaining = !isFinalStage;
+            auto is8AdjToBalloon = [&](int cx, int cy) -> bool {
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (dx == 0 && dy == 0) continue;
+                        const int nx = cx + dx, ny = cy + dy;
+                        if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                        if (const auto* q = particles_.get(planetoid_.grid.at(nx, ny)); q && q->lifeId == org.id)
+                            return true;
+                    }
+                }
+                return false;
+            };
             for (const auto& c : cands) {
                 const int wx = c.wx, wy = c.wy;
+                if (!is8AdjToBalloon(wx, wy)) continue; // Never spawn disconnected balloon chunks while growing!
                 if (const ParticleHandle occ = planetoid_.grid.at(wx, wy)) {
                     const auto* oq = particles_.get(occ);
                     if (oq && oq->lifeId == org.id) continue;
@@ -1826,7 +1841,7 @@ bool Simulation::growOrganismStep(Organism& org, bool consumeSubstrate) {
                 if (consumeSubstrate) {
                     if (org.growthFuel == 0) {
                         if (!consumeRootSubstrate(org)) { anyRemaining = true; break; }
-                        org.growthFuel = 2; // 1 rock/soil fuels 2 plastic pixels!
+                        org.growthFuel = 4; // 1 rock/soil fuels 4 plastic pixels so balloons reliably finish & stay tethered!
                     }
                     --org.growthFuel;
                 }
@@ -2614,31 +2629,36 @@ bool Simulation::reproduceOrganismStep(Organism& org) {
     }
 
     // Special Pitcher-Pod behavior: violently launch a Soap bubble into space packed with
-    // its own PodSeed (or mutated seed!) + ~33% chance of 1-2 hitchhiking seeds/spores from nearby species!
-    // Requires consuming 1 nearby Water/Brine pixel (radius 18 px) to generate the bubble; falls back to
-    // local seed puff when dry so it survives on dry worlds without launching free bubbles.
+    // its own PodSeed (or mutated seed!) + ~55% chance of 1-2 hitchhiking seeds/spores from nearby species!
+    // Consuming 1 nearby Water/Brine pixel (radius 26 px) grants 3 bubble-launch charges; falls back to
+    // local seed puff when completely dry.
     if (org.species == SpeciesId::PitcherPod) {
-        ParticleHandle waterH = 0;
-        int waterX = 0, waterY = 0, bestWaterD2 = 18 * 18 + 1;
-        for (int dy = -18; dy <= 18; ++dy) {
-            for (int dx = -18; dx <= 18; ++dx) {
-                const int d2 = dx * dx + dy * dy;
-                if (d2 > 18 * 18 || d2 >= bestWaterD2) continue;
-                const int wx = rootP->x() + dx, wy = rootP->y() + dy;
-                if (!planetoid_.grid.inBounds(wx, wy)) continue;
-                const ParticleHandle wh = planetoid_.grid.at(wx, wy);
-                if (!wh) continue;
-                const auto* wq = particles_.get(wh);
-                if (wq && wq->lifeId == 0 && wq->solidGroup == 0 && wq->membraneId == 0 &&
-                    (wq->material == Material::Water || wq->material == Material::Brine)) {
-                    bestWaterD2 = d2;
-                    waterH = wh;
-                    waterX = wx;
-                    waterY = wy;
+        if (org.excreteCredits <= 0) {
+            ParticleHandle waterH = 0;
+            int waterX = 0, waterY = 0, bestWaterD2 = 26 * 26 + 1;
+            for (int dy = -26; dy <= 26; dy += 2) {
+                for (int dx = -26; dx <= 26; dx += 2) {
+                    const int d2 = dx * dx + dy * dy;
+                    if (d2 > 26 * 26 || d2 >= bestWaterD2) continue;
+                    const int wx = rootP->x() + dx, wy = rootP->y() + dy;
+                    if (!planetoid_.grid.inBounds(wx, wy)) continue;
+                    const ParticleHandle wh = planetoid_.grid.at(wx, wy);
+                    if (!wh) continue;
+                    const auto* wq = particles_.get(wh);
+                    if (wq && wq->lifeId == 0 && wq->solidGroup == 0 && wq->membraneId == 0 &&
+                        (wq->material == Material::Water || wq->material == Material::Brine)) {
+                        bestWaterD2 = d2;
+                        waterH = wh;
+                        waterX = wx;
+                        waterY = wy;
+                    }
                 }
             }
+            if (waterH && eraseAt(waterX, waterY)) {
+                org.excreteCredits = 3; // 1 Water/Brine droplet fuels 3 bio-bubble launches!
+            }
         }
-        if (waterH) {
+        if (org.excreteCredits > 0) {
             const auto* tipP = particles_.get(org.body.back());
             const int bx0 = tipP ? tipP->x() : rootP->x();
             const int by0 = tipP ? tipP->y() : rootP->y();
@@ -2650,15 +2670,15 @@ bool Simulation::reproduceOrganismStep(Organism& org) {
             if (mutatedToSp != SpeciesId::None) {
                 recordEvolutionEvent(EvolutionEventKind::Mutation, bx0, by0, org.species, mutatedToSp, false);
             }
-            // ~33% cross-pollination hitchhiker chance: pack 1-2 seeds from nearby living organisms!
-            if ((rng_() % 3U) == 0U) {
+            // ~55% cross-pollination hitchhiker chance: pack 1-2 seeds from nearby living organisms!
+            if ((rng_() % 100U) < 55U) {
                 std::vector<Material> nearbySeeds;
                 for (const auto& other : organisms_) {
                     if (!other.alive || other.id == org.id || other.species == SpeciesId::PitcherPod || other.body.empty()) continue;
                     const auto* orp = particles_.get(other.body[0]);
                     if (!orp) continue;
                     const int ddx = orp->x() - rootP->x(), ddy = orp->y() - rootP->y();
-                    if (ddx * ddx + ddy * ddy <= 32 * 32) {
+                    if (ddx * ddx + ddy * ddy <= 36 * 36) {
                         const Material sm = speciesSpec(other.species).seedMaterial;
                         if (sm != Material{}) nearbySeeds.push_back(sm);
                     }
@@ -2677,7 +2697,7 @@ bool Simulation::reproduceOrganismStep(Organism& org) {
             vx = (vx / vm) * 1.15f;
             vy = (vy / vm) * 1.15f;
             if (launchBioBubble(launchX, launchY, vx, vy, parentBody, cargo, rootP->temperature)) {
-                eraseAt(waterX, waterY);
+                --org.excreteCredits;
                 pressure_.addPressure(bx0, by0, spec.puffPressure);
                 pressure_.addVelocity(bx0, by0, vx * 4.0f, vy * 4.0f);
                 return true;
@@ -4120,10 +4140,12 @@ void Simulation::stepBalloon(Organism& org) {
         popBalloonLayer(org);
         return;
     }
-    if (org.balloonBulbBuilt) {
-        bool fragmented = (liveBody < 20) || (maxBX - minBX > 12) || (maxBY - minBY > 12);
+    if (org.balloonBulbBuilt || liveBody >= 6) {
+        bool fragmented = org.balloonBulbBuilt
+            ? ((liveBody < 20) || (maxBX - minBX > 12) || (maxBY - minBY > 12))
+            : ((maxBX - minBX > 12) || (maxBY - minBY > 12));
         if (!fragmented && liveBody >= 2) {
-            // 8-connected BFS across bulb pixels to detect any slice splitting the balloon in two!
+            // 8-connected BFS across bulb pixels to detect any slice splitting the balloon (even while growing!)
             std::vector<std::uint8_t> vis(bodyCells.size(), 0);
             std::vector<std::size_t> q;
             q.reserve(bodyCells.size());
@@ -4143,12 +4165,16 @@ void Simulation::stepBalloon(Organism& org) {
             if (q.size() < bodyCells.size()) fragmented = true;
         }
         if (fragmented) {
-            org.colorVariant = 0;
-            org.balloonPopCooldown = 0;
-            popBalloonLayer(org);
+            if (org.balloonBulbBuilt) {
+                org.colorVariant = 0;
+                org.balloonPopCooldown = 0;
+                popBalloonLayer(org);
+            } else {
+                killOrganism(org, true, "Fragmented");
+            }
             return;
         }
-        if (liveBody < org.balloonBodyExpected) {
+        if (org.balloonBulbBuilt && liveBody < org.balloonBodyExpected) {
             popBalloonLayer(org);
             return;
         }
@@ -4210,12 +4236,12 @@ void Simulation::stepBalloon(Organism& org) {
                 }
             }
         }
-        // 2a. Check if root is still touching ground (if not, snap free!)
+        // 2a. Check if root is still near ground (radius 2 so substrate consumption never snaps its own tether!)
         bool rootOk = false;
         if (!org.balloonString.empty()) {
             if (const auto* rp = particles_.get(org.balloonString[0]); rp && rp->lifeId == org.id) {
-                for (int dy = -1; dy <= 1 && !rootOk; ++dy) {
-                    for (int dx = -1; dx <= 1 && !rootOk; ++dx) {
+                for (int dy = -2; dy <= 2 && !rootOk; ++dy) {
+                    for (int dx = -2; dx <= 2 && !rootOk; ++dx) {
                         if (dx == 0 && dy == 0) continue;
                         const int nx = rp->x() + dx, ny = rp->y() + dy;
                         if (!planetoid_.grid.inBounds(nx, ny)) continue;
@@ -4250,7 +4276,7 @@ void Simulation::stepBalloon(Organism& org) {
             // 2c. Only a strong blast / gale snaps the tether string (so gentle-to-moderate winds bend & sway it!)
             const auto pr = pressure_.sample(ibx, iby);
             const float windSpd = std::hypot(pr.vx, pr.vy);
-            if (windSpd > 3.8f || std::abs(pr.p) > 15.0f) {
+            if (windSpd > 5.2f || std::abs(pr.p) > 22.0f) {
                 const std::size_t breakAt = org.balloonString.empty() ? 0 : (rng_() % org.balloonString.size());
                 snapStringAt(breakAt);
             } else {
@@ -4677,6 +4703,19 @@ void Simulation::waveKelpStep(Organism& org) {
             }
         }
 
+        // Ensure swaying never fuses into a neighboring different organism!
+        auto touchesOtherOrg = [&](int cx, int cy) -> bool {
+            constexpr Cell dirs[4] = {{1,0},{-1,0},{0,1},{0,-1}};
+            for (Cell d : dirs) {
+                const int ox = cx + d.x, oy = cy + d.y;
+                if (!planetoid_.grid.inBounds(ox, oy)) continue;
+                if (const auto* oq = particles_.get(planetoid_.grid.at(ox, oy));
+                    oq && oq->lifeId != 0 && oq->lifeId != org.id) return true;
+            }
+            return false;
+        };
+        if (touchesOtherOrg(nx, ny)) continue;
+
         // Check if this stalk segment has an attached lateral blade right after it in org.body
         const bool hasBlade = (bi + 1 < org.body.size()) &&
             particles_.get(org.body[bi + 1]) &&
@@ -4699,6 +4738,7 @@ void Simulation::waveKelpStep(Organism& org) {
             if (!bp) continue;
             const int bnx = bp->x() + dx;
             const int bny = bp->y() + dy;
+            if (touchesOtherOrg(bnx, bny)) continue;
             // Determine if stalk moves into blade's cell (move blade first) or blade moves into stalk's cell (move stalk first)
             const bool stalkIntoBlade = (nx == bp->x() && ny == bp->y());
             const bool bladeIntoStalk = (bnx == p->x() && bny == p->y());
@@ -4902,10 +4942,15 @@ void Simulation::updateLife() {
                         break;
                     }
                 }
-                if (org.body.size() >= 2) {
+                if (org.body.size() >= 2 && org.species != SpeciesId::Kelp) {
                     if (p->solidGroup == 0) { disrupted = true; break; }
                     if (expectedGroup == 0) expectedGroup = p->solidGroup;
                     else if (p->solidGroup != expectedGroup) { disrupted = true; break; }
+                } else if (org.species == SpeciesId::Kelp && org.body.size() >= 2) {
+                    // Flexible swaying Kelp can temporarily become 8-connected (diagonal) during waveKelpStep,
+                    // which causes 4-connected SolidCluster splits when grazed — allow multiple intact fused
+                    // segments as long as every pixel is still fused, intact, and at its exact bodyOffset!
+                    if (p->solidGroup == 0) { disrupted = true; break; }
                 }
             }
         }
@@ -5094,7 +5139,7 @@ void Simulation::updateLife() {
                                  org.species == SpeciesId::Balloon)
                     ? (20 + int(rng_() % 20U))
                     : (org.species == SpeciesId::Tree || org.species == SpeciesId::Mushroom)
-                    ? (28 + int(rng_() % 28U))
+                    ? (20 + int(rng_() % 20U))
                     : (50 + int(rng_() % 50U));
                 growOrganismStep(org);
             }
@@ -5446,7 +5491,7 @@ void Simulation::updateLife() {
                 continue;
             }
             if (((org.age + int(org.id * 5U)) % 16) == 0 && org.hungerTimer < maxH - 300) {
-                constexpr float LightCost = 0.06f;
+                constexpr float LightCost = 0.020f;
                 if (!settings_.radiationEnabled || org.photonEnergyBank >= LightCost) {
                     if (settings_.radiationEnabled) {
                         org.photonEnergyBank = std::max(0.0f, org.photonEnergyBank - LightCost);
@@ -5457,8 +5502,19 @@ void Simulation::updateLife() {
             }
         } else if (org.photosynth) {
             constexpr int PhotosynthMaxHunger = 3000;
-            constexpr float PhotosynthPhotonCost = 0.08f;
-            if (--org.hungerTimer <= 0) {
+            constexpr float PhotosynthPhotonCost = 0.025f;
+            // Young Tree saplings growing their initial Wood trunk have no Leaf pixels yet —
+            // don't starve them of CO2/Light before their first leaf sprouts!
+            bool hasAnyLeaf = (org.species != SpeciesId::Tree);
+            if (!hasAnyLeaf) {
+                for (ParticleHandle bh : org.body) {
+                    if (const auto* bp = particles_.get(bh); bp && bp->material == Material::Leaf) {
+                        hasAnyLeaf = true;
+                        break;
+                    }
+                }
+            }
+            if (hasAnyLeaf && --org.hungerTimer <= 0) {
                 killOrganism(org, true, "CO2/Light starvation");
                 continue;
             }

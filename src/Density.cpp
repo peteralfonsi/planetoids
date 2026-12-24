@@ -113,7 +113,11 @@ bool Simulation::tryDensitySort(ParticleHandle handle, Particle& particle, const
 
         const MaterialProperties otherProperties = properties(other->material);
         if (ownProperties.density==otherProperties.density) continue;
-        const float densityDifference = ownProperties.density - otherProperties.density;
+        const bool invertBuoy = !vacuumFields_.empty() &&
+            (vacuumLawsAt(particle.x() + 0.5f, particle.y() + 0.5f) & VacuumAntiBuoyancy) != 0;
+        const float densityDifference = invertBuoy
+            ? (otherProperties.density - ownProperties.density)
+            : (ownProperties.density - otherProperties.density);
         const auto& light = densityDifference > 0 ? *other : particle;
         // 1-px living organisms (e.g. underwater Kelp shoots, Yeast) never density-swap with
         // liquids or powders, but DO sink freely through uncompressed gas so they never float in mid-air!

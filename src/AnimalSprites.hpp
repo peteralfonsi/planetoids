@@ -21,11 +21,16 @@ namespace ui {
 //        4 = jump/lunge, 5 = graze/munch.
 struct AnimalSpriteBank {
     static constexpr int Variants = 3;
+    static constexpr int FishVariants = 5;
+    static constexpr int BirdVariants = 5;
     static constexpr int Poses = 6;
 
     std::array<std::array<Texture2D, Poses>, Variants> critterAdult{}, critterBaby{};
     std::array<std::array<Texture2D, Poses>, Variants> hogAdult{}, hogBaby{};
     std::array<std::array<Texture2D, Poses>, Variants> bearAdult{}, bearBaby{};
+    std::array<std::array<Texture2D, Poses>, Variants> walrusAdult{}, walrusBaby{};
+    std::array<std::array<Texture2D, 4>, FishVariants> fishAdult{}, fishBaby{};
+    std::array<std::array<Texture2D, Poses>, BirdVariants> birdAdult{}, birdBaby{};
     std::array<Texture2D, 4> beeFrames{};
     bool loaded = false;
 
@@ -508,6 +513,275 @@ struct AnimalSpriteBank {
                                        Color{252, 214, 54, 255}, Color{234, 184, 32, 255},
                                        Color{72, 52, 30, 255},   Color{255, 240, 144, 255});
         }
+
+        // --- FISH (5 tropical colors x 3 size scales: 9x6 adult, 6x3 baby, chunky square aesthetic!) ---
+        constexpr Coat fishCoats[FishVariants] = {
+            {{250, 142, 56, 255},  {232, 108, 36, 255},  {174, 72, 24, 255},   {254, 232, 206, 255}}, // Clownfish orange
+            {{68, 198, 244, 255},  {44, 162, 218, 255},  {28, 112, 164, 255},  {196, 242, 255, 255}}, // Tropical blue
+            {{250, 222, 68, 255},  {232, 192, 38, 255},  {172, 134, 22, 255},  {255, 246, 178, 255}}, // Sunburst yellow
+            {{242, 114, 174, 255}, {216, 82, 146, 255},  {158, 52, 102, 255},  {254, 208, 232, 255}}, // Coral pink
+            {{92, 224, 132, 255},  {62, 192, 104, 255},  {38, 136, 72, 255},   {204, 250, 216, 255}}, // Reef green
+        };
+        static constexpr const char* FishAdult0[6] = {
+            "O..OOOO..",
+            "OOOFFFSO.",
+            "OOSFFKFO.",
+            "OOSBBFFO.",
+            "OOOBBBFO.",
+            "O..OOOO.."
+        };
+        static constexpr const char* FishAdult1[6] = {
+            ".O.OOOO..",
+            "OOOFFFSO.",
+            ".OSFFKFO.",
+            ".OSBBFFO.",
+            "OOOBBBFO.",
+            ".O.OOOO.."
+        };
+        static constexpr const char* FishBaby0[3] = {
+            "O.OOO.",
+            "OOFKFO",
+            "O.OOO."
+        };
+        static constexpr const char* FishBaby1[3] = {
+            ".OOOO.",
+            "OOFKFO",
+            ".OOOO."
+        };
+        static constexpr const char* const* FishAdultFrames[4] = {FishAdult0, FishAdult1, FishAdult0, FishAdult1};
+        static constexpr const char* const* FishBabyFrames[4]  = {FishBaby0,  FishBaby1,  FishBaby0,  FishBaby1};
+        for (int v = 0; v < FishVariants; ++v) {
+            for (int f = 0; f < 4; ++f) {
+                fishAdult[v][f] = buildSprite(9, 6, FishAdultFrames[f], fishCoats[v].fill, fishCoats[v].shade, fishCoats[v].outline, fishCoats[v].belly);
+                fishBaby[v][f]  = buildSprite(6, 3, FishBabyFrames[f],  fishCoats[v].fill, fishCoats[v].shade, fishCoats[v].outline, fishCoats[v].belly);
+            }
+        }
+
+        // --- WALRUS (amphibious chunky tusked marine mammal: 18x12 adult, 12x9 baby) ---
+        // Uses 'T' (ivory white) for big iconic tusks and 'B' for plump whiskered snout!
+        constexpr Coat walrusCoats[Variants] = {
+            {{168, 132, 114, 255}, {142, 108, 92, 255},  {102, 74, 62, 255},   {208, 178, 158, 255}}, // Warm cinnamon
+            {{134, 138, 146, 255}, {108, 112, 122, 255}, {74, 78, 88, 255},    {178, 182, 188, 255}}, // Arctic slate
+            {{188, 158, 132, 255}, {162, 132, 106, 255}, {118, 92, 72, 255},   {224, 200, 178, 255}}, // Sandy tan
+        };
+        static constexpr const char* WalrusAdultWalk0[12] = {
+            "..................",
+            "....OOOOOOOOOO....",
+            "...OSFFFFFFFFFO...",
+            "..OSSFFFFFFFFFFO..",
+            ".OSFFFFFFFKFFKFO..",
+            ".OSFFFFFFFBBBBBB..",
+            "O.OFFFFSSFBBNBBB..",
+            ".OOFFFFSSSBBBBBB..",
+            "..OFFFFSSSBTBTBO..",
+            "...OOOOOOOO.T.T...",
+            "...OO...OO..T.T...",
+            "..OOO...OOO......."
+        };
+        static constexpr const char* WalrusAdultWalk1[12] = {
+            "..................",
+            "....OOOOOOOOOO....",
+            "...OSFFFFFFFFFO...",
+            "..OSSFFFFFFFFFFO..",
+            ".OSFFFFFFFKFFKFO..",
+            ".OSFFFFFFFBBBBBB..",
+            "O.OFFFFSSFBBNBBB..",
+            ".OOFFFFSSSBBBBBB..",
+            "..OFFFFSSSBTBTBO..",
+            "...OOOOOOOO.T.T...",
+            "....OO...OO.T.T...",
+            "....OOO..OOO......"
+        };
+        static constexpr const char* WalrusAdultJump[12] = {
+            "....OOOOOOOOOO....",
+            "...OSFFFFFFFFFO...",
+            "..OSSFFFFFFFFFFO..",
+            ".OSFFFFFFFKFFKFO..",
+            ".OSFFFFFFFBBBBBB..",
+            "O.OFFFFSSFBBNBBB..",
+            ".OOFFFFSSSBBBBBB..",
+            "..OFFFFSSSBTBTBO..",
+            "...OOOOOOOO.T.T...",
+            "..OO.....OO.T.T...",
+            "..................",
+            ".................."
+        };
+        static constexpr const char* WalrusAdultGraze[12] = {
+            "..................",
+            ".....OOOOOOOOOO...",
+            "...OOSFFFFFFFFFO..",
+            "..OSSFFFFFFFFFFO..",
+            ".OSFFFFFFFKFFKFO..",
+            "O.OFFFFSSSBBBBBB..",
+            ".OOFFFFSSFBBNBBB..",
+            "..OFFFFSSSBBBBBB..",
+            "...OOOOOOOO.T.T...",
+            "...OO...OO..T.T...",
+            "..OOO...OOO.......",
+            ".................."
+        };
+        static constexpr const char* const* WalrusAdultPoses[Poses] = {
+            WalrusAdultWalk0, WalrusAdultWalk1, WalrusAdultWalk0, WalrusAdultWalk1,
+            WalrusAdultJump, WalrusAdultGraze
+        };
+
+        static constexpr const char* WalrusBabyWalk0[9] = {
+            "............",
+            "..OOOOOOO...",
+            ".OSFFFFFFO..",
+            ".OSFFKFKFO..",
+            "O.OFFSBBBB..",
+            ".OOFFSBNBB..",
+            "..OOOOOBTO..",
+            "..OO..O.T...",
+            ".OO...OO...."
+        };
+        static constexpr const char* WalrusBabyWalk1[9] = {
+            "............",
+            "..OOOOOOO...",
+            ".OSFFFFFFO..",
+            ".OSFFKFKFO..",
+            "O.OFFSBBBB..",
+            ".OOFFSBNBB..",
+            "..OOOOOBTO..",
+            "...OO.O.T...",
+            "...OO..OO..."
+        };
+        static constexpr const char* WalrusBabyJump[9] = {
+            "..OOOOOOO...",
+            ".OSFFFFFFO..",
+            ".OSFFKFKFO..",
+            "O.OFFSBBBB..",
+            ".OOFFSBNBB..",
+            "..OOOOOBTO..",
+            ".OO...O.T...",
+            "............",
+            "............"
+        };
+        static constexpr const char* const* WalrusBabyPoses[Poses] = {
+            WalrusBabyWalk0, WalrusBabyWalk1, WalrusBabyWalk0, WalrusBabyWalk1,
+            WalrusBabyJump, WalrusBabyWalk0
+        };
+        for (int v = 0; v < Variants; ++v) {
+            for (int p = 0; p < Poses; ++p) {
+                walrusAdult[v][p] = buildSprite(18, 12, WalrusAdultPoses[p], walrusCoats[v].fill, walrusCoats[v].shade, walrusCoats[v].outline, walrusCoats[v].belly,
+                                                Color{68, 52, 46, 255});
+                walrusBaby[v][p]  = buildSprite(12, 9,  WalrusBabyPoses[p],  walrusCoats[v].fill, walrusCoats[v].shade, walrusCoats[v].outline, walrusCoats[v].belly,
+                                                Color{68, 52, 46, 255});
+            }
+        }
+
+        // --- BIRD (5 vibrant plumage colors: 9x9 adult, 6x6 baby; walk, flap, roost, peck!) ---
+        // Poses: 0,1 = walk/hop, 2,3 = wing-flap flying, 4 = jump/fly-up, 5 = peck/graze
+        constexpr Coat birdCoats[BirdVariants] = {
+            {{232, 62, 68, 255},   {196, 42, 48, 255},   {142, 28, 34, 255},   {248, 174, 168, 255}}, // Cardinal red
+            {{68, 146, 238, 255},  {46, 112, 204, 255},  {32, 74, 142, 255},   {236, 244, 252, 255}}, // Bluejay blue
+            {{250, 214, 58, 255},  {228, 182, 34, 255},  {168, 126, 22, 255},  {255, 246, 184, 255}}, // Canary gold
+            {{78, 212, 108, 255},  {52, 176, 82, 255},   {34, 122, 56, 255},   {226, 250, 174, 255}}, // Emerald parakeet
+            {{104, 112, 124, 255}, {76, 82, 94, 255},    {48, 52, 62, 255},    {242, 134, 68, 255}},  // Robin slate-orange
+        };
+        static constexpr const char* BirdAdultWalk0[9] = {
+            "....O....",
+            "...OOOO..",
+            "..OFFFFO.",
+            ".OOSFFKFN",
+            "O.OSFFFNN",
+            ".OOFBBFO.",
+            "..OOOOO..",
+            "...O.O...",
+            "...O..O.."
+        };
+        static constexpr const char* BirdAdultWalk1[9] = {
+            "....O....",
+            "...OOOO..",
+            "..OFFFFO.",
+            ".OOSFFKFN",
+            "O.OSFFFNN",
+            ".OOFBBFO.",
+            "..OOOOO..",
+            "....O....",
+            "...O.O..."
+        };
+        static constexpr const char* BirdAdultFly0[9] = {
+            "..OO.....",
+            ".OSSO.OO.",
+            ".OSOOFFO.",
+            "O.OOSFKFN",
+            ".OOFFBFNN",
+            "..OOBBFO.",
+            "...OOOO..",
+            ".........",
+            "........."
+        };
+        static constexpr const char* BirdAdultFly1[9] = {
+            ".........",
+            "....OOOO.",
+            "..OOFFFO.",
+            "O.OFFFKFN",
+            ".OOSFBFNN",
+            ".OSSOFO..",
+            "..OO.OO..",
+            ".........",
+            "........."
+        };
+        static constexpr const char* BirdAdultGraze[9] = {
+            ".........",
+            "....O....",
+            "..OOOOO..",
+            ".OOSFFFO.",
+            "O.OFFFKFO",
+            ".OOFBBFNN",
+            "..OOOOO.N",
+            "...O.O...",
+            "...O..O.."
+        };
+        static constexpr const char* const* BirdAdultPoses[Poses] = {
+            BirdAdultWalk0, BirdAdultWalk1, BirdAdultFly0, BirdAdultFly1, BirdAdultFly0, BirdAdultGraze
+        };
+
+        static constexpr const char* BirdBabyWalk0[6] = {
+            "..OO..",
+            ".OFFO.",
+            "OOFKFN",
+            ".OBFO.",
+            ".OOOO.",
+            "..OO.."
+        };
+        static constexpr const char* BirdBabyWalk1[6] = {
+            "..OO..",
+            ".OFFO.",
+            "OOFKFN",
+            ".OBFO.",
+            ".OOOO.",
+            ".O..O."
+        };
+        static constexpr const char* BirdBabyFly0[6] = {
+            "O.OO..",
+            "OOSFO.",
+            ".OFKFN",
+            ".OBBO.",
+            "..OO..",
+            "......"
+        };
+        static constexpr const char* BirdBabyFly1[6] = {
+            "..OO..",
+            ".OFFO.",
+            "OOSKFN",
+            "O.BBO.",
+            "..OO..",
+            "......"
+        };
+        static constexpr const char* const* BirdBabyPoses[Poses] = {
+            BirdBabyWalk0, BirdBabyWalk1, BirdBabyFly0, BirdBabyFly1, BirdBabyFly0, BirdBabyWalk0
+        };
+        for (int v = 0; v < BirdVariants; ++v) {
+            for (int p = 0; p < Poses; ++p) {
+                birdAdult[v][p] = buildSprite(9, 9, BirdAdultPoses[p], birdCoats[v].fill, birdCoats[v].shade, birdCoats[v].outline, birdCoats[v].belly,
+                                              Color{248, 186, 52, 255});
+                birdBaby[v][p]  = buildSprite(6, 6, BirdBabyPoses[p],  birdCoats[v].fill, birdCoats[v].shade, birdCoats[v].outline, birdCoats[v].belly,
+                                              Color{248, 186, 52, 255});
+            }
+        }
         loaded = true;
     }
 
@@ -521,8 +795,20 @@ struct AnimalSpriteBank {
                 if (hogBaby[v][p].id)      UnloadTexture(hogBaby[v][p]);
                 if (bearAdult[v][p].id)    UnloadTexture(bearAdult[v][p]);
                 if (bearBaby[v][p].id)     UnloadTexture(bearBaby[v][p]);
+                if (walrusAdult[v][p].id)  UnloadTexture(walrusAdult[v][p]);
+                if (walrusBaby[v][p].id)   UnloadTexture(walrusBaby[v][p]);
             }
         }
+        for (int v = 0; v < FishVariants; ++v)
+            for (int f = 0; f < 4; ++f) {
+                if (fishAdult[v][f].id) UnloadTexture(fishAdult[v][f]);
+                if (fishBaby[v][f].id)  UnloadTexture(fishBaby[v][f]);
+            }
+        for (int v = 0; v < BirdVariants; ++v)
+            for (int p = 0; p < Poses; ++p) {
+                if (birdAdult[v][p].id) UnloadTexture(birdAdult[v][p]);
+                if (birdBaby[v][p].id)  UnloadTexture(birdBaby[v][p]);
+            }
         for (int f = 0; f < 4; ++f) if (beeFrames[f].id) UnloadTexture(beeFrames[f]);
         loaded = false;
     }
@@ -537,6 +823,16 @@ struct AnimalSpriteBank {
             Texture2D tex{};
             if (a.species == sim::SpeciesId::Bee) {
                 tex = beeFrames[int(a.walkFrame) & 3];
+            } else if (a.species == sim::SpeciesId::Fish) {
+                const int fv = int(a.variant) % FishVariants;
+                tex = a.adult ? fishAdult[fv][int(a.walkFrame) & 3] : fishBaby[fv][int(a.walkFrame) & 3];
+            } else if (a.species == sim::SpeciesId::Bird) {
+                const int bv = int(a.variant) % BirdVariants;
+                const int bPose = a.jumping ? (2 + (int(a.walkFrame) & 1))
+                                            : (a.grazing ? 5 : (int(a.walkFrame) & 1));
+                tex = a.adult ? birdAdult[bv][bPose] : birdBaby[bv][bPose];
+            } else if (a.species == sim::SpeciesId::Walrus) {
+                tex = a.adult ? walrusAdult[v][pose] : walrusBaby[v][pose];
             } else if (a.species == sim::SpeciesId::Hog) {
                 tex = a.adult ? hogAdult[v][pose] : hogBaby[v][pose];
             } else if (a.species == sim::SpeciesId::Bear) {
@@ -558,8 +854,15 @@ struct AnimalSpriteBank {
                 const float s = u * u * (3.0f - 2.0f * u);
                 angleDeg = cardDeg + (diff >= 0.0f ? 45.0f : -45.0f) * s;
             }
-            const float wWorld = (a.species == sim::SpeciesId::Bee) ? 2.0f : float(a.length);
-            const float hWorld = (a.species == sim::SpeciesId::Bee) ? 2.0f : float(a.height);
+            float wWorld = (a.species == sim::SpeciesId::Bee) ? 2.0f : float(a.length);
+            float hWorld = (a.species == sim::SpeciesId::Bee) ? 2.0f : float(a.height);
+            if (a.species == sim::SpeciesId::Fish) {
+                // Varying fish sizes (0.82x small, 1.0x medium, 1.22x large) per individual!
+                static constexpr float FishScale[3] = {0.82f, 1.00f, 1.22f};
+                const float fs = FishScale[a.id % 3U];
+                wWorld *= fs;
+                hWorld *= fs;
+            }
 
             const float rad = angleDeg * 0.0174532925f;
             const float rUx = std::sin(rad), rUy = -std::cos(rad);
@@ -581,7 +884,9 @@ struct AnimalSpriteBank {
             const Vector2 origin{wWorld * 0.5f, hWorld * 0.5f};
 
             Color tint = WHITE;
-            if (a.hurtFlash) {
+            if (a.frozen) {
+                tint = Color{156, 224, 255, 255}; // Frosty icy-blue cryogenic spacefarer tint!
+            } else if (a.hurtFlash) {
                 tint = Color{255, 78, 78, 255}; // Bright red flash on combat hit!
             } else if (lifeView) {
                 const auto lc = sim::speciesSpec(a.species).lifeViewColor;

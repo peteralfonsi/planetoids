@@ -113,6 +113,31 @@ struct ChunkImage {
                     color = {static_cast<unsigned char>(std::clamp(int(lc.r) + v / 2, 0, 255)),
                              static_cast<unsigned char>(std::clamp(int(lc.g) + v / 2, 0, 255)),
                              static_cast<unsigned char>(std::clamp(int(lc.b) + v / 2, 0, 255)), 255};
+                } else if (p->material == sim::Material::CosmicDust) {
+                    const float spd = std::hypot(p->vx, p->vy);
+                    if (spd >= 0.08f) {
+                        const float ang = std::atan2(p->vy, p->vx);
+                        float h = (ang / 6.2831853f + 1.0f + float(p->visualSeed & 31U) * 0.004f);
+                        h = (h - std::floor(h)) * 6.0f;
+                        const int hi = int(h) % 6;
+                        const float f = h - std::floor(h);
+                        const float q = 1.0f - f;
+                        float r = 1, g = 1, b = 1;
+                        if (hi == 0) { r = 1; g = f; b = 0.22f; }
+                        else if (hi == 1) { r = q; g = 1; b = 0.22f; }
+                        else if (hi == 2) { r = 0.22f; g = 1; b = f; }
+                        else if (hi == 3) { r = 0.22f; g = q; b = 1; }
+                        else if (hi == 4) { r = f; g = 0.22f; b = 1; }
+                        else { r = 1; g = 0.22f; b = q; }
+                        const float t = std::clamp((spd - 0.08f) / 0.85f, 0.25f, 1.0f);
+                        const float base = 138.0f + float(int(p->visualSeed & 15U) - 8);
+                        color = {
+                            static_cast<unsigned char>(std::clamp(int(base + (r * 255.0f - base) * t), 0, 255)),
+                            static_cast<unsigned char>(std::clamp(int(base + (g * 255.0f - base) * t), 0, 255)),
+                            static_cast<unsigned char>(std::clamp(int(base + 6.0f + (b * 255.0f - base - 6.0f) * t), 0, 255)),
+                            255
+                        };
+                    }
                 } else if (p->material == sim::Material::FlowerPetal) {
                     static constexpr unsigned char PetalRGB[8][3] = {
                         {228, 48, 56},   // 0: Red
@@ -220,7 +245,7 @@ struct ChunkImage {
             if(showIncandescent && !temperature && !showLife && p->material!=sim::Material::Fire) color=blackbodyTint(color,p->temperature);
             const int at = (y-r.y+1)*Width + x-r.x+1;
             pixels[at+Side] = color;
-            animated |= p->material == sim::Material::Adamantite || p->material == sim::Material::Quartz || p->material == sim::Material::Glass || p->material == sim::Material::Obsidian || p->material == sim::Material::Iridium || p->material == sim::Material::Osmium || p->material == sim::Material::Fire || p->material == sim::Material::Plasma || p->material == sim::Material::Nova || p->material == sim::Material::Frost || p->material == sim::Material::Gallium || p->material == sim::Material::Calorite || p->material == sim::Material::Chronite;
+            animated |= p->material == sim::Material::Adamantite || p->material == sim::Material::Quartz || p->material == sim::Material::Glass || p->material == sim::Material::Obsidian || p->material == sim::Material::Iridium || p->material == sim::Material::Osmium || p->material == sim::Material::Fire || p->material == sim::Material::Plasma || p->material == sim::Material::Nova || p->material == sim::Material::Frost || p->material == sim::Material::Gallium || p->material == sim::Material::Calorite || p->material == sim::Material::Chronite || p->material == sim::Material::CosmicDust || p->material == sim::Material::Strangelet || sim::isAntimatter(p->material);
             if (!sim::isLiquidLike(*p)) return;
             liquid = true;
             liquidAnimated |= (p->visualSeed%5)==0;

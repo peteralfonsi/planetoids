@@ -35,11 +35,15 @@ struct Photon {
     PhotonTrailPoint trailStart;
     std::uint32_t id = 0;
     std::uint8_t hasTrail = 0;
+    std::uint8_t isNeutron = 0;      // 1 = Cyan Neutron (moves slower than photons, transmutes absorbing elements)
+    std::int8_t  neutronDelta = 0;   // Fixed element-ID shift (+-1..+-5) determined at Neutron creation
+    std::uint8_t neutronCharges = 0; // Remaining transmutation charges (5..20) before Neutron is absorbed
     double energy() const { return weight * PhotonEnergyWavelength / double(wavelength); }
     double waterTemperatureRise() const {
         return energy()/(double(properties(Material::Water).density)*thermalProperties(Material::Water).specificHeat);
     }
 };
+static_assert(sizeof(Photon) == 48, "Photon must remain a compact 48-byte struct");
 
 class Simulation {
 public:
@@ -52,6 +56,7 @@ public:
 
     void step();
     bool spawnPhoton(int x,int y,double vx,double vy,double wavelength,double weight=1);
+    bool spawnNeutron(int x,int y,double vx,double vy,int delta=0,int charges=0);
     const std::vector<Photon>& photons() const { return photons_; }
     const std::vector<PhotonTrailPoint>* photonTrail(std::uint32_t id) const {
         const auto it = photonTrails_.find(id);
@@ -101,7 +106,11 @@ public:
     void pushTool(Vec2 cursor, int radius);
     const GravityField& field() const { return planetoid_.field; }
     FieldSample gravityAt(float x, float y) const {
-        return field().sample(x, y, planetoid_.gravityCenter);
+        auto s = field().sample(x, y, planetoid_.gravityCenter);
+        if (!vacuumFields_.empty() && s.strength > 0.0f) {
+            applyVacuumGravity(s, x, y);
+        }
+        return s;
     }
     void clear();
     void seedFlyby();
@@ -147,7 +156,7 @@ public:
     bool hasChronite() const { return !chroniteFields_.empty(); }
     const std::vector<ChroniteField>& chroniteFields() const { return chroniteFields_; }
     float timeScaleAt(int x, int y) const {
-        if (chroniteFields_.empty()) return 1.0f;
+        if (chroniteFields_.empty() && vacuumFields_.empty()) return 1.0f;
         float best = 1.0f;
         bool hit = false;
         for (const auto& f : chroniteFields_) {
@@ -159,6 +168,11 @@ public:
                           : std::max(best, f.scale);
             }
         }
+        if (!vacuumFields_.empty()) {
+            const std::uint32_t vl = vacuumLawsAt(float(x) + 0.5f, float(y) + 0.5f);
+            if (vl & VacuumSlowMo) best *= 0.25f;
+            else if (vl & VacuumFastMo) best *= 3.0f;
+        }
         return best;
     }
     bool spawn(Material material, int x, int y, std::uint32_t seed = 0, Material origin = {});
@@ -169,6 +183,80 @@ public:
     bool fuseExisting(int x, int y);
     void detachFromSolidGroup(ParticleHandle handle, Particle& particle);
     void detachFromMembrane(ParticleHandle handle, Particle& particle);
+    const std::vector<ParticleHandle>& strangeletHandles() const { return strangeletHandles_; }
+    const std::vector<ParticleHandle>& blackHoleHandles() const { return blackHoleHandles_; }
+    const std::vector<ParticleHandle>& whiteHoleHandles() const { return whiteHoleHandles_; }
+    // False Vacuum Decay (0.31.5 / 0.31.6): expanding bubble that rewrites local physics laws inside its radius.
+    enum VacuumLawBits : std::uint32_t {
+        VacuumLiquefyTerrain    = 1U << 0,  // Powders behave like sloshing liquids
+        VacuumSolidifyFluids    = 1U << 1,  // Liquids behave like high-angle powders
+        VacuumInvertedGravity   = 1U << 2,  // Local gravity flips sign (-gx, -gy)
+        VacuumVortexGravity     = 1U << 3,  // Outward-swirling vortex gravity
+        VacuumScrambledPhases   = 1U << 4,  // Scrambled melting/boiling points & phase products
+        VacuumPhotonShift       = 1U << 5,  // Photons blueshift (capped at 1.5nm low X-ray) or redshift
+        VacuumSquareGravity     = 1U << 6,  // Snap gravity to cardinal axes -> square planets
+        VacuumQuadrupoleGravity = 1U << 7,  // Pull along one axis, push along perpendicular -> dumbbells
+        VacuumSpringGravity     = 1U << 8,  // Positive radial exponent (stronger farther out, clamped)
+        VacuumAntiBuoyancy      = 1U << 9,  // Inverted density sorting (iron floats, water/gas sinks)
+        VacuumInvertedHeat      = 1U << 10, // Maxwell's Demon: heat flows cold -> hot
+        VacuumElementRemap      = 1U << 11, // 10-element wavefront transmutation
+        VacuumSlowMo            = 1U << 12, // 0.25x local Chronite & pixel physics
+        VacuumFastMo            = 1U << 13, // 3.0x local Chronite & boosted pixel physics
+        VacuumAxisConstrain     = 1U << 14, // Constrain powders or liquids to radial-only or tangential-only
+        VacuumSnowglobe         = 1U << 15, // Reflective optical bubble wall traps photons inside
+        VacuumLiquidLight       = 1U << 16, // Photons clamp >= red (630nm) and pool like a glowing liquid!
+        VacuumSelfRepel         = 1U << 17, // Liquids & powders repel each other within ~3 px -> sparse lattice
+        VacuumHeatDiode         = 1U << 18, // Heat flows only in one cardinal direction (U/D/L/R)
+        VacuumCheckerGravity    = 1U << 19, // 16x16 checkerboard gravity sign flip -> floating polka-dot droplets
+        VacuumPopcorn           = 1U << 20, // Super-elastic bouncing off surfaces -> chaotic popcorn machine
+        VacuumElementDrift      = 1U << 21, // Unstable elements decay (-1) or ascend (+1) element IDs over time
+        VacuumZeroGravity       = 1U << 22, // Gravity turns completely off inside the bubble
+        VacuumGameOfLife        = 1U << 23, // Conway's Game of Life (B3/S23) on non-gas matter inside the bubble!
+        VacuumInvertColors      = 1U << 24, // Visual-only: hardware color inversion (including background!)
+        VacuumCirclePixels      = 1U << 25, // Visual-only: pixels render as crisp circles inside the bubble!
+        VacuumRainbow           = 1U << 26, // Visual-only: cycling psychedelic rainbow tint inside the bubble!
+        VacuumTurbulence        = 1U << 27, // Chaotic miniature hurricane pressure gusts inside the bubble!
+        VacuumSpontaneousLife   = 1U << 28, // Spontaneous abiogenesis: random seeds/glitter sprout on surfaces!
+    };
+    struct VacuumField {
+        ParticleHandle handle = 0;
+        int x = 0, y = 0;
+        float radius = 2.0f;
+        float maxRadius = 120.0f;
+        bool unlimited = false;
+        bool photonRedshift = false;
+        bool quadRotate = false;
+        bool constrainLiquids = false;
+        bool constrainTangential = false;
+        bool driftUp = false; // for VacuumElementDrift: false = decay (-1), true = ascend (+1)
+        std::uint8_t heatDir = 0; // 0=+x, 1=-x, 2=+y, 3=-y for VacuumHeatDiode
+        std::uint32_t laws = 0;
+        std::uint32_t seed = 0;
+        std::array<std::pair<Material, Material>, 10> remapTable{};
+    };
+    const std::vector<VacuumField>& vacuumFields() const { return vacuumFields_; }
+    float defaultVacuumRange() const { return defaultVacuumRange_; }
+    void setDefaultVacuumRange(float r) { defaultVacuumRange_ = std::clamp(r, 20.0f, 4000.0f); }
+    bool defaultVacuumUnlimited() const { return defaultVacuumUnlimited_; }
+    void setDefaultVacuumUnlimited(bool u) { defaultVacuumUnlimited_ = u; }
+    bool spawnVacuumSeed(int x, int y, float maxRadius, bool unlimited, std::uint32_t forcedLaws = 0);
+    std::uint32_t vacuumLawsAt(float wx, float wy, const VacuumField** outField = nullptr) const;
+    void applyVacuumGravity(FieldSample& s, float wx, float wy) const;
+    static std::string vacuumLawsLabel(std::uint32_t laws);
+    float defaultBlackHoleMass() const { return defaultBlackHoleMass_; }
+    void setDefaultBlackHoleMass(float m) { defaultBlackHoleMass_ = std::clamp(m, 100.0f, 1e7f); }
+    bool defaultBlackHoleSpaghettify() const { return defaultBlackHoleSpaghettify_; }
+    void setDefaultBlackHoleSpaghettify(bool v) { defaultBlackHoleSpaghettify_ = v; }
+    float defaultWhiteHoleMass() const { return defaultWhiteHoleMass_; }
+    void setDefaultWhiteHoleMass(float m) { defaultWhiteHoleMass_ = std::clamp(std::abs(m), 100.0f, 1e7f); }
+    bool spawnBlackHole(int x, int y, float mass, bool spaghettify);
+    bool spawnWhiteHole(int x, int y, float mass);
+    bool isInsideWhiteHoleHorizon(int x, int y) const;
+    std::uint64_t singularityBodyAt(float wx, float wy, bool* outIsWhite = nullptr) const;
+    bool linkWormhole(std::uint64_t bhBody, std::uint64_t whBody);
+    bool linkWormholeByName(std::uint64_t bodyId, const std::string& partnerName);
+    void unlinkWormhole(std::uint64_t bodyId);
+    bool setBlackHoleSpaghettify(std::uint64_t bodyId, bool enabled);
     std::size_t membraneCount() const { return membranes_.size(); }
     bool spawnOrganism(SpeciesId species, int x, int y, bool fullGrown = true);
     std::size_t organismCount() const { return organisms_.size(); }
@@ -208,7 +296,7 @@ public:
     std::size_t solidClusterCount() const { return solidClusters_.size(); }
     static constexpr int MaxSolidClusterSize = 128;
     bool mixPair(int x, int y, int nx, int ny);
-    bool eraseAt(int x, int y);
+    bool eraseAt(int x, int y, bool triggerDiscovery = true);
     std::size_t eraseConnected(int x,int y);
 
     const Planetoid& planetoid() const { return planetoid_; }
@@ -285,7 +373,21 @@ private:
     std::vector<Photon> photons_;
     std::unordered_map<std::uint32_t, std::vector<PhotonTrailPoint>> photonTrails_;
     std::vector<ParticleHandle> radioactiveHandles_;
+    std::vector<ParticleHandle> strangeletHandles_;
+    std::vector<ParticleHandle> blackHoleHandles_;
+    std::vector<ParticleHandle> whiteHoleHandles_;
     std::vector<ParticleHandle> chroniteHandles_;
+    std::vector<VacuumField> vacuumFields_;
+    float defaultVacuumRange_ = 120.0f;
+    bool defaultVacuumUnlimited_ = false;
+    void updateVacuumFields();
+    float defaultBlackHoleMass_ = 1000.0f;
+    bool defaultBlackHoleSpaghettify_ = true;
+    float defaultWhiteHoleMass_ = 1000.0f;
+    void unfusePlanetoidSolids(int ownerId);
+    bool tryAnnihilate(ParticleHandle handle, Particle& particle);
+    void updateStrangelets();
+    void updateSingularities();
     std::vector<ChroniteField> chroniteFields_;
     float chroniteDefaultScale_ = 250.0f;
     bool chroniteDefaultUseGcm_ = false;
@@ -480,6 +582,9 @@ private:
         std::uint32_t combatTargetId = 0; // Active prey or attacker ID
         Material carriedSeed{};       // Bee pollinator virtual seed (drops as real pixel later!)
         int carriedSeedTimer = 0;
+        bool frozen = false;          // Cryogenically frozen in open space (0.30.5: pauses metabolism & reqs)
+        bool spaceFreezeRolled = false; // True once 50%/100% freeze roll occurred outside first gravity radius
+        std::uint32_t tangledBalloonId = 0; // Balloon carrying this animal into space!
         float temperature = 20.0f;
         AnimalState state = AnimalState::Roaming;
         std::array<int, 4> reqTimers{};

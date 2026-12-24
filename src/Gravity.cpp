@@ -73,7 +73,8 @@ FieldSample GravityField::sample(float x, float y, Vec2 fallback, int frame, boo
         const float range = float(solo->rail.range);
         if (range && d2 >= range * range) return {};
         const float d = std::sqrt(d2);
-        const float force = range ? solo->rail.strength * (1.0f - d / range) : solo->rail.strength;
+        const float amp = solo->signedStrength();
+        const float force = range ? amp * (1.0f - d / range) : amp;
         FieldSample s;
         s.potential = range ? -0.5f * force * (range - d) : d;
         s.distance = d;
@@ -128,7 +129,7 @@ FieldSample GravityField::sample(float x, float y, Vec2 fallback, int frame, boo
         };
         if (grids.empty() && fallbackEnabled) add(fallback.x - ex, fallback.y - ey, 0, 1);
         if (local && local->exclusive(ex,ey) && !excludeGroup && !approach) {
-            add(local->origin().x-ex,local->origin().y-ey,local->rail.range,local->rail.strength);
+            add(local->origin().x-ex,local->origin().y-ey,local->rail.range,local->signedStrength());
         } else if (local && !local->nearby.empty() && !excludeGroup && !approach) {
             for (int id : local->nearby) {
                 const auto& grid = grids[id];
@@ -137,7 +138,7 @@ FieldSample GravityField::sample(float x, float y, Vec2 fallback, int frame, boo
                 if (prior) for (const auto& f : grid.priorFields)
                     add(grid.center.x+f.offset.x-ex, grid.center.y+f.offset.y-ey,
                         f.range, f.strength*scale*prior);
-                add(grid.origin().x - ex, grid.origin().y - ey, grid.rail.range, grid.rail.strength*scale*(1-prior));
+                add(grid.origin().x - ex, grid.origin().y - ey, grid.rail.range, grid.signedStrength()*scale*(1-prior));
             }
         } else for (const auto& grid : grids) {
             if (excludeGroup && grid.contactGroup==excludeGroup) continue;
@@ -152,7 +153,7 @@ FieldSample GravityField::sample(float x, float y, Vec2 fallback, int frame, boo
             if (prior) for (const auto& f : grid.priorFields)
                 add(grid.center.x+f.offset.x-ex, grid.center.y+f.offset.y-ey,
                     f.range, f.strength*scale*prior);
-            add(grid.origin().x - ex, grid.origin().y - ey, grid.rail.range, grid.rail.strength*scale*(1-prior));
+            add(grid.origin().x - ex, grid.origin().y - ey, grid.rail.range, grid.signedStrength()*scale*(1-prior));
         }
         if (includeTool && tool.sign) {
             const float dx = tool.cell.x + 0.5f - ex, dy = tool.cell.y + 0.5f - ey;
@@ -259,6 +260,7 @@ int GravityField::owner(int x, int y, int previous) const {
     float score = 0;
     for (int i = 0; i < int(grids.size()); ++i) {
         const auto& g = grids[i];
+        if (g.isWhiteHole) continue; // White holes repel normal matter; never bind matter to their moving grid!
         const float dx = g.origin().x - (x + 0.5f), dy = g.origin().y - (y + 0.5f);
         const float inner = g.inner();
         const float d2 = dx * dx + dy * dy;
@@ -420,15 +422,19 @@ void Simulation::refreshOwners(bool awakeOnly) {
         const float rInner2 = g.inner() * g.inner();
         const float rBound2 = (0.65f * g.rail.range) * (0.65f * g.rail.range);
         const bool canBind = !g.contactGroup || (field().tick - g.contactStart < settings_.mergerDelay);
-        const bool positive = g.rail.strength > 0;
+        const bool positive = g.rail.strength > 0 && !g.isWhiteHole;
         auto refreshOne = [&](ParticleHandle h) {
             auto* p = particles_.get(h);
             if (!p || isSolid(p->material) || p->membraneId != 0 ||
                 (p->lifeId != 0 && static_cast<SpeciesId>(p->lifeSpecies) == SpeciesId::Balloon)) return;
+            if (p->material == Material::WhiteHole && g.isWhiteHole) {
+                if (p->owner != 0) planetoid_.grid.transfer(*p, h, 0);
+                return;
+            }
             const float dx = p->x() + 0.5f - o.x, dy = p->y() + 0.5f - o.y;
             const float d2 = dx * dx + dy * dy;
             int owner = (positive && d2 < rInner2) ? 0 : -1;
-            if (owner < 0 && p->body && p->body == g.body && canBind) {
+            if (owner < 0 && !g.isWhiteHole && p->body && p->body == g.body && canBind) {
                 const float cdx = p->x() + 0.5f - g.center.x, cdy = p->y() + 0.5f - g.center.y;
                 if (cdx * cdx + cdy * cdy < rBound2) owner = 0;
             }
@@ -453,10 +459,18 @@ void Simulation::refreshOwners(bool awakeOnly) {
         auto* p = particles_.get(h);
         if (!p || isSolid(p->material) || p->membraneId != 0 ||
             (p->lifeId != 0 && static_cast<SpeciesId>(p->lifeSpecies) == SpeciesId::Balloon)) return;
+        if (p->material == Material::WhiteHole) {
+            int whOwner = -1;
+            for (int i = 0; i < int(field().grids.size()); ++i) {
+                if (field().grids[i].isWhiteHole && field().grids[i].body == p->body) { whOwner = i; break; }
+            }
+            if (whOwner >= 0 && p->owner != whOwner) planetoid_.grid.transfer(*p, h, whOwner);
+            return;
+        }
         if (awakeOnly && p->owner >= 0) {
             const auto& g = field().grids[p->owner];
             const float x = p->x() + .5f, y = p->y() + .5f;
-            if ((g.nearby.size() == 1 || g.exclusive(x, y)) && g.rail.strength > 0 &&
+            if (!g.isWhiteHole && (g.nearby.size() == 1 || g.exclusive(x, y)) && g.rail.strength > 0 &&
                 (x - g.origin().x) * (x - g.origin().x) + (y - g.origin().y) * (y - g.origin().y) < g.inner() * g.inner() &&
                 (!p->body || p->body == g.body)) return;
         }
@@ -466,6 +480,7 @@ void Simulation::refreshOwners(bool awakeOnly) {
         if (p->body && (owner < 0 || field().grids[owner].body != p->body)) {
             for (int i = 0; i < int(field().grids.size()); ++i) {
                 const auto& g = field().grids[i];
+                if (g.isWhiteHole) continue;
                 if (g.body != p->body || (g.contactGroup &&
                     field().tick - g.contactStart >= settings_.mergerDelay)) continue;
                 const float dx = p->x() + .5f - g.center.x, dy = p->y() + .5f - g.center.y;

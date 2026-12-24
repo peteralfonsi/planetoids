@@ -4,6 +4,7 @@
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <unordered_set>
 
 namespace sim {
 namespace {
@@ -90,7 +91,31 @@ bool Simulation::spawnPhoton(int x,int y,double vx,double vy,double wavelength,d
        wavelength<=0 || weight<=0 || (vx==0 && vy==0)) return false;
     photons_.push_back({weight, float(x+.5), float(y+.5), float(vx), float(vy), float(wavelength),
                         {float(x+.5), float(y+.5), static_cast<std::uint32_t>(radiationTick_)},
-                        ++nextPhotonId_, 0});
+                        ++nextPhotonId_, 0, 0, 0, 0});
+    return true;
+}
+
+bool Simulation::spawnNeutron(int x,int y,double vx,double vy,int delta,int charges) {
+    if(!planetoid_.grid.inBounds(x,y) || photons_.size()>=MaxPhotonPixels ||
+       !std::isfinite(vx) || !std::isfinite(vy) || (vx==0 && vy==0)) return false;
+    if (delta == 0) {
+        std::uniform_real_distribution<double> unit(0.0, 1.0);
+        const double magRoll = unit(radiationRng_);
+        const int mag = (magRoll < 0.55) ? 1
+                      : (magRoll < 0.78) ? 2
+                      : (magRoll < 0.90) ? 3
+                      : (magRoll < 0.96) ? 4 : 5;
+        const int sign = (unit(radiationRng_) < 0.5) ? -1 : 1;
+        delta = sign * mag;
+    }
+    if (charges <= 0) {
+        charges = std::uniform_int_distribution<int>(5, 20)(radiationRng_);
+    }
+    photons_.push_back({1.0, float(x+.5), float(y+.5), float(vx), float(vy), 180.0f,
+                        {float(x+.5), float(y+.5), static_cast<std::uint32_t>(radiationTick_)},
+                        ++nextPhotonId_, 0, 1,
+                        static_cast<std::int8_t>(std::clamp(delta, -5, 5)),
+                        static_cast<std::uint8_t>(std::clamp(charges, 1, 255))});
     return true;
 }
 
@@ -274,6 +299,8 @@ void Simulation::emitRadiation() {
                     const ParticleHandle handle = r.cells[row * ChunkGrid::ChunkSize + col];
                     auto* p = particles_.get(handle);
                     if (!p) continue;
+                    if (p->material == Material::Strangelet || p->material == Material::BlackHole ||
+                        p->material == Material::WhiteHole || p->material == Material::VacuumSeed) continue;
                     if (p->material == Material::Bremsstrahlite && p->countdown == 0) continue;
                     if (p->temperature > 150.0f || p->material == Material::Bremsstrahlite) sawHot = true;
                     const double ts = chunkInChronite ? double(timeScaleAt(p->x(), p->y())) : 1.0;
@@ -421,6 +448,8 @@ void Simulation::emitRadiation() {
                     const ParticleHandle handle = r.cells[row * ChunkGrid::ChunkSize + col];
                     const auto* p = particles_.get(handle);
                     if (!p) continue;
+                    if (p->material == Material::Strangelet || p->material == Material::BlackHole ||
+                        p->material == Material::WhiteHole || p->material == Material::VacuumSeed) continue;
                     if (p->material == Material::Bremsstrahlite && p->countdown == 0) continue;
                     if (p->temperature > 150.0f || p->material == Material::Bremsstrahlite) sawHot = true;
                     const double ts = chunkInChronite ? double(timeScaleAt(p->x(), p->y())) : 1.0;
@@ -529,7 +558,29 @@ void Simulation::emitRadioactive() {
     bool prune=false;
     for(auto h:radioactiveHandles_) {
         auto* p=particles_.get(h);
-        if(!p || p->material!=Material::Bremsstrahlite || p->countdown<=0) { prune=true; continue; }
+        if(!p) { prune=true; continue; }
+        if (p->material == Material::CosmicDust) {
+            if (!settings_.radiationEnabled) continue;
+            if (p->aux0 > 0 && --p->aux0 > 0) continue;
+            const double angle = unit(radiationRng_) * 2.0 * std::numbers::pi;
+            bool emitted = false;
+            if (unit(radiationRng_) < 0.10) {
+                // 10% chance: emit a cyan Neutron moving slower than a photon.
+                const double nSpeed = settings_.photonSpeed * 0.62;
+                emitted = spawnNeutron(p->x(), p->y(), std::cos(angle) * nSpeed, std::sin(angle) * nSpeed);
+            } else {
+                // 90% chance: emit a gentle visible rainbow photon (410..680 nm).
+                const double wl = 410.0 + unit(radiationRng_) * 270.0;
+                emitted = spawnPhoton(p->x(), p->y(),
+                                      std::cos(angle) * settings_.photonSpeed,
+                                      std::sin(angle) * settings_.photonSpeed, wl, 0.15);
+            }
+            if (emitted) {
+                p->aux0 = std::uniform_int_distribution<int>(1800, 4400)(radiationRng_);
+            }
+            continue;
+        }
+        if(p->material!=Material::Bremsstrahlite || p->countdown<=0) { prune=true; continue; }
         if(p->aux0>0 && --p->aux0>0) continue;
         // Uniform in log wavelength: equal wavelength ratios have equal
         // probabilities. The gamma-ray endpoint is the chosen finite cutoff.
@@ -549,7 +600,9 @@ void Simulation::emitRadioactive() {
     if(prune)
         std::erase_if(radioactiveHandles_,[&](auto h) {
             const auto* p=particles_.get(h);
-            return !p || p->material!=Material::Bremsstrahlite || p->countdown<=0;
+            if (!p) return true;
+            if (p->material == Material::CosmicDust) return false;
+            return p->material!=Material::Bremsstrahlite || p->countdown<=0;
         });
 }
 
@@ -645,7 +698,7 @@ void Simulation::advanceRadiation() {
     // For huge photon clouds (>=65k), advance pure-vacuum photons across 4 threads
     // in parallel (zero contention, 100% deterministic), then run DDA/absorption
     // backwards over only the non-vacuum indices so swap-pop stays O(removed).
-    const std::size_t initialSize = photons_.size();
+    std::size_t initialSize = photons_.size();
     std::size_t liveEnd = initialSize;
     const float fWorldW = float(worldW), fWorldH = float(worldH);
     auto removeAt = [&](std::size_t idx) {
@@ -654,9 +707,192 @@ void Simulation::advanceRadiation() {
             photons_[idx].hasTrail = 0;
         }
         --liveEnd;
-        if (idx != liveEnd) photons_[idx] = photons_[liveEnd];
+        if (idx < liveEnd) photons_[idx] = photons_[liveEnd];
     };
+
+    // Gravitational lensing & event-horizon capture/wormhole transit for Black Holes and White Holes.
+    // Zero cost when no singularities exist in the world.
+    struct SingularityLens {
+        float ox, oy, outer, outer2, eh, strength;
+        bool isWhiteHole;
+        int linkedIdx;
+    };
+    std::vector<SingularityLens> lenses;
+    for (const auto& g : grids) {
+        if (!g.isBlackHole && !g.isWhiteHole) continue;
+        const auto o = g.origin();
+        const float outR = g.outer();
+        lenses.push_back({o.x, o.y, outR, outR * outR, g.eventHorizonRadius(), g.rail.strength, g.isWhiteHole, -1});
+    }
+    if (!lenses.empty()) {
+        // Resolve wormhole partner indices within `lenses`.
+        std::vector<std::uint64_t> lensBodies;
+        lensBodies.reserve(lenses.size());
+        for (const auto& g : grids) {
+            if (g.isBlackHole || g.isWhiteHole) lensBodies.push_back(g.body);
+        }
+        std::size_t li = 0;
+        for (const auto& g : grids) {
+            if (!g.isBlackHole && !g.isWhiteHole) continue;
+            if (g.isBlackHole && g.linkedBody != 0) {
+                for (std::size_t j = 0; j < lensBodies.size(); ++j) {
+                    if (lensBodies[j] == g.linkedBody && lenses[j].isWhiteHole) {
+                        lenses[li].linkedIdx = int(j);
+                        break;
+                    }
+                }
+            }
+            ++li;
+        }
+        for (std::size_t i = liveEnd; i-- > 0;) {
+            auto& p = photons_[i];
+            const float speed = std::hypot(p.vx, p.vy);
+            if (speed <= 1e-4f) continue;
+            bool absorbed = false;
+            for (const auto& s : lenses) {
+                const float dx = s.ox - p.x, dy = s.oy - p.y;
+                const float d2 = dx * dx + dy * dy;
+                if (d2 >= s.outer2) continue;
+                const float d = std::sqrt(d2);
+                if (!s.isWhiteHole && d <= s.eh + 0.75f) {
+                    if (s.linkedIdx >= 0) {
+                        const auto& wh = lenses[s.linkedIdx];
+                        const float ang = (d > 0.05f) ? std::atan2(-dy, -dx) : float(nextUnit() * 2.0 * std::numbers::pi);
+                        const float ca = std::cos(ang), sa = std::sin(ang);
+                        p.x = std::clamp(wh.ox + ca * (wh.eh + 1.5f), 0.5f, fWorldW - 0.5f);
+                        p.y = std::clamp(wh.oy + sa * (wh.eh + 1.5f), 0.5f, fWorldH - 0.5f);
+                        p.vx = ca * speed;
+                        p.vy = sa * speed;
+                        if (p.hasTrail) {
+                            photonTrails_.erase(p.id);
+                            p.hasTrail = 0;
+                        }
+                        p.trailStart = {p.x, p.y, static_cast<std::uint32_t>(radiationTick_)};
+                        break;
+                    } else {
+                        absorbed = true;
+                        break;
+                    }
+                }
+                if (d > 0.1f) {
+                    const float falloff = 1.0f - d / s.outer;
+                    const float sign = s.isWhiteHole ? -1.0f : 1.0f;
+                    const float deflect = sign * (0.28f + 0.55f * s.strength) * falloff / std::max(d * 0.35f, 2.0f);
+                    float nvx = p.vx + (dx / d) * deflect * speed;
+                    float nvy = p.vy + (dy / d) * deflect * speed;
+                    const float nspd = std::hypot(nvx, nvy);
+                    if (nspd > 1e-4f) {
+                        const float sc = speed / nspd;
+                        p.vx = nvx * sc;
+                        p.vy = nvy * sc;
+                    }
+                }
+            }
+            if (absorbed) removeAt(i);
+        }
+        if (liveEnd < photons_.size()) photons_.resize(liveEnd);
+        initialSize = liveEnd;
+    }
+    // False Vacuum Decay photon wavelength shifting (capped at 1.5 nm low X-ray), Snowglobe
+    // reflection, and Liquid-Light pooling! Zero cost when no VacuumSeed exists.
+    std::vector<std::uint8_t> liquidLightSkip;
+    if (!vacuumFields_.empty()) {
+        bool anyLiquidLight = false;
+        for (const auto& vf : vacuumFields_) {
+            const bool doShift = (vf.laws & VacuumPhotonShift) != 0;
+            const bool doReflect = (vf.laws & VacuumSnowglobe) != 0;
+            if (vf.laws & VacuumLiquidLight) anyLiquidLight = true;
+            if (!doShift && !doReflect) continue;
+            const float ox = float(vf.x) + 0.5f, oy = float(vf.y) + 0.5f;
+            const float r2 = vf.radius * vf.radius;
+            const float mult = vf.photonRedshift ? 1.14f : 0.86f;
+            for (std::size_t i = 0; i < initialSize; ++i) {
+                auto& p = photons_[i];
+                if (p.isNeutron) continue;
+                const float dx = p.x - ox, dy = p.y - oy;
+                const float d2 = dx * dx + dy * dy;
+                if (d2 <= r2) {
+                    if (doShift) {
+                        p.wavelength = std::clamp(p.wavelength * mult, 1.5f, 50000.0f);
+                    }
+                    if (doReflect) {
+                        const float nx = (p.x + p.vx) - ox, ny = (p.y + p.vy) - oy;
+                        if (nx * nx + ny * ny > r2) {
+                            const float d = std::sqrt(d2);
+                            if (d > 0.1f) {
+                                const float rx = dx / d, ry = dy / d;
+                                const float dot = p.vx * rx + p.vy * ry;
+                                if (dot > 0.0f) {
+                                    p.vx -= 2.0f * dot * rx;
+                                    p.vy -= 2.0f * dot * ry;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (anyLiquidLight && initialSize > 0) {
+            liquidLightSkip.assign(initialSize, 0);
+            std::unordered_set<std::uint64_t> poolOcc;
+            poolOcc.reserve(std::min<std::size_t>(initialSize, 4096U));
+            auto pack = [](int x, int y) -> std::uint64_t {
+                return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32) |
+                        static_cast<std::uint32_t>(y);
+            };
+            auto cellSolid = [&](int cx, int cy) {
+                if (cx < 0 || cx >= worldW || cy < 0 || cy >= worldH) return true;
+                const ParticleHandle mh = fastAt(cx, cy);
+                if (!mh) return false;
+                const auto* q = particles_.get(mh);
+                return q && !isFreeGas(*q);
+            };
+            auto cellFree = [&](int cx, int cy) {
+                return !cellSolid(cx, cy) && !poolOcc.count(pack(cx, cy));
+            };
+            for (std::size_t i = 0; i < initialSize; ++i) {
+                auto& p = photons_[i];
+                if (p.isNeutron) continue;
+                bool inLL = false;
+                for (const auto& vf : vacuumFields_) {
+                    if (!(vf.laws & VacuumLiquidLight)) continue;
+                    const float dx = p.x - (float(vf.x) + 0.5f), dy = p.y - (float(vf.y) + 0.5f);
+                    if (dx * dx + dy * dy <= vf.radius * vf.radius) { inLL = true; break; }
+                }
+                if (!inLL) continue;
+                liquidLightSkip[i] = 1;
+                if (p.wavelength < 630.0f) p.wavelength = 630.0f; // minimum red (630 nm)
+                int ix = std::clamp(int(std::floor(p.x)), 0, worldW - 1);
+                int iy = std::clamp(int(std::floor(p.y)), 0, worldH - 1);
+                const auto g = gravityAt(float(ix) + 0.5f, float(iy) + 0.5f);
+                const int gx = (g.strength > 0.0f) ? std::clamp(int(std::lround(g.x)), -1, 1) : 0;
+                const int gy = (g.strength > 0.0f) ? std::clamp(int(std::lround(g.y)), -1, 1) : 0;
+                if (gx != 0 || gy != 0) {
+                    if (!cellFree(ix, iy)) {
+                        // Teleport gently upward to the top surface of the matter/photon pool!
+                        for (int up = 1; up <= 8; ++up) {
+                            const int ux = ix - gx * up, uy = iy - gy * up;
+                            if (cellFree(ux, uy)) { ix = ux; iy = uy; break; }
+                        }
+                    } else if (cellFree(ix + gx, iy + gy)) {
+                        ix += gx; iy += gy;
+                    } else {
+                        const int side = ((p.id ^ static_cast<std::uint32_t>(radiationTick_)) & 1U) ? 1 : -1;
+                        const int tx = -gy * side, ty = gx * side;
+                        if (cellFree(ix + gx + tx, iy + gy + ty)) { ix += gx + tx; iy += gy + ty; }
+                        else if (cellFree(ix + gx - tx, iy + gy - ty)) { ix += gx - tx; iy += gy - ty; }
+                        else if (cellFree(ix + tx, iy + ty)) { ix += tx; iy += ty; }
+                        else if (cellFree(ix - tx, iy - ty)) { ix -= tx; iy -= ty; }
+                    }
+                }
+                p.x = float(ix) + 0.5f;
+                p.y = float(iy) + 0.5f;
+                poolOcc.insert(pack(ix, iy));
+            }
+        }
+    }
     auto stepSinglePhoton = [&](std::size_t i) {
+        if (!liquidLightSkip.empty() && liquidLightSkip[i]) return;
         auto& p=photons_[i];
         const float ox = p.x, oy = p.y;
         const float nx = ox + p.vx, ny = oy + p.vy;
@@ -718,6 +954,111 @@ void Simulation::advanceRadiation() {
             if(!mh) continue;
             auto* matter=particles_.get(mh);
             if(!matter) continue;
+            // Neutrons interact with matter (94% solids/liquids/powders, 28% gases) and apply
+            // their fixed +-delta (determined at creation) to each hit pixel, consuming 1 of their
+            // 5..20 charges each time before finally being absorbed. Temperature is preserved.
+            if (p.isNeutron) {
+                const double absorbChance = isFreeGas(*matter) ? 0.28 : 0.94;
+                if (nextUnit() >= absorbChance) continue;
+                const bool exhausted = (p.neutronCharges <= 1);
+                if (p.neutronCharges > 0) --p.neutronCharges;
+                const int curId = materialId(matter->material);
+                const bool transmutable =
+                    curId >= 1 && curId < MaterialCount &&
+                    matter->material != Material::Adamantite &&
+                    matter->material != Material::Grail &&
+                    matter->material != Material::Chronite &&
+                    matter->material != Material::Strangelet &&
+                    matter->material != Material::BlackHole &&
+                    matter->material != Material::WhiteHole &&
+                    matter->material != Material::VacuumSeed;
+                if (transmutable && p.neutronDelta != 0) {
+                    const int delta = int(p.neutronDelta);
+                    int nextId = std::clamp(curId + delta, 1, MaterialCount - 1);
+                    if (nextId == PhotonElementId || nextId == NeutronElementId) {
+                        nextId = std::clamp(nextId + (delta > 0 ? 1 : -1), 1, MaterialCount - 1);
+                    }
+                    if (nextId != curId) {
+                        const Material targetMat = static_cast<Material>(nextId);
+                        double allowProb = 1.0;
+                        switch (targetMat) {
+                            case Material::Grail:
+                            case Material::Adamantite:
+                            case Material::BlackHole:
+                            case Material::WhiteHole:
+                            case Material::VacuumSeed:      allowProb = 0.0;   break;
+                            case Material::Strangelet:      allowProb = 0.005; break;
+                            case Material::Antisand:
+                            case Material::Antiwater:
+                            case Material::Antihydrogen:
+                            case Material::Chronite:        allowProb = 0.01;  break;
+                            case Material::Bremsstrahlite:  allowProb = 0.02;  break;
+                            case Material::Cryolite:
+                            case Material::Calorite:        allowProb = 0.05;  break;
+                            case Material::Bomb:
+                            case Material::Nova:
+                            case Material::Frost:           allowProb = 0.50;  break;
+                            default:                        allowProb = 1.0;   break;
+                        }
+                        if (allowProb >= 1.0 || (allowProb > 0.0 && nextUnit() < allowProb)) {
+                            if (matter->lifeId != 0) detachFromOrganism(mh, *matter);
+                            if (matter->membraneId != 0) detachFromMembrane(mh, *matter);
+                            if (matter->solidGroup != 0 && (!isFuseable(targetMat) || isGas(targetMat))) {
+                                detachFromSolidGroup(mh, *matter);
+                            }
+                            if (matter->material == Material::Phosphor) phosphorEnergy_.erase(mh);
+                            // Preserve matter->temperature untouched (e.g. 20 C Steam condenses on phase update).
+                            // For Strangelet, also preserve original mass so no mass is created!
+                            matter->material = targetMat;
+                            if (targetMat != Material::Strangelet) {
+                                matter->mass = defaultParticleMass(targetMat);
+                            }
+                            if (isGas(targetMat)) {
+                                initGasState(*matter);
+                            } else if (targetMat == Material::Strangelet) {
+                                strangeletHandles_.push_back(mh);
+                            } else if (targetMat == Material::CosmicDust) {
+                                matter->aux0 = std::uniform_int_distribution<int>(1, 4200)(radiationRng_);
+                                radioactiveHandles_.push_back(mh);
+                            } else if (targetMat == Material::Bremsstrahlite) {
+                                matter->countdown = std::uniform_int_distribution<int>(100, 300)(radiationRng_);
+                                matter->aux0 = std::uniform_int_distribution<int>(40, 120)(radiationRng_);
+                                radioactiveHandles_.push_back(mh);
+                            } else if (targetMat == Material::Sponge) {
+                                matter->aux0 = 0;
+                                matter->aux1 = spongeCapacity_;
+                            } else if (targetMat == Material::Phosphor) {
+                                matter->aux0 = int(std::lround(phosphorWavelength_));
+                                matter->aux1 = int(std::lround(phosphorWeight_));
+                            } else if (targetMat == Material::Chronite) {
+                                matter->aux0 = std::clamp(int(std::lround(chroniteDefaultScale_ * 100.0f)), 1, 1000000);
+                                matter->aux1 = chroniteDefaultUseGcm_ ? 1 : 0;
+                                chroniteHandles_.push_back(mh);
+                                refreshChroniteFields();
+                            } else if (targetMat == Material::Bomb || targetMat == Material::Nova ||
+                                       targetMat == Material::Quake || targetMat == Material::Frost) {
+                                matter->countdown = 0;
+                                matter->aux0 = 0;
+                            }
+                            if (surfaceTensionProperties(targetMat).enabled) {
+                                hasMembraneLiquid_ = true;
+                                membraneLiquidPool_.push_back(mh);
+                            }
+                            planetoid_.grid.layer(matter->owner).replace(matter->local.x, matter->local.y, mh, targetMat);
+                            planetoid_.grid.disturb(x, y, matter->owner);
+                            thermalActive_ = true;
+                            ++thermalRevision_;
+                            planetoid_.grid.markThermalDirty(x, y, matter->owner);
+                            ++visualRevision_;
+                        }
+                    }
+                }
+                if (exhausted) {
+                    removed = true;
+                    break;
+                }
+                continue;
+            }
             // Directional specular reflection for Mirror pixels using local 5x5 surface normal.
             if (matter->material == Material::Mirror && nextUnit() < 0.98) {
                 double nxSum = 0.0, nySum = 0.0;
@@ -879,7 +1220,7 @@ void Simulation::advanceRadiation() {
             if (p.hasTrail) trimTrail(p);
         }
     };
-    if (initialSize >= 65536) {
+    if (initialSize >= 65536 && liquidLightSkip.empty()) {
         thread_local std::array<std::vector<std::uint32_t>, ThreadPool::TotalThreads> slowLists;
         for (auto& v : slowLists) v.clear();
         auto* slowPtr = slowLists.data();

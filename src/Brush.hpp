@@ -23,8 +23,10 @@ public:
         const int x=2*dx-(diameter%2==0), y=2*dy-(diameter%2==0);
         return x*x+y*y<=diameter*diameter;
     }
-    void stroke(sim::Simulation& world,sim::Material material,bool erase,int x,int y,int size,bool mix=false,sim::Material origin={},bool photon=false,bool setTemperature=false,float temperature=20.f,double photonWeight=1.,bool fused=false,bool photonBeam=false) {
-        if(!erase && !mix && !photon && !setTemperature && material==sim::Material::Grail) {
+    void stroke(sim::Simulation& world,sim::Material material,bool erase,int x,int y,int size,bool mix=false,sim::Material origin={},bool photon=false,bool setTemperature=false,float temperature=20.f,double photonWeight=1.,bool fused=false,bool photonBeam=false,bool neutron=false) {
+        if(!erase && !mix && !photon && !neutron && !setTemperature &&
+           (material==sim::Material::Grail || material==sim::Material::BlackHole ||
+            material==sim::Material::WhiteHole || material==sim::Material::VacuumSeed)) {
             if(!active || wasErasing) { world.displaceFreeGasAt(x,y,material); world.spawn(material,x,y); }
             active=true; wasErasing=false; return;
         }
@@ -41,11 +43,15 @@ public:
                 inside=contains(px-cx,py-cy,size,shape);
             }
             if(!inside || (shape==Sparse && noise()%100>=5)) continue;
-            if(erase) { if(photon) world.erasePhotonAt(px,py); else world.eraseAt(px,py); }
+            if(erase) { if(photon || neutron) world.erasePhotonAt(px,py); else world.eraseAt(px,py); }
             else if(setTemperature) world.setTemperature(px,py,temperature);
             else if(mix) {
                 int n=noise()%8; if(n>=4) ++n;
                 world.mixPair(px,py,px+n%3-1,py+n/3-1);
+            } else if(neutron) {
+                const double angle = double(noise() % 62832U) / 10000.0;
+                const double nSpeed = double(world.settings().photonSpeed) * 0.62;
+                world.spawnNeutron(px, py, std::cos(angle) * nSpeed, std::sin(angle) * nSpeed);
             } else if(photon) {
                 double angle = double(noise() % 62832U) / 10000.0;
                 if (photonBeam) {

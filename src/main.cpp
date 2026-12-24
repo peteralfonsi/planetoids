@@ -7,6 +7,7 @@
 #include "Views.hpp"
 
 #include "raylib.h"
+#include "rlgl.h"
 
 #include <algorithm>
 #include <array>
@@ -662,7 +663,7 @@ void drawStarfield(Texture2D clouds,const Camera2D& camera,int width,int height)
 int main() {
     SetTraceLogLevel(LOG_WARNING);
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
-    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.30.2");
+    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.31.7");
     SetExitKey(KEY_NULL);
     SetWindowMinSize(670, 604);
     SetTargetFPS(60);
@@ -800,16 +801,22 @@ int main() {
                 }
                 if (nearChron) {
                     toolEditor.openChroniteWorld(nearChron->x, nearChron->y, simulation, mouse);
-                } else if (!editor.open(simulation, h, mouse)) {
-                    float nearest = 26.0f;
-                    sim::GravityGrid* selected=nullptr;
-                    for (auto& g : simulation.planetoid().field.grids) {
-                        const auto p=g.origin();
-                        const float d = camera.zoom * std::hypot(at.x-p.x,at.y-p.y);
-                        if (d<nearest) { nearest=d; selected=&g; }
+                } else {
+                    bool singWhite = false;
+                    const std::uint64_t singBody = simulation.singularityBodyAt(at.x, at.y, &singWhite);
+                    if (singBody != 0) {
+                        toolEditor.openSingularityWorld(singBody, singWhite, simulation, mouse);
+                    } else if (!editor.open(simulation, h, mouse)) {
+                        float nearest = 26.0f;
+                        sim::GravityGrid* selected=nullptr;
+                        for (auto& g : simulation.planetoid().field.grids) {
+                            const auto p=g.origin();
+                            const float d = camera.zoom * std::hypot(at.x-p.x,at.y-p.y);
+                            if (d<nearest) { nearest=d; selected=&g; }
+                        }
+                        if (selected && selected->natural()) bodyEditor.open(simulation,*selected,mouse);
+                        else if (selected) editor.open(simulation,selected->anchor,mouse);
                     }
-                    if (selected && selected->natural()) bodyEditor.open(simulation,*selected,mouse);
-                    else if (selected) editor.open(simulation,selected->anchor,mouse);
                 }
             }
         }
@@ -959,6 +966,25 @@ int main() {
         if (held && palette.stopping()) simulation.stopTool({cursor.x,cursor.y},brushRadius);
         if(leftPress && held && palette.planetTool()) simulation.placePlanetoid(int(cursor.x),int(cursor.y));
         if(leftPress && held && palette.boulderTool()) simulation.spawnBoulder(int(cursor.x),int(cursor.y),palette.boulderMaterial(),palette.boulderSize());
+        static std::uint64_t linkSourceBody = 0;
+        if (!palette.linkTool()) linkSourceBody = 0;
+        if (palette.linkTool() && overWorld && !modal && !draggingCamera) {
+            if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) linkSourceBody = 0;
+            if (leftPress && held) {
+                bool isWh = false;
+                const std::uint64_t hitBody = simulation.singularityBodyAt(cursor.x, cursor.y, &isWh);
+                if (hitBody != 0) {
+                    if (!isWh) {
+                        linkSourceBody = hitBody;
+                    } else if (linkSourceBody != 0) {
+                        simulation.linkWormhole(linkSourceBody, hitBody);
+                        linkSourceBody = 0;
+                    }
+                } else {
+                    linkSourceBody = 0;
+                }
+            }
+        }
         if(leftPress && held && palette.crystalTool()) simulation.spawnCrystal(int(cursor.x),int(cursor.y),palette.crystalMaterial(),palette.crystalSize());
         if(leftPress && held && palette.soapBubbleActive()) simulation.spawnBubble(int(cursor.x),int(cursor.y),palette.soapBubbleSize(),sim::Material::Soap);
         if(leftPress && held && palette.isLifeCategory()) {
@@ -1145,19 +1171,19 @@ int main() {
             for (std::size_t i = 0; i < nPh; ++i) {
                 const auto& p = photons[i];
                 const float wl = p.wavelength;
-                if (skipNonUV && wl >= 380.f) continue;
-                const bool isIR = (wl >= 780.f);
+                if (skipNonUV && !p.isNeutron && wl >= 380.f) continue;
+                const bool isIR = (!p.isNeutron && wl >= 780.f);
                 if (isIR && !showingIR) continue;
                 const bool inView = (p.x >= left - 4.f && p.y >= top - 4.f && p.x <= right + 4.f && p.y <= bottom + 4.f);
                 if (inView) {
-                    if (wl < 380.f) uvOnScreen.push_back(static_cast<std::uint32_t>(i));
+                    if (p.isNeutron || wl < 380.f) uvOnScreen.push_back(static_cast<std::uint32_t>(i));
                     else if (!isIR) visOnScreen.push_back(static_cast<std::uint32_t>(i));
                     else irOnScreen.push_back(static_cast<std::uint32_t>(i));
                 }
                 if (showTrails && !ultraFarOut &&
                     p.x >= left - trailMargin && p.y >= top - trailMargin &&
                     p.x <= right + trailMargin && p.y <= bottom + trailMargin) {
-                    const int b = (wl < 10.f) ? 0 : (wl < 380.f ? 1 : (wl < 780.f ? 2 : 3));
+                    const int b = (p.isNeutron || wl < 10.f) ? 0 : (wl < 380.f ? 1 : (wl < 780.f ? 2 : 3));
                     trailBuckets[b].push_back(static_cast<std::uint32_t>(i));
                 }
             }
@@ -1233,7 +1259,7 @@ int main() {
                 for (std::uint32_t idx : tier) {
                     const auto& photon = photons[idx];
                     if (thresh < 65536U && photonHash16(photon.id) >= thresh) continue;
-                    const auto color = photonColor(photon.wavelength);
+                    const auto color = photon.isNeutron ? Color{36, 244, 255, 255} : photonColor(photon.wavelength);
                     if (isUV && !ultraFarOut && uvGlows < 512 &&
                         (uvGlowThresh >= 65536U || photonHash16(photon.id ^ 0x9e3779b9U) < uvGlowThresh)) {
                         DrawTexturePro(blackbodyAura, auraSrc,
@@ -1256,6 +1282,180 @@ int main() {
             if (!skipNonUV) {
                 drawTier(visOnScreen, false);
                 if (showingIR) drawTier(irOnScreen, false);
+            }
+        }
+        // Permanent soft neon-green glowing aura around Strangelet pixels
+        if (!simulation.strangeletHandles().empty() && views.current != View::Temperature) {
+            const Rectangle auraSrc{0, 0, float(blackbodyAura.width), float(blackbodyAura.height)};
+            const float sLeft = float(window.left), sTop = float(window.top);
+            const float sRight = sLeft + float(window.width * window.stride);
+            const float sBottom = sTop + float(window.height * window.stride);
+            const auto& sh = simulation.strangeletHandles();
+            const std::size_t stride = (sh.size() > 600U) ? (sh.size() / 600U) : 1U;
+            for (std::size_t i = 0; i < sh.size(); i += stride) {
+                const auto* sp = simulation.particles().get(sh[i]);
+                if (!sp || sp->material != sim::Material::Strangelet) continue;
+                const float sx = float(sp->x()) + 0.5f;
+                const float sy = float(sp->y()) + 0.5f;
+                if (sx < sLeft - 10.f || sx > sRight + 10.f || sy < sTop - 10.f || sy > sBottom + 10.f) continue;
+                const float densFrac = std::clamp(sp->mass / 1000.0f, 0.0f, 1.0f);
+                const float rad = 3.5f + 3.0f * densFrac;
+                const float alpha = 0.08f + 0.10f * densFrac;
+                DrawTexturePro(blackbodyAura, auraSrc,
+                               {sx - rad, sy - rad, rad * 2.f, rad * 2.f}, {0, 0}, 0,
+                               Fade(Color{48, 255, 86, 255}, alpha));
+            }
+        }
+        // Blocky Event Horizons for Black Holes & White Holes, plus Wormhole link lines
+        if (!simulation.blackHoleHandles().empty() || !simulation.whiteHoleHandles().empty()) {
+            const auto& grids = simulation.field().grids;
+            for (const auto& g : grids) {
+                if (!g.isBlackHole && !g.isWhiteHole) continue;
+                const sim::Vec2 disp = interpolate ? g.displayOffset() : sim::Vec2{};
+                const int cx = int(std::lround(float(g.center.x) + disp.x));
+                const int cy = int(std::lround(float(g.center.y) + disp.y));
+                const int r = std::max(3, int(std::lround(g.eventHorizonRadius())));
+                const Color fillCol = g.isWhiteHole ? Color{244, 253, 255, 255} : Color{5, 3, 12, 255};
+                const Color rimCol  = g.isWhiteHole ? Color{135, 238, 255, 250} : Color{132, 74, 214, 250};
+                const float pulse = 0.5f + 0.5f * std::sin(float(GetTime()) * 3.2f + float(g.body) * 1.3f);
+                const float reach = 2.6f + 1.8f * pulse; // breathes 2.6..4.4 px inward & outward!
+                const int pad = int(std::ceil(reach));
+                const int r2 = r * r;
+                auto inDisk = [&](int dx, int dy) { return dx * dx + dy * dy <= r2; };
+                // Solid blocky interior + clean 1-px-everywhere rim + strong inward & outward breathing aura
+                for (int dy = -r - pad; dy <= r + pad; ++dy) {
+                    for (int dx = -r - pad; dx <= r + pad; ++dx) {
+                        const bool inside = inDisk(dx, dy);
+                        const float dist = std::hypot(float(dx), float(dy));
+                        const float fromRim = std::abs(dist - float(r));
+                        if (inside) {
+                            const bool isRim = !inDisk(dx - 1, dy) || !inDisk(dx + 1, dy) ||
+                                               !inDisk(dx, dy - 1) || !inDisk(dx, dy + 1);
+                            if (isRim) {
+                                DrawRectangle(cx + dx, cy + dy, 1, 1, rimCol);
+                            } else {
+                                DrawRectangle(cx + dx, cy + dy, 1, 1, fillCol);
+                                if (fromRim <= reach) {
+                                    const float falloff = 1.0f - (fromRim / (reach + 0.5f));
+                                    const float a = (0.28f + 0.44f * pulse) * falloff * falloff;
+                                    DrawRectangle(cx + dx, cy + dy, 1, 1, Fade(rimCol, a));
+                                }
+                            }
+                        } else if (fromRim <= reach) {
+                            const float falloff = 1.0f - (fromRim / (reach + 0.5f));
+                            const float a = (0.26f + 0.44f * pulse) * falloff * falloff;
+                            DrawRectangle(cx + dx, cy + dy, 1, 1, Fade(rimCol, a));
+                        }
+                    }
+                }
+                if (linkSourceBody != 0 && g.body == linkSourceBody) {
+                    DrawCircleLines(cx, cy, float(r) + 2.5f, Color{120, 255, 220, 255});
+                }
+            }
+            if (views.current == View::Gravity || palette.linkTool()) {
+                for (const auto& g : grids) {
+                    if (!g.isBlackHole || g.linkedBody == 0) continue;
+                    for (const auto& wh : grids) {
+                        if (wh.body != g.linkedBody || !wh.isWhiteHole) continue;
+                        const auto a = g.origin(), b = wh.origin();
+                        const float dx = b.x - a.x, dy = b.y - a.y;
+                        const float dist = std::hypot(dx, dy);
+                        if (dist > 1.f) {
+                            const int segs = std::clamp(int(dist / 6.f), 4, 80);
+                            for (int si = 0; si < segs; si += 2) {
+                                const float t0 = float(si) / float(segs);
+                                const float t1 = float(std::min(si + 1, segs)) / float(segs);
+                                DrawLineEx({a.x + dx * t0, a.y + dy * t0},
+                                           {a.x + dx * t1, a.y + dy * t1},
+                                           std::max(1.f, 1.5f / camera.zoom),
+                                           Color{160, 220, 255, 195});
+                            }
+                        }
+                        break;
+                    }
+                }
+                if (palette.linkTool() && linkSourceBody != 0 && overWorld) {
+                    for (const auto& g : grids) {
+                        if (g.body == linkSourceBody) {
+                            DrawLineEx({g.origin().x, g.origin().y}, {cursor.x, cursor.y},
+                                       std::max(1.f, 1.5f / camera.zoom), Color{120, 255, 220, 200});
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        // False Vacuum Decay shimmery red bubble overlay (fading smoothly over the outer ~20 px),
+        // plus visual-only laws: Circle-Pixels, Rainbow-Tint, and hardware Invert-Colors!
+        if (!simulation.vacuumFields().empty()) {
+            const float tNow = float(GetTime());
+            for (const auto& vf : simulation.vacuumFields()) {
+                const Vector2 center{float(vf.x) + 0.5f, float(vf.y) + 0.5f};
+                const float r = vf.radius;
+                // Circle-Pixels visual-only law: re-render occupied cells inside the bubble as crisp circles!
+                if ((vf.laws & sim::Simulation::VacuumCirclePixels) && camera.zoom >= 1.5f) {
+                    const int lim = std::min(72, int(std::ceil(r)));
+                    const int x0 = std::max(window.left, vf.x - lim);
+                    const int x1 = std::min(window.left + window.width * window.stride, vf.x + lim);
+                    const int y0 = std::max(window.top, vf.y - lim);
+                    const int y1 = std::min(window.top + window.height * window.stride, vf.y + lim);
+                    const float r2 = r * r;
+                    int drawn = 0;
+                    for (int py = y0; py <= y1 && drawn < 4500; ++py) {
+                        for (int px = x0; px <= x1 && drawn < 4500; ++px) {
+                            const float ddx = float(px - vf.x), ddy = float(py - vf.y);
+                            if (ddx * ddx + ddy * ddy > r2) continue;
+                            const sim::ParticleHandle ch = grid.at(px, py);
+                            if (!ch) continue;
+                            const auto* qp = simulation.particles().get(ch);
+                            if (!qp || sim::isFreeGas(*qp)) continue;
+                            DrawRectangle(px, py, 1, 1, Color{15, 21, 35, 255});
+                            const Color pc = grain(qp->material, qp->visualSeed, static_cast<unsigned>(simulation.tickCount()));
+                            DrawCircleV({float(px) + 0.5f, float(py) + 0.5f}, 0.47f, pc);
+                            ++drawn;
+                        }
+                    }
+                }
+                // Invert-Colors visual-only law: hardware-invert every pixel (including background!)
+                if (vf.laws & sim::Simulation::VacuumInvertColors) {
+                    rlSetBlendFactors(RL_ONE_MINUS_DST_COLOR, RL_ZERO, RL_FUNC_ADD);
+                    BeginBlendMode(BLEND_CUSTOM);
+                    DrawCircleV(center, r, WHITE);
+                    EndBlendMode();
+                }
+                // Rainbow-Tint visual-only law: cycling psychedelic HSV wash inside the bubble
+                if (vf.laws & sim::Simulation::VacuumRainbow) {
+                    const float hue = std::fmod(tNow * 95.0f + float(vf.seed & 359U), 360.0f);
+                    DrawCircleV(center, r, Fade(ColorFromHSV(hue, 0.85f, 1.0f), 0.20f));
+                }
+                const float fadeW = std::min(22.0f, r * 0.65f);
+                const float coreR = std::max(0.0f, r - fadeW);
+                const float shimmer = 0.5f + 0.5f * std::sin(tNow * 4.2f + float(vf.seed & 255U) * 0.1f);
+                const float baseAlpha = 0.16f + 0.05f * shimmer;
+                if (coreR > 0.5f) {
+                    DrawCircleV(center, coreR, Fade(Color{235, 32, 58, 255}, baseAlpha));
+                }
+                // Smooth multi-ring fade from coreR -> r (~20 px feathered edge)
+                constexpr int FadeSteps = 10;
+                for (int s = 0; s < FadeSteps; ++s) {
+                    const float f0 = float(s) / float(FadeSteps);
+                    const float f1 = float(s + 1) / float(FadeSteps);
+                    const float r0 = coreR + fadeW * f0;
+                    const float r1 = coreR + fadeW * f1;
+                    const float a = baseAlpha * (1.0f - f0) * (1.0f - f0);
+                    DrawRing(center, r0, r1, 0.f, 360.f, 48, Fade(Color{245, 38, 66, 255}, a));
+                }
+                // Subtle animated shimmer ripples inside the bubble + crisp expanding wavefront
+                for (int w = 0; w < 2; ++w) {
+                    const float phase = std::fmod(tNow * 0.55f + float(w) * 0.5f, 1.0f);
+                    const float rr = std::max(1.0f, r * phase);
+                    const float wa = (1.0f - phase) * 0.22f;
+                    DrawRing(center, std::max(0.0f, rr - 1.5f), rr, 0.f, 360.f, 48,
+                             Fade(Color{255, 110, 130, 255}, wa));
+                }
+                const float wallAlpha = (vf.radius < vf.maxRadius) ? (0.48f + 0.22f * shimmer) : (0.24f + 0.12f * shimmer);
+                DrawRing(center, std::max(0.0f, r - 1.2f), r, 0.f, 360.f, 64,
+                         Fade(Color{255, 86, 108, 255}, wallAlpha));
             }
         }
         animalSprites.drawAll(simulation, views.current == View::Life, views.current == View::Temperature, interpolate);
@@ -1844,10 +2044,10 @@ int main() {
                     DrawRectangle(hx-4,hy-2,width(hint,17)+8,21,Color{12,17,29,220});
                     label(hint,hx,hy,TextMuted,17);
                 }
-                if (allowed && (erasing || (!sign && !palette.pushing() && !palette.stopping() && !palette.planetTool() && !palette.meteorTool() && !palette.cometTool() && !palette.boulderTool() && !palette.crystalTool() && !palette.soapBubbleActive() && !palette.isLifeCategory() && !palette.thermalSign() && !palette.pressureSign() && !palette.windTool() && !shift && painting))) {
+                if (allowed && (erasing || (!sign && !palette.pushing() && !palette.stopping() && !palette.planetTool() && !palette.meteorTool() && !palette.cometTool() && !palette.boulderTool() && !palette.crystalTool() && !palette.linkTool() && !palette.soapBubbleActive() && !palette.isLifeCategory() && !palette.thermalSign() && !palette.pressureSign() && !palette.windTool() && !shift && painting))) {
                     brush.stroke(simulation, palette.paintMaterial(), erasing, cellX, cellY, brushRadius, palette.mixing(),palette.paintOrigin(),palette.photonTool(),
-                                 palette.setTemperatureTool(),palette.targetTemperature(),palette.photonWeight(),palette.fusedSelected(),palette.photonBeam());
-                    if (!erasing && !palette.mixing() && !palette.photonTool() && !palette.setTemperatureTool() &&
+                                 palette.setTemperatureTool(),palette.targetTemperature(),palette.photonWeight(),palette.fusedSelected(),palette.photonBeam(),palette.neutronTool());
+                    if (!erasing && !palette.mixing() && !palette.photonTool() && !palette.neutronTool() && !palette.setTemperatureTool() &&
                         sim::isSeedMaterial(palette.paintMaterial())) {
                         simulation.recordPlayerDispense(cellX, cellY, palette.paintMaterial());
                     }
@@ -1871,6 +2071,25 @@ int main() {
                 name = TextFormat("%s (%s)", sp.name, materialName(hovered->material));
             } else if(hovered && hovered->material == sim::Material::Chronite) {
                 name = TextFormat("CHRONITE (%.6gx)", simulation.chroniteScaleOf(grid.at(wx, wy)));
+            } else if(hovered && hovered->material == sim::Material::Strangelet) {
+                name = TextFormat("STRANGELET (%.1f/px)", hovered->mass);
+            } else if(hovered && hovered->material == sim::Material::BlackHole) {
+                name = TextFormat("BLACK HOLE (%.0f)", hovered->mass);
+            } else if(hovered && hovered->material == sim::Material::WhiteHole) {
+                name = TextFormat("WHITE HOLE (-%.0f)", hovered->mass);
+            } else if(hovered && hovered->material == sim::Material::VacuumSeed) {
+                const sim::Simulation::VacuumField* vf = nullptr;
+                for (const auto& f : simulation.vacuumFields()) {
+                    if (f.handle == grid.at(wx, wy)) { vf = &f; break; }
+                }
+                if (vf) {
+                    const auto lawsStr = sim::Simulation::vacuumLawsLabel(vf->laws);
+                    name = vf->unlimited
+                        ? TextFormat("VACUUM SEED (r=%.0f/INF: %s)", vf->radius, lawsStr.c_str())
+                        : TextFormat("VACUUM SEED (r=%.0f/%.0f: %s)", vf->radius, vf->maxRadius, lawsStr.c_str());
+                } else {
+                    name = "VACUUM SEED";
+                }
             } else if(hovered && hovered->compressed && sim::isGasGiantGas(hovered->material)) name=TextFormat("%s (compressed)",name);
             else if(hovered && hovered->solidGroup != 0) name=TextFormat("%s (fused)",name);
             if(hovered && (hovered->material==sim::Material::Lava || hovered->material==sim::Material::GaseousRock) && hovered->phaseOrigin!=sim::Material{}) {
@@ -1881,15 +2100,21 @@ int main() {
             bool wavelengthWarning=false;
             if(light) {
                 if(hovered) prefix=TextFormat("%s %.1f C  +  ",name,hovered->temperature);
-                prefix+=TextFormat("PHOTON x%.0f  ",light->weight);
-                const auto shown=photonWavelengthLabel(light->wavelength);
-                wave=shown.text; wavelengthWarning=shown.warning;
                 const auto count=simulation.photonCountAt(wx,wy);
-                // Equivalent temperature rise if this complete photon pixel
-                // is absorbed by one ordinary water pixel; no temperature cap.
-                suffix=TextFormat("  (+%.3g\xc2\xb0" "C)",light->waterTemperatureRise());
-                if(count>1) suffix+=TextFormat("  (%zu packets)",count);
-                if(!hovered) suffix+=TextFormat("  (%d, %d)",wx,wy);
+                if (light->isNeutron) {
+                    prefix += TextFormat("NEUTRON (%+d, %u chg)", int(light->neutronDelta), unsigned(light->neutronCharges));
+                    if (count > 1) suffix += TextFormat("  (%zu particles)", count);
+                    if (!hovered) suffix += TextFormat("  (%d, %d)", wx, wy);
+                } else {
+                    prefix+=TextFormat("PHOTON x%.0f  ",light->weight);
+                    const auto shown=photonWavelengthLabel(light->wavelength);
+                    wave=shown.text; wavelengthWarning=shown.warning;
+                    // Equivalent temperature rise if this complete photon pixel
+                    // is absorbed by one ordinary water pixel; no temperature cap.
+                    suffix=TextFormat("  (+%.3g\xc2\xb0" "C)",light->waterTemperatureRise());
+                    if(count>1) suffix+=TextFormat("  (%zu packets)",count);
+                    if(!hovered) suffix+=TextFormat("  (%d, %d)",wx,wy);
+                }
             } else if(hovered) prefix=TextFormat("%s  %.1f C  (%d, %d)",name,hovered->temperature,wx,wy);
             else prefix=TextFormat("%s  (%d, %d)",name,wx,wy);
             if(views.current==View::Pressure) {
@@ -2006,6 +2231,10 @@ int main() {
                                       : ainfo->state == sim::AnimalState::Fleeing ? "Fleeing!"
                                       : ainfo->state == sim::AnimalState::Fighting ? "Fighting!"
                                       : ainfo->state == sim::AnimalState::Pollinating ? "Pollinating"
+                                      : ainfo->state == sim::AnimalState::Roosting ? "Roosting"
+                                      : ainfo->state == sim::AnimalState::Flying ? "Flying"
+                                      : ainfo->state == sim::AnimalState::Frozen ? "Frozen (Space)"
+                                      : ainfo->state == sim::AnimalState::Tangled ? "Tangled (Balloon)"
                                       : ainfo->state == sim::AnimalState::Airborne ? "Jumping/Air" : "Roaming";
                     label(TextFormat("%s #%u (%s)", spec.name, ainfo->id, ainfo->adult ? "Adult" : "Baby"), cx + 10, cy + 7, spCol, 19);
                     label(TextFormat("State: %s   %.1f C   Age %d/%dt", stStr, ainfo->temperature, ainfo->age, ainfo->maxAge), cx + 10, cy + 29, TextMuted, 13);

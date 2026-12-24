@@ -142,7 +142,9 @@ double Simulation::thermalPairCoefficient(const Particle& a,const Particle& b,in
 
 bool Simulation::exchangeHeat(Particle& a,Particle& b,int interval,double timeScale) {
     if(a.temperature==b.temperature) return false;
-    const double effInterval = double(interval) * timeScale;
+    const bool invertHeat = (timeScale < 0.0);
+    const double absScale = std::abs(timeScale);
+    const double effInterval = double(interval) * absScale;
     const bool fixedA=a.material==Material::Cryolite, fixedB=b.material==Material::Cryolite;
     if(fixedA || fixedB) {
         if(fixedA && fixedB) return false;
@@ -161,7 +163,7 @@ bool Simulation::exchangeHeat(Particle& a,Particle& b,int interval,double timeSc
     const int ia=materialId(a.material)+ThermalOffset,ib=materialId(b.material)+ThermalOffset;
     const float ta=a.temperature,tb=b.temperature;
     double coeff = 0.0;
-    if (timeScale == 1.0) {
+    if (absScale == 1.0) {
         coeff = thermalPairCoefficient(a,b,ia,ib,interval);
     } else {
         const auto pa=thermalProperties(a.material),pb=thermalProperties(b.material);
@@ -169,7 +171,7 @@ bool Simulation::exchangeHeat(Particle& a,Particle& b,int interval,double timeSc
         const double inv=1.0/heatCapacity(a)+1.0/heatCapacity(b);
         coeff=-std::expm1(-settings_.heatConductivityScale*effInterval*k*inv)/inv;
     }
-    const double energy=(tb-ta)*coeff;
+    const double energy = invertHeat ? (-0.18 * (tb - ta) * coeff) : ((tb - ta) * coeff);
     // Equal and opposite Q transfers preserve Ca*Ta+Cb*Tb.
     a.temperature=float(std::clamp(double(ta)+energy/heatCapacity(a),double(MinTemperature),double(MaxTemperature)));
     b.temperature=float(std::clamp(double(tb)-energy/heatCapacity(b),double(MinTemperature),double(MaxTemperature)));
@@ -241,6 +243,20 @@ void Simulation::conductHeatScheduled() {
                     }
                 }
             }
+            if (!chunkInChronite && !vacuumFields_.empty()) {
+                const int wx0 = r.x + layer.offset.x, wy0 = r.y + layer.offset.y;
+                const int wx1 = wx0 + ChunkGrid::ChunkSize - 1, wy1 = wy0 + ChunkGrid::ChunkSize - 1;
+                for (const auto& vf : vacuumFields_) {
+                    if (!(vf.laws & (VacuumInvertedHeat | VacuumHeatDiode | VacuumSlowMo | VacuumFastMo))) continue;
+                    const int cx = std::clamp(vf.x, wx0, wx1);
+                    const int cy = std::clamp(vf.y, wy0, wy1);
+                    const float dx = float(vf.x - cx), dy = float(vf.y - cy);
+                    if (dx * dx + dy * dy <= vf.radius * vf.radius) {
+                        chunkInChronite = true;
+                        break;
+                    }
+                }
+            }
             if (!chunkInChronite && hash % interval != tickCount_ % interval) return;
             const int stepInterval = chunkInChronite ? 1 : interval;
             const bool single = (planetoid_.grid.singleLayer(
@@ -275,9 +291,16 @@ void Simulation::conductHeatScheduled() {
                 const ParticleHandle h = r.cells[row * ChunkGrid::ChunkSize + col];
                 auto* a = particles_.get(h);
                 if (!a) continue;
-                const double ts = t.inChronite ? double(timeScaleAt(a->x(), a->y())) : 1.0;
+                double ts = t.inChronite ? double(timeScaleAt(a->x(), a->y())) : 1.0;
+                int diodeDir = -1;
+                if (t.inChronite && !vacuumFields_.empty()) {
+                    const VacuumField* vf = nullptr;
+                    const std::uint32_t vl = vacuumLawsAt(float(a->x()) + 0.5f, float(a->y()) + 0.5f, &vf);
+                    if (vl & VacuumInvertedHeat) ts = -std::abs(ts);
+                    if ((vl & VacuumHeatDiode) && vf) diodeDir = int(vf->heatDir);
+                }
                 if (a->material == Material::Calorite && a->temperature < 1600.0f) {
-                    a->temperature = std::min(1600.0f, a->temperature + 4.0f * float(t.stepInterval) * float(ts));
+                    a->temperature = std::min(1600.0f, a->temperature + 4.0f * float(t.stepInterval) * float(std::abs(ts)));
                     chunkChanged = true;
                     edges |= 16U;
                 }
@@ -286,7 +309,10 @@ void Simulation::conductHeatScheduled() {
                     ? r.cells[row * ChunkGrid::ChunkSize + col + 1]
                     : layer.at(r.x + ChunkGrid::ChunkSize, r.y + row);
                 if (auto* b = particles_.get(rightH); b && b != a && std::abs(b->temperature - a->temperature) > deadband) {
-                    if (exchangeHeat(*a, *b, t.stepInterval, ts)) {
+                    const bool allowR = (diodeDir < 0) ||
+                        (diodeDir == 0 && a->temperature > b->temperature) ||
+                        (diodeDir == 1 && b->temperature > a->temperature);
+                    if (allowR && exchangeHeat(*a, *b, t.stepInterval, ts)) {
                         chunkChanged = true;
                         if (col == 0) edges |= 1U;
                         if (row == 0) edges |= 4U;
@@ -299,7 +325,10 @@ void Simulation::conductHeatScheduled() {
                     ? r.cells[(row + 1) * ChunkGrid::ChunkSize + col]
                     : layer.at(r.x + col, r.y + ChunkGrid::ChunkSize);
                 if (auto* b = particles_.get(downH); b && b != a && std::abs(b->temperature - a->temperature) > deadband) {
-                    if (exchangeHeat(*a, *b, t.stepInterval, ts)) {
+                    const bool allowD = (diodeDir < 0) ||
+                        (diodeDir == 2 && a->temperature > b->temperature) ||
+                        (diodeDir == 3 && b->temperature > a->temperature);
+                    if (allowD && exchangeHeat(*a, *b, t.stepInterval, ts)) {
                         chunkChanged = true;
                         if (row == 0) edges |= 4U;
                         if (col == 0) edges |= 1U;
@@ -350,9 +379,16 @@ void Simulation::conductHeatScheduled() {
                 const ParticleHandle h = r.cells[row * ChunkGrid::ChunkSize + col];
                 auto* a = particles_.get(h);
                 if (!a) continue;
-                const double ts = t.inChronite ? double(timeScaleAt(a->x(), a->y())) : 1.0;
+                double ts = t.inChronite ? double(timeScaleAt(a->x(), a->y())) : 1.0;
+                int diodeDir = -1;
+                if (t.inChronite && !vacuumFields_.empty()) {
+                    const VacuumField* vf = nullptr;
+                    const std::uint32_t vl = vacuumLawsAt(float(a->x()) + 0.5f, float(a->y()) + 0.5f, &vf);
+                    if (vl & VacuumInvertedHeat) ts = -std::abs(ts);
+                    if ((vl & VacuumHeatDiode) && vf) diodeDir = int(vf->heatDir);
+                }
                 if (a->material == Material::Calorite && a->temperature < 1600.0f) {
-                    a->temperature = std::min(1600.0f, a->temperature + 4.0f * float(t.stepInterval) * float(ts));
+                    a->temperature = std::min(1600.0f, a->temperature + 4.0f * float(t.stepInterval) * float(std::abs(ts)));
                     chunkChanged = true;
                     planetoid_.grid.markThermalDirty(a->x(), a->y(), a->owner);
                 }
@@ -361,7 +397,10 @@ void Simulation::conductHeatScheduled() {
                 const bool rightLocal = (rightH != 0);
                 if (!rightH) rightH = planetoid_.grid.at(a->x() + 1, a->y());
                 if (auto* b = particles_.get(rightH); b && b != a && std::abs(b->temperature - a->temperature) > deadband) {
-                    if (exchangeHeat(*a, *b, t.stepInterval, ts)) {
+                    const bool allowR = (diodeDir < 0) ||
+                        (diodeDir == 0 && a->temperature > b->temperature) ||
+                        (diodeDir == 1 && b->temperature > a->temperature);
+                    if (allowR && exchangeHeat(*a, *b, t.stepInterval, ts)) {
                         chunkChanged = true;
                         if (col == 0 || row == 0 || row == ChunkGrid::ChunkSize - 1)
                             planetoid_.grid.markThermalDirty(a->x(), a->y(), a->owner);
@@ -421,7 +460,35 @@ void Simulation::updatePhases() {
         }
         const auto original = p.material;
         if (original == Material::Lava) foundLava = true;
-        const auto& spec = table[static_cast<std::size_t>(materialId(original) + ThermalOffset)];
+        auto spec = table[static_cast<std::size_t>(materialId(original) + ThermalOffset)];
+        if (!vacuumFields_.empty() && original != Material::VacuumSeed &&
+            original != Material::Adamantite && original != Material::Grail &&
+            original != Material::Chronite && original != Material::BlackHole &&
+            original != Material::WhiteHole && original != Material::Strangelet) {
+            const VacuumField* vf = nullptr;
+            const std::uint32_t vl = vacuumLawsAt(p.x() + 0.5f, p.y() + 0.5f, &vf);
+            if ((vl & VacuumScrambledPhases) && vf) {
+                const std::uint32_t h = vf->seed ^ (static_cast<std::uint32_t>(materialId(original) + 128) * 2654435761U);
+                const std::uint32_t mode = h % 10U;
+                static constexpr Material meltPool[] = {
+                    Material::Lava, Material::Soap, Material::Mercury, Material::Ethanol,
+                    Material::Oil, Material::Water, Material::MoltenGlass, Material::MoltenGold
+                };
+                static constexpr Material freezePool[] = {
+                    Material::Ice, Material::DryIce, Material::Salt, Material::Quartz,
+                    Material::Gold, Material::Sand, Material::Glass
+                };
+                if (mode < 4U && !isGas(original)) {
+                    // Wildly lowered melt/liquefaction point (-15..+15 C) into an exotic product!
+                    spec.heatPoint = -15.0f + float((h >> 8) % 30U);
+                    spec.heatInto = meltPool[(h >> 16) % std::size(meltPool)];
+                } else if (mode < 7U && (isLiquid(original) || isGas(original))) {
+                    // Wildly raised freeze/solidification point (+45..+140 C)!
+                    spec.coolPoint = 45.0f + float((h >> 8) % 95U);
+                    spec.coolInto = freezePool[(h >> 16) % std::size(freezePool)];
+                }
+            }
+        }
         if (original != Material::Lava && p.temperature <= spec.heatPoint && p.temperature >= spec.coolPoint)
             continue;
         auto result = original;

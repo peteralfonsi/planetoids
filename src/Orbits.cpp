@@ -29,14 +29,29 @@ void Simulation::orbitalKick() {
             if (r==0 || r>=GravityGrid::outerRadius(inner)) continue;
             // Continue 1/r² along its tangent at the shared boundary.
             // Both directions use the same coefficient, even for unequal radii.
-            const float force = r<inner
+            float force = r<inner
                 ? G*(settings_.driftPercent/20.f)*(3-2*r/inner)/(inner*inner)
                 : coupling(inner,r,settings_.driftPercent)/(r*r);
+            float fx = x, fy = y;
+            if (!vacuumFields_.empty()) {
+                const std::uint32_t vl = vacuumLawsAt(p.x, p.y);
+                if (vl & VacuumSpringGravity) {
+                    const float spring = std::clamp(std::pow(r / std::max(16.0f, inner), 1.2f), 0.25f, 3.0f);
+                    force *= spring;
+                } else if (vl & VacuumSquareGravity) {
+                    if (std::abs(fx) >= std::abs(fy)) { fx = (fx >= 0.0f) ? r : -r; fy = 0.0f; }
+                    else                              { fy = (fy >= 0.0f) ? r : -r; fx = 0.0f; }
+                } else if (vl & VacuumZeroGravity) {
+                    force = 0.0f;
+                }
+            }
             // Kick-drift-kick integration uses half of Δv=a Δt here.
             // Multiplying the unit direction by GM/r² gives the vector kick.
-            const float dv = .5f*force*b.mass()/r;
-            a.impulse.x += dv*x;
-            a.impulse.y += dv*y;
+            // White holes and normal matter mutually repel; same-sign bodies attract.
+            const float sign = (a.isWhiteHole != b.isWhiteHole) ? -1.0f : 1.0f;
+            const float dv = .5f*force*sign*b.mass()/r;
+            a.impulse.x += dv*fx;
+            a.impulse.y += dv*fy;
         }
     }
 }
@@ -48,14 +63,43 @@ Vec2 Simulation::debrisAcceleration(float x,float y,int* dominant) const {
         const auto& source=field().grids[i];
         const auto c=source.position();
         const float dx=c.x-x, dy=c.y-y, r=std::hypot(dx,dy);
+        if (source.isWhiteHole) {
+            const float outR = source.outer();
+            if (r > 0.1f && r < outR) {
+                // Continuous outward repulsion across [0, outer) so moving white holes
+                // smoothly disperse matter instead of snowplowing a rim at inner().
+                const float t = 1.0f - r / outR;
+                const float repulse = -(0.075f * t * t * std::max(0.5f, source.rail.strength)) / r;
+                result.x += repulse * dx;
+                result.y += repulse * dy;
+                if (dominant && std::abs(repulse) * r > strongest) {
+                    *dominant = i;
+                    strongest = std::abs(repulse) * r;
+                }
+            }
+            continue;
+        }
         const float k=coupling(source.inner(),r,settings_.driftPercent);
         if (!k) continue;
-        const float acceleration=k*source.mass()/(r*r*r);
-        result.x+=acceleration*dx;
-        result.y+=acceleration*dy;
-        if (dominant && acceleration*r>strongest) {
+        float acceleration=k*source.signedMass()/(r*r*r);
+        float adx = dx, ady = dy;
+        if (!vacuumFields_.empty()) {
+            const std::uint32_t vl = vacuumLawsAt(x, y);
+            if (vl & VacuumSpringGravity) {
+                const float spring = std::clamp(std::pow(r / std::max(16.0f, source.inner()), 1.2f), 0.25f, 3.5f);
+                acceleration *= spring;
+            } else if (vl & VacuumSquareGravity) {
+                if (std::abs(adx) >= std::abs(ady)) { adx = (adx >= 0.0f) ? r : -r; ady = 0.0f; }
+                else                                { ady = (ady >= 0.0f) ? r : -r; adx = 0.0f; }
+            } else if (vl & VacuumZeroGravity) {
+                acceleration = 0.0f;
+            }
+        }
+        result.x+=acceleration*adx;
+        result.y+=acceleration*ady;
+        if (dominant && std::abs(acceleration)*r>strongest) {
             *dominant=i;
-            strongest=acceleration*r;
+            strongest=std::abs(acceleration)*r;
         }
     }
     const auto& tool=field().tool;
@@ -72,6 +116,7 @@ Vec2 Simulation::debrisAcceleration(float x,float y,int* dominant) const {
 
 void Simulation::advanceDebris(ParticleHandle h,Particle& p) {
     if (p.lifeId != 0 || p.membraneId != 0) return;
+    if (isAntimatter(p.material) && tryAnnihilate(h, p)) return;
     auto a=debrisAcceleration(p.x()+.5f,p.y()+.5f);
     if (repelledByGravity(p.material)) { a.x=-a.x; a.y=-a.y; }
     p.vx+=a.x;

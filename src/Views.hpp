@@ -115,7 +115,7 @@ inline void drawGravity(const sim::Simulation& world, PixelWindow view, float zo
         if (g.natural() || g.anchor) {
             if (world.selfGravity()) for (int angle=0;angle<360;angle+=8)
                 DrawRing(center,g.outer(),g.outer()+px,angle,angle+4,3,Fade(color,.55f));
-            const char* mass=TextFormat("%.0f mass",g.mass());
+            const char* mass=TextFormat("%.0f mass",g.signedMass());
             const Vector2 pos{center.x-(10+width(mass,20))*px,center.y-10*px};
             DrawTextEx(font,mass,pos,20*px,px,color);
         }

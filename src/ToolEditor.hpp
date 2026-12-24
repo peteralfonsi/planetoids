@@ -18,6 +18,10 @@ struct ToolEditor {
     bool photosynthDraft=false;
     bool chroniteGcmDraft=false;
     bool animalAdultDraft=false;
+    bool spaghettifyDraft=true;
+    bool vacuumUnlimitedDraft=false;
+    bool singularityIsWhite=false;
+    std::uint64_t singularityBodyId=0;
     int sizeDraft=3;
     int worldCellX=0, worldCellY=0;
     Vector2 origin{};
@@ -63,7 +67,7 @@ struct ToolEditor {
 
     void open(int which,const Palette& palette,const sim::Simulation& world,Vector2 mouse) {
         kind=which; focus=0; selectAll=true; invalid=false; draggingSlider=false;
-        const float h = which==2 ? 236.f : (which==5 || which==6 || which==7 || which==9 || which==13) ? 192.f : 142.f;
+        const float h = which==2 ? 236.f : (which==5 || which==6 || which==7 || which==9 || which==13 || which==16 || which==19) ? 192.f : 142.f;
         origin={std::clamp(mouse.x,Sidebar+8.f,GetScreenWidth()-368.f),
                 std::clamp(mouse.y-h,8.f,GetScreenHeight()-Strip-(h-2.f))};
         if(kind==1) draft[0]=TextFormat("%.2f",palette.targetTemperature());
@@ -90,10 +94,40 @@ struct ToolEditor {
         } else if(kind==13) {
             draft[0]=TextFormat("%.6g",world.chroniteDefaultScale());
             chroniteGcmDraft=world.chroniteDefaultUseGcm();
+        } else if(kind==16) {
+            draft[0]=TextFormat("%.6g",world.defaultBlackHoleMass());
+            spaghettifyDraft=world.defaultBlackHoleSpaghettify();
+        } else if(kind==17) {
+            draft[0]=TextFormat("-%.6g",world.defaultWhiteHoleMass());
+        } else if(kind==19) {
+            draft[0]=TextFormat("%.0f",world.defaultVacuumRange());
+            vacuumUnlimitedDraft=world.defaultVacuumUnlimited();
         } else {
             draft[0]=TextFormat("%.12g",world.settings().photonWavelength);
             draft[1]=TextFormat("%.6g",palette.photonWeight());
             photonBeamDraft=palette.photonBeam();
+        }
+    }
+    void openSingularityWorld(std::uint64_t bodyId,bool isWhite,const sim::Simulation& world,Vector2 mouse) {
+        kind=18; focus=0; selectAll=true; invalid=false; draggingSlider=false;
+        singularityBodyId=bodyId; singularityIsWhite=isWhite;
+        const float h = isWhite ? 142.f : 192.f;
+        origin={std::clamp(mouse.x,Sidebar+8.f,GetScreenWidth()-368.f),
+                std::clamp(mouse.y-h,8.f,GetScreenHeight()-Strip-(h-2.f))};
+        draft[0].clear();
+        spaghettifyDraft=true;
+        std::uint64_t partnerId=0;
+        for(const auto& g : world.field().grids) {
+            if(g.body==bodyId) {
+                partnerId=g.linkedBody;
+                spaghettifyDraft=g.spaghettify;
+                break;
+            }
+        }
+        if(partnerId!=0) {
+            for(const auto& g : world.field().grids) {
+                if(g.body==partnerId) { draft[0]=g.name; break; }
+            }
         }
     }
     void openChroniteWorld(int wx,int wy,const sim::Simulation& world,Vector2 mouse) {
@@ -141,13 +175,21 @@ struct ToolEditor {
             else { palette.setCrystalMaterial(mat); palette.setCrystalSize(sizeDraft); }
             kind=0; return true;
         }
+        if(kind==18) {
+            if(!world.linkWormholeByName(singularityBodyId, draft[0])) { invalid=true; return false; }
+            if(!singularityIsWhite) world.setBlackHoleSpaghettify(singularityBodyId, spaghettifyDraft);
+            kind=0; return true;
+        }
         double a=0,b=0;
         if(!parse(0,a) || (kind==1 && (a< -273.15 || a>9726.85)) ||
            (kind==2 && (a<.001 || a>100000 || !parse(1,b) || b<.000001 || b>1e9)) ||
            (kind==3 && (a<.000001 || a>1e9)) ||
            (kind==4 && (a<1 || a>30 || std::floor(a)!=a)) ||
            (kind==9 && (a<100 || a>5000 || !parse(1,b) || b<1 || b>1e6)) ||
-           ((kind==13 || kind==14) && (a<0.01 || a>10000.0))) {
+           ((kind==13 || kind==14) && (a<0.01 || a>10000.0)) ||
+           (kind==16 && (a<100.0 || a>1e7)) ||
+           (kind==17 && (std::abs(a)<100.0 || std::abs(a)>1e7)) ||
+           (kind==19 && !vacuumUnlimitedDraft && (a<20.0 || a>4000.0))) {
             invalid=true; return false;
         }
         if(kind==1) palette.setTargetTemperature(float(a));
@@ -156,6 +198,9 @@ struct ToolEditor {
         else if(kind==9) { world.setPhosphorWavelength(a); world.setPhosphorWeight(b); }
         else if(kind==13) { world.setChroniteDefaultScale(float(a)); world.setChroniteDefaultUseGcm(chroniteGcmDraft); }
         else if(kind==14) { world.setChroniteScaleAt(worldCellX, worldCellY, float(a)); world.setChroniteUseGcmAt(worldCellX, worldCellY, chroniteGcmDraft); }
+        else if(kind==16) { world.setDefaultBlackHoleMass(float(a)); world.setDefaultBlackHoleSpaghettify(spaghettifyDraft); }
+        else if(kind==17) { world.setDefaultWhiteHoleMass(float(std::abs(a))); }
+        else if(kind==19) { world.setDefaultVacuumRange(float(a)); world.setDefaultVacuumUnlimited(vacuumUnlimitedDraft); }
         else { world.setPhotonWavelength(a); palette.setPhotonWeight(b); palette.setPhotonBeam(photonBeamDraft); }
         kind=0; return true;
     }
@@ -202,14 +247,20 @@ struct ToolEditor {
         if(kind==13 || kind==14) {
             if(click && CheckCollisionPointRec(mouse, rect(18, 92, 316, 28))) chroniteGcmDraft = !chroniteGcmDraft;
         }
+        if(kind==16 || (kind==18 && !singularityIsWhite)) {
+            if(click && CheckCollisionPointRec(mouse, rect(18, 92, 316, 28))) spaghettifyDraft = !spaghettifyDraft;
+        }
+        if(kind==19) {
+            if(click && CheckCollisionPointRec(mouse, rect(18, 92, 316, 28))) vacuumUnlimitedDraft = !vacuumUnlimitedDraft;
+        }
         if(click && CheckCollisionPointRec(mouse,rect(18,48+focus*48,316,28))) { selectAll=true; }
         else if(click) for(int i=0;i<fields();++i)
             if(CheckCollisionPointRec(mouse,rect(18,48+i*48,316,28))) { focus=i; selectAll=true; invalid=false; }
         if(IsKeyPressed(KEY_TAB) && fields()>1) { focus=(focus+1)%fields(); selectAll=true; invalid=false; }
         if((IsKeyDown(KEY_LEFT_CONTROL)||IsKeyDown(KEY_RIGHT_CONTROL)||IsKeyDown(KEY_LEFT_SUPER)||IsKeyDown(KEY_RIGHT_SUPER)) && IsKeyPressed(KEY_A)) selectAll=true;
         for(int c=GetCharPressed();c;c=GetCharPressed()) {
-            const bool ok = isShapeTool()
-                ? ((c>='a'&&c<='z') || (c>='A'&&c<='Z') || (c>='0'&&c<='9') || c==' ')
+            const bool ok = (isShapeTool() || kind==18)
+                ? ((c>='a'&&c<='z') || (c>='A'&&c<='Z') || (c>='0'&&c<='9') || c==' ' || c=='-')
                 : ((c>='0'&&c<='9') || c=='-' || c=='+' || c=='.' || c=='e' || c=='E');
             if(ok) {
                 if(selectAll) draft[focus].clear();
@@ -222,15 +273,15 @@ struct ToolEditor {
             else if(!draft[focus].empty()) draft[focus].pop_back();
             selectAll=false; invalid=false;
         }
-        const int buttonY = kind==2 ? 195 : (fields()==2 || isShapeTool() || kind==13 || kind==14) ? 151 : 103;
+        const int buttonY = kind==2 ? 195 : (fields()==2 || isShapeTool() || kind==13 || kind==14 || kind==16 || (kind==18 && !singularityIsWhite) || kind==19) ? 151 : 103;
         if(IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER) ||
            (click && CheckCollisionPointRec(mouse,rect(244,float(buttonY),90,27)))) apply(palette,world);
     }
     void draw() const {
-        const int height = kind==2 ? 232 : (fields()==2 || isShapeTool() || isSoapTool() || kind==13 || kind==14) ? 188 : 140;
+        const int height = kind==2 ? 232 : (fields()==2 || isShapeTool() || isSoapTool() || kind==13 || kind==14 || kind==16 || (kind==18 && !singularityIsWhite) || kind==19) ? 188 : 140;
         DrawRectangleRec(rect(0,0,360,float(height)),Panel);
         DrawRectangleLinesEx(rect(0,0,360,float(height)),1,Accent);
-        const char* title = kind==1?"SET TEMPERATURE":kind==3?"BREMSSTRAHLITE":kind==4?"METEOR SHOWER":kind==5?"BOULDER TOOL":kind==6?"CRYSTAL TOOL":kind==7?"SOAP DISPENSER":kind==8?"SPONGE CAPACITY":kind==9?"PHOSPHOR":kind==10?"GRASS OPTIONS":kind==11?"TREE OPTIONS":kind==12?"MOSS OPTIONS":kind==13?"CHRONITE":kind==14?"CHRONITE FIELD":kind==15?"ANIMAL STAGE":"PHOTON";
+        const char* title = kind==1?"SET TEMPERATURE":kind==3?"BREMSSTRAHLITE":kind==4?"METEOR SHOWER":kind==5?"BOULDER TOOL":kind==6?"CRYSTAL TOOL":kind==7?"SOAP DISPENSER":kind==8?"SPONGE CAPACITY":kind==9?"PHOSPHOR":kind==10?"GRASS OPTIONS":kind==11?"TREE OPTIONS":kind==12?"MOSS OPTIONS":kind==13?"CHRONITE":kind==14?"CHRONITE FIELD":kind==15?"ANIMAL STAGE":kind==16?"BLACK HOLE":kind==17?"WHITE HOLE":kind==18?(singularityIsWhite?"WHITE HOLE LINK":"BLACK HOLE LINK"):kind==19?"VACUUM DECAY":"PHOTON";
         label(title,int(origin.x)+18,int(origin.y)+10,Accent,21);
         DrawRectangleRec(rect(322,8,28,26),PanelEdge);
         label("X",int(origin.x)+331,int(origin.y)+10,TextMuted,20);
@@ -300,7 +351,7 @@ struct ToolEditor {
             DrawCircle(int(track.x + track.width * frac), int(track.y + track.height * 0.5f), 7.f, TextMain);
         } else {
             for(int i=0;i<fields();++i) {
-                const char* caption=kind==1?"Temperature C":kind==3?"Base packets (UV x8)":kind==4?"Number of meteors (1-30)":kind==9?(i==0?"Emit wavelength (nm, 530=green)":"Packets per emission"):(kind==13||kind==14)?"Time multiplier (0.01x - 10000x)":i==0?"Wavelength (nm)":"Packets per photon";
+                const char* caption=kind==1?"Temperature C":kind==3?"Base packets (UV x8)":kind==4?"Number of meteors (1-30)":kind==9?(i==0?"Emit wavelength (nm, 530=green)":"Packets per emission"):(kind==13||kind==14)?"Time multiplier (0.01x - 10000x)":kind==16?"Initial mass (default 1000)":kind==17?"Initial mass (negative, e.g. -1000)":kind==18?(singularityIsWhite?"Linked Black Hole name (blank=unlink)":"Linked White Hole name (blank=unlink)"):kind==19?"Max bubble radius (20-4000 px)":i==0?"Wavelength (nm)":"Packets per photon";
                 label(caption,int(origin.x)+18,int(origin.y)+31+i*48,TextMuted,15);
                 const auto box=rect(18,48+i*48,316,28);
                 DrawRectangleRec(box,PanelEdge);
@@ -327,8 +378,26 @@ struct ToolEditor {
                 if(chroniteGcmDraft) DrawRectangle(int(box.x)+3, int(box.y)+3, 10, 10, Accent);
                 label("Multiply by GCM (global cycle)", int(cb.x)+32, int(cb.y)+5, chroniteGcmDraft ? TextMain : TextMuted, 16);
             }
+            if(kind==16 || (kind==18 && !singularityIsWhite)) {
+                const auto cb = rect(18, 92, 316, 28);
+                DrawRectangleRec(cb, PanelEdge);
+                if(spaghettifyDraft) DrawRectangleLinesEx(cb, 1.5f, Accent);
+                const auto box = rect(26, 98, 16, 16);
+                DrawRectangleLinesEx(box, 1.5f, spaghettifyDraft ? Accent : TextMuted);
+                if(spaghettifyDraft) DrawRectangle(int(box.x)+3, int(box.y)+3, 10, 10, Accent);
+                label("Spaghettification (inner radius)", int(cb.x)+32, int(cb.y)+5, spaghettifyDraft ? TextMain : TextMuted, 16);
+            }
+            if(kind==19) {
+                const auto cb = rect(18, 92, 316, 28);
+                DrawRectangleRec(cb, PanelEdge);
+                if(vacuumUnlimitedDraft) DrawRectangleLinesEx(cb, 1.5f, Accent);
+                const auto box = rect(26, 98, 16, 16);
+                DrawRectangleLinesEx(box, 1.5f, vacuumUnlimitedDraft ? Accent : TextMuted);
+                if(vacuumUnlimitedDraft) DrawRectangle(int(box.x)+3, int(box.y)+3, 10, 10, Accent);
+                label("Unlimited expansion range", int(cb.x)+32, int(cb.y)+5, vacuumUnlimitedDraft ? TextMain : TextMuted, 16);
+            }
         }
-        const int buttonY = kind==2 ? 195 : (fields()==2 || isShapeTool() || isSoapTool() || kind==13 || kind==14) ? 151 : 103;
+        const int buttonY = kind==2 ? 195 : (fields()==2 || isShapeTool() || isSoapTool() || kind==13 || kind==14 || kind==16 || (kind==18 && !singularityIsWhite) || kind==19) ? 151 : 103;
         DrawRectangleRec(rect(244,float(buttonY),90,27),PanelEdge);
         label("APPLY",int(origin.x)+255,int(origin.y)+buttonY+4,Accent,18);
         label(invalid?"Invalid value":"Enter to apply",int(origin.x)+18,int(origin.y)+buttonY+5,invalid?Color{255,140,140,255}:TextMuted,16);

@@ -1160,6 +1160,640 @@ int main() {
         CHECK(reactionById(RxFlowerPetalFireBurn)->chancePerMille == reactionById(RxWoodFireBurn)->chancePerMille);
     }
 
-    std::cout << "All 37 reaction system checks passed!\n";
+    // 38. 0.31.1: Negative Seed/Spore IDs, Cosmic Dust radioactivity (visible photons + cyan Neutrons),
+    //     and Neutron absorption + +-1..+-5 element-ID transmutation (clamped >= 1, skipping PhotonElementId=24).
+    {
+        // Verify all seeds & spores have negative IDs and CosmicDust is the top positive ID (77).
+        CHECK(materialId(Material::GrassSeed) < 0);
+        CHECK(materialId(Material::FleshSeed) < 0);
+        CHECK(materialId(Material::BalloonSpore) < 0);
+        CHECK(materialId(Material::CosmicDust) == 77);
+        CHECK(MaterialCount >= 78);
+
+        // CosmicDust emits both visible photons (410..680 nm) and slower cyan Neutrons (isNeutron == 1),
+        // at a gentle 10x slower cadence with ~10% Neutrons, each carrying a fixed +-1..+-5 delta & 5..20 charges.
+        Simulation sEmit(128, 128);
+        sEmit.clearSpace();
+        sEmit.setSeed(380);
+        sEmit.setRadiationEnabled(true);
+        for (int dy = -6; dy <= 6; ++dy) {
+            for (int dx = -6; dx <= 6; ++dx) {
+                sEmit.spawn(Material::CosmicDust, 64 + dx, 64 + dy);
+            }
+        }
+        int sawVisible = 0, sawNeutron = 0;
+        double neutronSpeed = 0.0;
+        for (int t = 0; t < 1800; ++t) {
+            sEmit.step();
+            for (const auto& ph : sEmit.photons()) {
+                if (ph.isNeutron) {
+                    ++sawNeutron;
+                    neutronSpeed = std::hypot(double(ph.vx), double(ph.vy));
+                    CHECK(ph.neutronDelta >= -5 && ph.neutronDelta <= 5 && ph.neutronDelta != 0);
+                    CHECK(ph.neutronCharges >= 1 && ph.neutronCharges <= 20);
+                } else if (ph.wavelength >= 400.0f && ph.wavelength <= 700.0f) {
+                    ++sawVisible;
+                }
+            }
+            if (sawVisible >= 15 && sawNeutron >= 3) break;
+        }
+        CHECK(sawVisible >= 15);
+        CHECK(sawNeutron >= 3);
+        CHECK(neutronSpeed > 0.0 && neutronSpeed < sEmit.settings().photonSpeed * 0.75);
+
+        // Single charged Neutron (delta=+2, charges=10) streaks through a horizontal bar of Iron (5)
+        // and coherently transmutes ~10 pixels into Slurry (7) before exhausting its charges!
+        Simulation sStreak(128, 128);
+        sStreak.clearSpace();
+        sStreak.setSeed(381);
+        sStreak.setRadiationEnabled(true);
+        for (int x = 50; x < 75; ++x) sStreak.spawnFused(Material::Iron, x, 64);
+        sStreak.spawnNeutron(40, 64, 2.0, 0.0, +2, 10);
+        for (int t = 0; t < 25; ++t) sStreak.step();
+        int becameSlurry = 0, otherChanged = 0;
+        for (int x = 50; x < 75; ++x) {
+            if (const auto* p = sStreak.particles().get(sStreak.planetoid().grid.at(x, 64))) {
+                if (p->material == Material::Slurry) ++becameSlurry;
+                else if (p->material != Material::Iron) ++otherChanged;
+            }
+        }
+        CHECK(becameSlurry == 10);
+        CHECK(otherChanged == 0);
+        CHECK(sStreak.photons().empty()); // Exhausted all 10 charges and was absorbed!
+
+        // Downweighting: 0% into Adamantite (3) & Grail (8); temperature preserved (20 C Steam condenses to Water).
+        Simulation sDown(128, 128);
+        sDown.clearSpace();
+        sDown.setSeed(382);
+        sDown.setRadiationEnabled(true);
+        // Iron (5) with delta=-2 -> would make Adamantite (3): 0% chance, consumes charges and does nothing!
+        for (int x = 50; x < 70; ++x) sDown.spawnFused(Material::Iron, x, 50);
+        sDown.spawnNeutron(40, 50, 2.0, 0.0, -2, 10);
+        // Slurry (7) with delta=+1 -> would make Grail (8): 0% chance!
+        for (int x = 50; x < 70; ++x) sDown.spawnFused(Material::Slurry, x, 60);
+        sDown.spawnNeutron(40, 60, 2.0, 0.0, +1, 10);
+        // Sulfur (28) at 20 C with delta=+2 -> Steam (30) at 20 C -> condenses to Water (2) on phase update!
+        for (int x = 50; x < 62; ++x) {
+            sDown.spawnFused(Material::Sulfur, x, 75);
+            sDown.setTemperature(x, 75, 20.0f);
+        }
+        sDown.spawnNeutron(40, 75, 2.0, 0.0, +2, 10);
+        for (int t = 0; t < 35; ++t) sDown.step();
+        for (int x = 50; x < 70; ++x) {
+            const auto* p1 = sDown.particles().get(sDown.planetoid().grid.at(x, 50));
+            const auto* p2 = sDown.particles().get(sDown.planetoid().grid.at(x, 60));
+            CHECK(p1 != nullptr && p1->material == Material::Iron);
+            CHECK(p2 != nullptr && p2->material == Material::Slurry);
+        }
+        // Check that 20 C Sulfur -> Steam condensed into cool Water (not 100+ C Steam)!
+        int coolWater = 0;
+        for (auto h : sDown.particles().activeHandles()) {
+            if (const auto* p = sDown.particles().get(h); p && p->material == Material::Water) {
+                CHECK(p->temperature < 40.0f);
+                ++coolWater;
+            }
+        }
+        CHECK(coolWater >= 5);
+
+        // Sand (ID=1) bombarded by neutrons never goes below 1 or into negative IDs!
+        Simulation sSand(96, 96);
+        sSand.clearSpace();
+        sSand.setSeed(383);
+        sSand.setRadiationEnabled(true);
+        for (int y = 30; y < 60; ++y) {
+            sSand.spawnFused(Material::Sand, 48, y);
+            sSand.spawnNeutron(40, y, 2.0, 0.0);
+        }
+        for (int t = 0; t < 15; ++t) sSand.step();
+        for (int y = 30; y < 60; ++y) {
+            if (const auto* p = sSand.particles().get(sSand.planetoid().grid.at(48, y))) {
+                CHECK(materialId(p->material) >= 1);
+                CHECK(materialId(p->material) != PhotonElementId);
+            }
+        }
+
+        // Adamantite (ID=3) is indestructible and never transmuted by neutrons!
+        Simulation sAda(64, 64);
+        sAda.clearSpace();
+        sAda.setSeed(384);
+        sAda.setRadiationEnabled(true);
+        for (int y = 25; y < 40; ++y) {
+            sAda.spawnFused(Material::Adamantite, 32, y);
+            sAda.spawnNeutron(24, y, 2.0, 0.0);
+        }
+        for (int t = 0; t < 15; ++t) sAda.step();
+        for (int y = 25; y < 40; ++y) {
+            const auto* p = sAda.particles().get(sAda.planetoid().grid.at(32, y));
+            CHECK(p != nullptr && p->material == Material::Adamantite);
+        }
+    }
+
+    // 39. 0.31.2: Strangelet (ID=79): 1000/px dispense density, no blackbody radiation, contagious
+    //     conversion preserving mass + emitting green-UV photons, coalescing up to 1000/px,
+    //     auto-fusing, 100k standalone gravicenter threshold, and preserving consumed <100k gravicenters.
+    {
+        CHECK(materialId(Material::Strangelet) == 79);
+        CHECK(MaterialCount >= 80);
+
+        // (a) No blackbody radiation even at 5000 C, dispense mass == 1000, auto-fused when adjacent.
+        Simulation sBB(64, 64);
+        sBB.clearSpace();
+        sBB.setSeed(390);
+        sBB.setRadiationEnabled(true);
+        sBB.spawn(Material::Strangelet, 32, 32);
+        sBB.spawn(Material::Strangelet, 33, 32);
+        sBB.setTemperature(32, 32, 5000.0f);
+        sBB.setTemperature(33, 32, 5000.0f);
+        for (int t = 0; t < 20; ++t) sBB.step();
+        CHECK(sBB.photons().empty());
+        const auto* sp0 = sBB.particles().get(sBB.planetoid().grid.at(32, 32));
+        const auto* sp1 = sBB.particles().get(sBB.planetoid().grid.at(33, 32));
+        CHECK(sp0 != nullptr && sp0->material == Material::Strangelet);
+        CHECK(sp1 != nullptr && sp1->material == Material::Strangelet);
+        CHECK(std::abs(sp0->mass - 1000.0f) < 1e-3f);
+        CHECK(sp0->solidGroup != 0 && sp0->solidGroup == sp1->solidGroup);
+
+        // (b) Contagious conversion + strict mass conservation + green-UV photon release + coalescing.
+        Simulation sConv(128, 128);
+        sConv.clearSpace();
+        sConv.setSeed(391);
+        sConv.setRadiationEnabled(true);
+        double initialMass = 0.0;
+        for (int dy = 0; dy < 10; ++dy) {
+            for (int dx = 0; dx < 10; ++dx) {
+                sConv.spawnFused(Material::Iron, 60 + dx, 60 + dy);
+                initialMass += defaultParticleMass(Material::Iron);
+            }
+        }
+        sConv.spawn(Material::Strangelet, 59, 64);
+        initialMass += 1000.0;
+
+        int sawGreenUvPhotons = 0;
+        for (int t = 0; t < 180; ++t) {
+            sConv.step();
+            for (const auto& ph : sConv.photons()) {
+                if (!ph.isNeutron && ph.wavelength >= 335.0f && ph.wavelength <= 545.0f) {
+                    ++sawGreenUvPhotons;
+                }
+            }
+        }
+        int ironLeft = 0, strangeCount = 0, fusedCount = 0;
+        double finalMass = 0.0;
+        for (auto h : sConv.particles().activeHandles()) {
+            const auto* p = sConv.particles().get(h);
+            if (!p) continue;
+            if (p->material == Material::Iron) ++ironLeft;
+            if (p->material == Material::Strangelet) {
+                ++strangeCount;
+                if (p->solidGroup != 0) ++fusedCount;
+                CHECK(p->mass <= 1000.01f);
+            }
+            finalMass += double(p->mass);
+        }
+        CHECK(ironLeft == 0);
+        CHECK(sawGreenUvPhotons >= 10);
+        CHECK(std::abs(finalMass - initialMass) < 0.05); // Strict mass conservation!
+        CHECK(strangeCount < 85); // Low-density converted strangelets coalesced!
+        CHECK(fusedCount == strangeCount); // Strangelets remain fused!
+
+        // (c) Standalone Strangelets do not form gravicenters below 100,000 mass,
+        //     but DO form one at >= 100,000 mass.
+        Simulation sSub(128, 128);
+        sSub.clearSpace();
+        sSub.setSeed(392);
+        for (int dy = 0; dy < 7; ++dy) {
+            for (int dx = 0; dx < 7; ++dx) {
+                sSub.spawn(Material::Strangelet, 60 + dx, 60 + dy); // 49 * 1000 = 49,000 < 100,000
+            }
+        }
+        for (int t = 0; t < 15; ++t) sSub.step();
+        CHECK(sSub.field().grids.empty());
+
+        Simulation sSuper(128, 128);
+        sSuper.clearSpace();
+        sSuper.setSeed(393);
+        for (int dy = 0; dy < 11; ++dy) {
+            for (int dx = 0; dx < 10; ++dx) {
+                sSuper.spawn(Material::Strangelet, 60 + dx, 60 + dy); // 110 * 1000 = 110,000 >= 100,000
+            }
+        }
+        for (int t = 0; t < 15; ++t) sSuper.step();
+        CHECK(sSuper.field().grids.size() == 1);
+
+        // (d) An existing < 100,000 gravicenter fully consumed by Strangelets does NOT disappear!
+        Simulation sKeep(128, 128);
+        sKeep.clearSpace();
+        sKeep.setSeed(394);
+        sKeep.setRadiationEnabled(false);
+        for (int dy = -11; dy <= 11; ++dy) {
+            for (int dx = -11; dx <= 11; ++dx) {
+                if (dx * dx + dy * dy <= 121) {
+                    sKeep.spawnFused(Material::Iron, 64 + dx, 64 + dy); // ~377 * 3.50 = ~1320 mass (>1000, <100k)
+                }
+            }
+        }
+        for (int t = 0; t < 15; ++t) sKeep.step();
+        CHECK(sKeep.field().grids.size() == 1);
+        const std::uint64_t origBodyId = sKeep.field().grids[0].body;
+        // Infect the planetoid with a single Strangelet and let it consume & coalesce!
+        sKeep.spawn(Material::Strangelet, 64, 52);
+        for (int t = 0; t < 500; ++t) sKeep.step();
+        int remainingIron = 0, remainingStrange = 0;
+        for (auto h : sKeep.particles().activeHandles()) {
+            const auto* p = sKeep.particles().get(h);
+            if (!p) continue;
+            if (p->material == Material::Iron) ++remainingIron;
+            if (p->material == Material::Strangelet) ++remainingStrange;
+        }
+        CHECK(remainingIron == 0);
+        CHECK(remainingStrange >= 1);
+        CHECK(sKeep.field().grids.size() == 1);
+        CHECK(sKeep.field().grids[0].body == origBodyId);
+    }
+
+    // 40. 0.31.3: Black Holes (81), White Holes (82), Spaghetti (80), Gravitational Lensing,
+    //     Spaghettification, Event Horizons, and Wormhole Linking!
+    {
+        CHECK(materialId(Material::Spaghetti) == 80);
+        CHECK(materialId(Material::BlackHole) == 81);
+        CHECK(materialId(Material::WhiteHole) == 82);
+        CHECK(MaterialCount >= 83);
+
+        // (a) Black Hole: 1-px always forms gravicenter, merges with adjacent BH with no density cap,
+        //     consumes matter at event horizon & grows mass, and spaghettifies matter in inner() radius.
+        Simulation sBh(256, 256);
+        sBh.clearSpace();
+        sBh.setSeed(400);
+        sBh.setRadiationEnabled(true);
+        CHECK(sBh.spawnBlackHole(128, 128, 1000.0f, true));
+        CHECK(sBh.spawnBlackHole(129, 128, 1500.0f, true)); // adjacent -> merges to 2500 (no max density!)
+        for (int t = 0; t < 20; ++t) sBh.step();
+        CHECK(sBh.blackHoleHandles().size() == 1);
+        CHECK(sBh.field().grids.size() == 1);
+        CHECK(sBh.field().grids[0].isBlackHole);
+        const auto* bhP = sBh.particles().get(sBh.blackHoleHandles()[0]);
+        CHECK(bhP != nullptr && std::abs(bhP->mass - 2500.0f) < 1e-2f);
+        CHECK(sBh.photons().empty()); // No blackbody radiation from Black Hole!
+
+        // Spawn a cluster of Iron inside inner() radius -> should spaghettify & get consumed by event horizon!
+        const float eh = sBh.field().grids[0].eventHorizonRadius();
+        CHECK(eh >= 3.0f);
+        for (int dy = -3; dy <= 3; ++dy) {
+            for (int dx = -3; dx <= 3; ++dx) {
+                sBh.spawn(Material::Iron, 128 + int(eh) + 12 + dx, 128 + dy);
+            }
+        }
+        int sawSpaghetti = 0;
+        for (int t = 0; t < 180; ++t) {
+            sBh.step();
+            for (auto h : sBh.particles().activeHandles()) {
+                if (const auto* p = sBh.particles().get(h); p && p->material == Material::Spaghetti) ++sawSpaghetti;
+            }
+        }
+        CHECK(sawSpaghetti > 0);
+        const auto* bhAfter = sBh.particles().get(sBh.blackHoleHandles()[0]);
+        CHECK(bhAfter != nullptr && bhAfter->mass > 2505.0f); // Consumed matter added to BH mass!
+
+        // (b) Spaghetti chars into Carbon at >= 260 C and rots into Rot over time!
+        Simulation sSpag(64, 64);
+        sSpag.clearSpace();
+        sSpag.setSeed(401);
+        sSpag.setRadiationEnabled(false);
+        sSpag.setHeatConductivityScale(0);
+        sSpag.spawn(Material::Spaghetti, 32, 32);
+        sSpag.setTemperature(32, 32, 300.0f);
+        for (int t = 0; t < 5; ++t) sSpag.step();
+        CHECK(sSpag.particleCount() == 1);
+        const auto* charred = sSpag.particles().get(sSpag.particles().activeHandles()[0]);
+        CHECK(charred != nullptr && charred->material == Material::Carbon);
+
+        // (c) White Hole: always forms gravicenter with negative mass, blocks placement inside horizon,
+        //     repels normal matter, and merges with touching White Holes.
+        Simulation sWh(256, 256);
+        sWh.clearSpace();
+        sWh.setSeed(402);
+        sWh.setRadiationEnabled(true);
+        CHECK(sWh.spawnWhiteHole(128, 128, 1000.0f));
+        CHECK(sWh.spawnWhiteHole(129, 128, 1000.0f));
+        for (int t = 0; t < 20; ++t) sWh.step();
+        CHECK(sWh.whiteHoleHandles().size() == 1);
+        CHECK(sWh.field().grids.size() == 1);
+        CHECK(sWh.field().grids[0].isWhiteHole);
+        CHECK(sWh.field().grids[0].signedMass() < -1500.0f);
+        // Placement inside White Hole event horizon is blocked!
+        CHECK(!sWh.spawn(Material::Sand, 130, 128));
+        // Gravity at (150, 128) points AWAY (+x) from White Hole at (128, 128)!
+        const auto gWh = sWh.gravityAt(150.5f, 128.5f);
+        CHECK(gWh.strength > 0.0f && gWh.x > 0.8f);
+
+        // White Hole placed near a planetoid is REPELLED away from it (never gravitates toward it)!
+        Simulation sWhRep(320, 256);
+        sWhRep.clearSpace();
+        sWhRep.setSeed(406);
+        sWhRep.setRadiationEnabled(false);
+        for (int dy = -12; dy <= 12; ++dy)
+            for (int dx = -12; dx <= 12; ++dx)
+                if (dx * dx + dy * dy <= 144) sWhRep.spawn(Material::Iron, 110 + dx, 128 + dy);
+        sWhRep.spawnWhiteHole(185, 128, 1000.0f);
+        for (int t = 0; t < 15; ++t) sWhRep.step();
+        float d0 = 0.0f, d1 = 0.0f;
+        auto measureWhDist = [&]() {
+            Vec2 pPos{}, wPos{};
+            for (const auto& g : sWhRep.field().grids) {
+                if (g.isWhiteHole) wPos = g.position();
+                else pPos = g.position();
+            }
+            return std::hypot(wPos.x - pPos.x, wPos.y - pPos.y);
+        };
+        d0 = measureWhDist();
+        for (int t = 0; t < 120; ++t) sWhRep.step();
+        d1 = measureWhDist();
+        CHECK(d1 > d0 + 2.0f); // Mutually repelled apart!
+
+        // (d) Gravitational Lensing: photon passing near Black Hole bends toward it;
+        //     photon passing near White Hole bends away from it!
+        Simulation sLens(256, 256);
+        sLens.clearSpace();
+        sLens.setSeed(403);
+        sLens.setRadiationEnabled(true);
+        sLens.spawnBlackHole(128, 128, 4000.0f, false);
+        for (int t = 0; t < 15; ++t) sLens.step();
+        const float bhEh = sLens.field().grids[0].eventHorizonRadius();
+        sLens.spawnPhoton(60, 128 - int(bhEh) - 18, 2.0, 0.0, 550.0, 1.0);
+        for (int t = 0; t < 25; ++t) sLens.step();
+        CHECK(!sLens.photons().empty());
+        CHECK(sLens.photons()[0].vy > 0.05f); // Bent downward (+y) toward BH at y=128!
+
+        Simulation sLensW(256, 256);
+        sLensW.clearSpace();
+        sLensW.setSeed(404);
+        sLensW.setRadiationEnabled(true);
+        sLensW.spawnWhiteHole(128, 128, 4000.0f);
+        for (int t = 0; t < 15; ++t) sLensW.step();
+        const float whEh = sLensW.field().grids[0].eventHorizonRadius();
+        sLensW.spawnPhoton(60, 128 - int(whEh) - 18, 2.0, 0.0, 550.0, 1.0);
+        for (int t = 0; t < 25; ++t) sLensW.step();
+        CHECK(!sLensW.photons().empty());
+        CHECK(sLensW.photons()[0].vy < -0.05f); // Deflected upward (-y) away from WH at y=128!
+
+        // (e) Wormhole Linking: matter & photons falling into linked BH exit linked WH!
+        Simulation sWorm(320, 256);
+        sWorm.clearSpace();
+        sWorm.setSeed(405);
+        sWorm.setRadiationEnabled(true);
+        sWorm.spawnBlackHole(80, 128, 1000.0f, false);
+        sWorm.spawnWhiteHole(240, 128, 1000.0f);
+        for (int t = 0; t < 15; ++t) sWorm.step();
+        std::uint64_t bhId = 0, whId = 0;
+        std::string whName;
+        for (const auto& g : sWorm.field().grids) {
+            if (g.isBlackHole) bhId = g.body;
+            if (g.isWhiteHole) { whId = g.body; whName = g.name; }
+        }
+        CHECK(bhId != 0 && whId != 0);
+        CHECK(sWorm.linkWormholeByName(bhId, whName));
+        // Drop Sand right inside BH's event horizon -> should emerge near WH (x ~ 240)!
+        for (int dy = -2; dy <= 2; ++dy) sWorm.spawn(Material::Sand, 82, 128 + dy);
+        // Fire a photon directly into BH -> should emerge near WH!
+        sWorm.spawnPhoton(72, 128, 2.0, 0.0, 550.0, 1.0);
+        for (int t = 0; t < 12; ++t) sWorm.step();
+        int sandNearWh = 0;
+        for (auto h : sWorm.particles().activeHandles()) {
+            if (const auto* p = sWorm.particles().get(h); p && p->material == Material::Sand && p->x() > 190) {
+                ++sandNearWh;
+            }
+        }
+        int photonNearWh = 0;
+        for (const auto& ph : sWorm.photons()) {
+            if (ph.x > 160.0f) ++photonNearWh;
+        }
+        CHECK(sandNearWh >= 3);
+        CHECK(photonNearWh >= 1);
+    }
+
+    // 41. 0.31.4: Antimatter (Antisand=83, Antiwater=84, Antihydrogen=85):
+    //     coexists stably with other antimatter, obeys normal gravity/gravicenters,
+    //     and annihilates any normal matter on contact into 2 opposite low-energy gamma rays!
+    {
+        CHECK(materialId(Material::Antisand) == 83);
+        CHECK(materialId(Material::Antiwater) == 84);
+        CHECK(materialId(Material::Antihydrogen) == 85);
+        CHECK(MaterialCount >= 86);
+        CHECK(isAntimatter(Material::Antisand) && isAntimatter(Material::Antiwater) && isAntimatter(Material::Antihydrogen));
+        CHECK(isLiquid(Material::Antiwater));
+        CHECK(isGas(Material::Antihydrogen));
+        CHECK(isFuseable(Material::Antisand));
+
+        // (a) Antimatter coexists stably with other antimatter (Antisand + Antiwater + Antihydrogen).
+        Simulation sCo(96, 96);
+        sCo.clearSpace();
+        sCo.setSeed(410);
+        sCo.setRadiationEnabled(true);
+        for (int dy = -2; dy <= 2; ++dy) {
+            for (int dx = -2; dx <= 2; ++dx) {
+                sCo.spawn(Material::Antisand, 48 + dx, 48 + dy);
+            }
+        }
+        sCo.spawn(Material::Antiwater, 51, 48);
+        sCo.spawn(Material::Antihydrogen, 45, 48);
+        const std::size_t n0 = sCo.particleCount();
+        for (int t = 0; t < 25; ++t) sCo.step();
+        CHECK(sCo.particleCount() == n0); // Zero self-annihilation!
+
+        // (b) Cross-element matter-antimatter annihilation emits 2 opposite low-energy gamma rays!
+        auto testAnnihilate = [](Material antiMat, Material normalMat, std::uint32_t seed) {
+            Simulation s(96, 96);
+            s.clearSpace();
+            s.setSeed(seed);
+            s.setRadiationEnabled(true);
+            s.spawn(antiMat, 48, 48);
+            s.spawn(normalMat, 49, 48);
+            s.step();
+            CHECK(s.particleCount() == 0); // Both pixels annihilated!
+            int gammaCount = 0;
+            const Photon* g1 = nullptr;
+            const Photon* g2 = nullptr;
+            for (const auto& ph : s.photons()) {
+                if (!ph.isNeutron && ph.wavelength < 0.02f) {
+                    if (!g1) g1 = &ph;
+                    else if (!g2) g2 = &ph;
+                    ++gammaCount;
+                }
+            }
+            CHECK(gammaCount == 2);
+            CHECK(g1 != nullptr && g2 != nullptr);
+            // Opposite directions: dot(v1, v2) / (|v1||v2|) <= -0.99
+            const double dot = double(g1->vx) * double(g2->vx) + double(g1->vy) * double(g2->vy);
+            const double m1 = std::hypot(double(g1->vx), double(g1->vy));
+            const double m2 = std::hypot(double(g2->vx), double(g2->vy));
+            CHECK(m1 > 0.0 && m2 > 0.0 && (dot / (m1 * m2)) < -0.99);
+            // 1 standard photon packet per gamma ray
+            CHECK(std::abs(g1->weight - 1.0) < 1e-6);
+        };
+        testAnnihilate(Material::Antisand,     Material::Water,  411);
+        testAnnihilate(Material::Antiwater,    Material::Iron,   412);
+        testAnnihilate(Material::Antihydrogen, Material::Oxygen, 413);
+
+        // (c) Fused Antisand also annihilates normal matter on contact!
+        Simulation sFused(96, 96);
+        sFused.clearSpace();
+        sFused.setSeed(414);
+        sFused.setRadiationEnabled(true);
+        sFused.spawnFused(Material::Antisand, 48, 48);
+        sFused.spawnFused(Material::Antisand, 48, 49);
+        sFused.spawn(Material::Sand, 49, 48);
+        sFused.step();
+        CHECK(sFused.particleCount() == 1); // 1 Antisand + 1 Sand annihilated, 1 Antisand remains!
+    }
+
+    // 42. 0.31.5: False Vacuum Decay (VacuumSeed=86):
+    //     fast expansion up to maxRadius (and unlimited), seed stays intact, erasing restores normal
+    //     physics, Anti-Grav / Vortex-Grav / Phase-Scramble / Light-Shift laws work inside bubble only!
+    {
+        CHECK(materialId(Material::VacuumSeed) == 86);
+        CHECK(MaterialCount == 87);
+
+        // (a) Fast expansion to maxRadius, InvertedGravity flips gravity inside bubble only,
+        //     erasing seed immediately removes bubble and restores normal gravity!
+        Simulation sVac(256, 256);
+        sVac.clearSpace();
+        sVac.setSeed(420);
+        sVac.setRadiationEnabled(true);
+        // Build a small planetoid at (128, 128)
+        for (int dy = -12; dy <= 12; ++dy)
+            for (int dx = -12; dx <= 12; ++dx)
+                if (dx * dx + dy * dy <= 144) sVac.spawn(Material::Iron, 128 + dx, 128 + dy);
+        for (int t = 0; t < 15; ++t) sVac.step();
+        const auto gNorm = sVac.gravityAt(160.5f, 128.5f);
+        CHECK(gNorm.strength > 0.0f && gNorm.x < -0.8f); // Pulls left (-x) toward (128, 128)
+
+        // Place VacuumSeed with maxRadius = 40 and forced InvertedGravity + PhotonShift (blueshift)
+        CHECK(sVac.spawnVacuumSeed(160, 128, 40.0f, false,
+                                   Simulation::VacuumInvertedGravity | Simulation::VacuumPhotonShift));
+        for (int t = 0; t < 25; ++t) sVac.step();
+        CHECK(sVac.vacuumFields().size() == 1);
+        CHECK(std::abs(sVac.vacuumFields()[0].radius - 40.0f) < 1e-2f); // Reached maxRadius quickly!
+        // Gravity inside bubble at (165, 128) is inverted (+x), while outside at (96, 128) is normal (+x toward 128)!
+        const auto gIn = sVac.gravityAt(165.5f, 128.5f);
+        const auto gOut = sVac.gravityAt(96.5f, 128.5f);
+        CHECK(gIn.strength > 0.0f && gIn.x > 0.8f);
+        CHECK(gOut.strength > 0.0f && gOut.x > 0.8f);
+
+        // Photon crossing the open side of the bubble blueshifts sharply!
+        sVac.spawnPhoton(172, 134, 2.0, 0.0, 2000.0, 1.0);
+        for (int t = 0; t < 8; ++t) sVac.step();
+        bool sawBlueshifted = false;
+        for (const auto& ph : sVac.photons()) {
+            if (ph.wavelength < 1200.0f) { sawBlueshifted = true; break; }
+        }
+        CHECK(sawBlueshifted);
+
+        // Erasing the VacuumSeed immediately removes the field and restores normal gravity!
+        CHECK(sVac.eraseAt(160, 128));
+        CHECK(sVac.vacuumFields().empty());
+        const auto gRestored = sVac.gravityAt(165.5f, 128.5f);
+        CHECK(gRestored.strength > 0.0f && gRestored.x < -0.8f);
+
+        // (b) VortexGravity (outward swirl), SquareGravity, SpringGravity, Snowglobe reflection,
+        //     Light-Shift 1.5nm floor, SlowMo timeScaleAt, and Unlimited expansion!
+        Simulation sVort(256, 256);
+        sVort.clearSpace();
+        sVort.setSeed(421);
+        sVort.setRadiationEnabled(true);
+        for (int dy = -12; dy <= 12; ++dy)
+            for (int dx = -12; dx <= 12; ++dx)
+                if (dx * dx + dy * dy <= 144) sVort.spawn(Material::Iron, 128 + dx, 128 + dy);
+        for (int t = 0; t < 15; ++t) sVort.step();
+        CHECK(sVort.spawnVacuumSeed(160, 128, 40.0f, true,
+                                    Simulation::VacuumVortexGravity | Simulation::VacuumSlowMo |
+                                    Simulation::VacuumPhotonShift | Simulation::VacuumSnowglobe));
+        for (int t = 0; t < 60; ++t) sVort.step();
+        CHECK(sVort.vacuumFields().size() == 1);
+        CHECK(sVort.vacuumFields()[0].radius > 120.0f); // Unlimited expands freely!
+        const auto gVort = sVort.gravityAt(165.5f, 128.5f);
+        CHECK(gVort.strength > 0.0f && std::abs(gVort.y) > 0.7f && gVort.x > 0.1f); // Outward-swirling vortex!
+        CHECK(sVort.timeScaleAt(160, 128) < 0.3f); // Slow-Mo local Chronite effect!
+        // Light-Shift caps blueshifting at >= 1.5 nm (low X-ray)!
+        sVort.spawnPhoton(175, 134, 2.0, 0.0, 2.0, 1.0);
+        for (int t = 0; t < 6; ++t) sVort.step();
+        CHECK(!sVort.photons().empty());
+        CHECK(sVort.photons()[0].wavelength >= 1.5f);
+
+        // (c) SquareGravity snaps diagonal gravity strictly onto a cardinal axis,
+        //     and Snowglobe reflects photons back inward off a settled bubble wall!
+        Simulation sSq(256, 256);
+        sSq.clearSpace();
+        sSq.setSeed(422);
+        sSq.setRadiationEnabled(true);
+        for (int dy = -12; dy <= 12; ++dy)
+            for (int dx = -12; dx <= 12; ++dx)
+                if (dx * dx + dy * dy <= 144) sSq.spawn(Material::Iron, 128 + dx, 128 + dy);
+        for (int t = 0; t < 15; ++t) sSq.step();
+        CHECK(sSq.spawnVacuumSeed(150, 145, 50.0f, false,
+                                  Simulation::VacuumSquareGravity | Simulation::VacuumSnowglobe));
+        for (int t = 0; t < 25; ++t) sSq.step();
+        const auto gSq = sSq.gravityAt(150.5f, 145.5f);
+        CHECK(gSq.strength > 0.0f && (std::abs(gSq.x) < 1e-4f || std::abs(gSq.y) < 1e-4f));
+        sSq.spawnPhoton(196, 145, 2.0, 0.0, 550.0, 1.0);
+        for (int t = 0; t < 6; ++t) sSq.step();
+        bool sawReflected = false;
+        for (const auto& ph : sSq.photons()) {
+            if (ph.vx < 0.0f) { sawReflected = true; break; }
+        }
+        CHECK(sawReflected);
+
+        // (d) Liquid-Light clamps photons to >= 630nm red and pools them on top of matter without absorption!
+        Simulation sLL(128, 128);
+        sLL.clearSpace();
+        sLL.setSeed(423);
+        sLL.setRadiationEnabled(true);
+        for (int dy = -12; dy <= 12; ++dy)
+            for (int dx = -12; dx <= 12; ++dx)
+                if (dx * dx + dy * dy <= 144) sLL.spawn(Material::Iron, 64 + dx, 64 + dy);
+        for (int t = 0; t < 15; ++t) sLL.step();
+        CHECK(sLL.spawnVacuumSeed(64, 42, 40.0f, false, Simulation::VacuumLiquidLight));
+        for (int t = 0; t < 20; ++t) sLL.step();
+        sLL.spawnPhoton(64, 46, 2.0, 0.0, 450.0, 1.0); // Blue photon -> clamps to >= 630nm red & pools!
+        for (int t = 0; t < 25; ++t) sLL.step();
+        CHECK(sLL.photons().size() == 1); // Not absorbed by Iron!
+        CHECK(sLL.photons()[0].wavelength >= 630.0f);
+        CHECK(sLL.photons()[0].y > 47.0f && sLL.photons()[0].y < 54.0f); // Settled down onto Iron surface!
+
+        // (e) Checker-Grav flips gravity sign between adjacent 16x16 tiles!
+        Simulation sChk(256, 256);
+        sChk.clearSpace();
+        sChk.setSeed(424);
+        for (int dy = -12; dy <= 12; ++dy)
+            for (int dx = -12; dx <= 12; ++dx)
+                if (dx * dx + dy * dy <= 144) sChk.spawn(Material::Iron, 128 + dx, 128 + dy);
+        for (int t = 0; t < 15; ++t) sChk.step();
+        CHECK(sChk.spawnVacuumSeed(160, 128, 60.0f, false, Simulation::VacuumCheckerGravity));
+        for (int t = 0; t < 30; ++t) sChk.step();
+        const auto gA = sChk.gravityAt(162.5f, 128.5f); // tile x=10
+        const auto gB = sChk.gravityAt(178.5f, 128.5f); // tile x=11 (flipped!)
+        CHECK(gA.strength > 0.0f && gB.strength > 0.0f && (gA.x * gB.x < -0.5f));
+
+        // (f) Zero-G turns gravity completely off inside the bubble; Game-Of-Life evolves a blinker!
+        Simulation sGol(128, 128);
+        sGol.clearSpace();
+        sGol.setSeed(425);
+        sGol.setRadiationEnabled(false);
+        CHECK(sGol.spawnVacuumSeed(64, 48, 40.0f, false,
+                                   Simulation::VacuumZeroGravity | Simulation::VacuumGameOfLife));
+        // Classic horizontal blinker (3 cells at y=64, x=63..65) -> flips vertical (y=63..65, x=64)!
+        sGol.spawn(Material::Iron, 63, 64);
+        sGol.spawn(Material::Iron, 64, 64);
+        sGol.spawn(Material::Iron, 65, 64);
+        for (int t = 0; t < 20; ++t) sGol.step();
+        CHECK(sGol.gravityAt(64.5f, 64.5f).strength == 0.0f);
+        // After 10 ticks (at t=10 or t=20), blinker stays alive with 3 Iron cells!
+        int ironGol = 0;
+        for (auto h : sGol.particles().activeHandles()) {
+            if (const auto* p = sGol.particles().get(h); p && p->material == Material::Iron) ++ironGol;
+        }
+        CHECK(ironGol == 3);
+    }
+
+    std::cout << "All 42 reaction system checks passed!\n";
     return 0;
 }

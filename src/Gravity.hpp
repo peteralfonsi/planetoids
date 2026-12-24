@@ -87,6 +87,16 @@ public:
     bool blocked = false;
     bool gasDominated = false;
     bool isComet = false;
+    bool isBlackHole = false;
+    bool isWhiteHole = false;
+    bool spaghettify = true;
+    std::uint64_t linkedBody = 0;
+    float signedStrength() const { return isWhiteHole ? -rail.strength : rail.strength; }
+    float signedMass() const { return isWhiteHole ? -mass() : mass(); }
+    float eventHorizonRadius() const {
+        if (!isBlackHole && !isWhiteHole) return 0.0f;
+        return std::clamp(inner() * 0.34f, 3.0f, 32.0f);
+    }
     std::uint64_t body = 0;
     int contactStart = 0;
     std::uint64_t contactGroup = 0;

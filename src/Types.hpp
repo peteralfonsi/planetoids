@@ -34,18 +34,11 @@ enum class Material : std::int16_t {
     Quake=47, Thermite=48, Frost=49,
     Wood=50, Platinum=51, Nitroglycerin=52, SulfuricAcid=53, Soap=54, Glue=55,
     Sponge=56, Phosphor=57, Fuse=58, Mirror=59, Mercury=60, Salt=61, Brine=62,
-    Leaf=63, Rot=64, GrassSeed=65, TreeSeed=66, Fungus=67, KelpSeed=68, Spore=69, MossSeed=70, MoldSpore=71,
-    Ethanol=72, YeastSpore=73,
-    MethanSpore=74, ThermoSpore=75, SerpSpore=76, CarbSpore=77,
-    CryoSpore=78, BurrowerEgg=79, VineSeed=80, CoreSpore=81,
-    Chronite=82,
-    BlackPetal=83, WhitePetal=84, BlackDaisySeed=85, WhiteDaisySeed=86,
-    Rust=87,
-    RedFlowerSeed=88, OrangeFlowerSeed=89, YellowFlowerSeed=90,
-    GreenFlowerSeed=91, BlueFlowerSeed=92, PurpleFlowerSeed=93,
-    FlowerPetal=94, PodSeed=95,
-    Plastic=96, Glitter=97, BalloonSpore=98, PlastSpore=99,
-    Meat=100, Bone=101, Limestone=102, FleshSeed=103,
+    Leaf=63, Rot=64, Fungus=65, Ethanol=66, Chronite=67,
+    BlackPetal=68, WhitePetal=69, Rust=70, FlowerPetal=71,
+    Plastic=72, Glitter=73, Meat=74, Bone=75, Limestone=76, CosmicDust=77,
+    Strangelet=79, Spaghetti=80, BlackHole=81, WhiteHole=82,
+    Antisand=83, Antiwater=84, Antihydrogen=85, VacuumSeed=86,
     FrozenOil=-1, MoltenIron=-2, MoltenGold=-3, MoltenGlass=-4,
     MoltenPumice=-5, MoltenQuartz=-6, MoltenAnar=-7, MoltenCarbon=-8,
     MoltenSlurry=-9, MoltenClay=-10, MoltenGrail=-11,
@@ -68,18 +61,31 @@ enum class Material : std::int16_t {
     MoltenSalt=-59, GaseousSalt=-60,
     MoltenPhosphor=-61, MoltenMirror=-62,
     FrozenEthanol=-63, GaseousEthanol=-64,
+    // Seeds & Spores use negative IDs (excluded from Neutron element-ID transmutation & hidden numbers in UI)
+    GrassSeed=-65, TreeSeed=-66, KelpSeed=-67, Spore=-68, MossSeed=-69, MoldSpore=-70,
+    YeastSpore=-71, MethanSpore=-72, ThermoSpore=-73, SerpSpore=-74, CarbSpore=-75,
+    CryoSpore=-76, BurrowerEgg=-77, VineSeed=-78, CoreSpore=-79,
+    BlackDaisySeed=-80, WhiteDaisySeed=-81,
+    RedFlowerSeed=-82, OrangeFlowerSeed=-83, YellowFlowerSeed=-84,
+    GreenFlowerSeed=-85, BlueFlowerSeed=-86, PurpleFlowerSeed=-87,
+    PodSeed=-88, BalloonSpore=-89, PlastSpore=-90, FleshSeed=-91,
 };
-// Photon uses the next element number but lives in the radiation layer,
-// not the material grid. Reserve the ID so later materials cannot reuse it.
+// Photon & Neutron live in the radiation layer, not the material grid.
+// Reserve their IDs so materials cannot reuse them.
 inline constexpr int PhotonElementId = 24;
+inline constexpr int NeutronElementId = 78;
 // Exclusive upper bound (max positive Material ID + 1) so MaterialCount + (-MinMaterialId) covers all IDs.
-inline constexpr int MaterialCount = 104;
-static_assert(static_cast<int>(Material::FleshSeed) < MaterialCount,
+inline constexpr int MaterialCount = 87;
+static_assert(static_cast<int>(Material::VacuumSeed) < MaterialCount,
               "MaterialCount must be strictly greater than the highest positive Material ID");
-inline constexpr int MinMaterialId = -64;
+inline constexpr int MinMaterialId = -91;
 inline constexpr int materialId(Material m) { return static_cast<int>(m); }
 inline constexpr bool repelledByGravity(Material m) {
     return m == Material::Anar || m == Material::MoltenAnar || m == Material::GaseousAnar;
+}
+
+inline constexpr bool isAntimatter(Material m) {
+    return m == Material::Antisand || m == Material::Antiwater || m == Material::Antihydrogen;
 }
 
 inline constexpr bool isSolid(Material material) {
@@ -96,6 +102,7 @@ inline constexpr bool isGas(Material material) {
         case Material::Hydrogen: case Material::CO2: case Material::Helium:
         case Material::Fire: case Material::Smoke: case Material::Plasma:
         case Material::Ammonia: case Material::Methane: case Material::Chlorine:
+        case Material::Antihydrogen:
             return true;
         default: return false;
     }
@@ -107,14 +114,14 @@ inline constexpr bool isGasGiantGas(Material material) {
     switch (material) {
         case Material::Hydrogen: case Material::Helium:
         case Material::Methane: case Material::Ammonia:
-        case Material::Nitrogen:
+        case Material::Nitrogen: case Material::Antihydrogen:
             return true;
         default: return false;
     }
 }
 
 inline constexpr bool isLiquid(Material material) {
-    if (material == Material::Water || material == Material::Oil || material == Material::Lava ||
+    if (material == Material::Water || material == Material::Antiwater || material == Material::Oil || material == Material::Lava ||
         material == Material::MoltenGallium || material == Material::MoltenPlatinum ||
         material == Material::Nitroglycerin || material == Material::SulfuricAcid ||
         material == Material::Soap || material == Material::Glue ||
@@ -267,6 +274,15 @@ inline constexpr MaterialProperties properties(Material material) {
         case Material::FlowerPetal: return {0.65f, 0.78f, 2.4f, 44.0f};
         case Material::PodSeed: return {0.82f, 0.96f, 5.5f, 89.0f};
         case Material::FleshSeed: return {0.86f, 0.96f, 5.5f, 89.0f};
+        case Material::CosmicDust: return {0.68f, 0.92f, 1.6f, 38.0f};
+        case Material::Strangelet: return {1000.0f, 1.0f, 0.0f, 89.0f};
+        case Material::Spaghetti:  return {0.92f, 0.65f, 2.4f, 44.0f};
+        case Material::BlackHole:  return {1000.0f, 1.0f, 0.0f, 89.0f};
+        case Material::WhiteHole:  return {1000.0f, 1.0f, 0.0f, 89.0f};
+        case Material::Antisand:     return {1.62f, 0.72f, 0.8f, 34.0f};
+        case Material::Antiwater:    return {1.00f, 0.45f, 0.16f, 0.0f, 0.10f};
+        case Material::Antihydrogen: return {0.008f, 0.35f, 0.0f, 0.0f, 0.0f};
+        case Material::VacuumSeed:   return {10.0f, 1.0f, 0.0f, 89.0f};
         case Material::Plastic: return {1.85f, 0.72f, 3.8f, 40.0f};
         case Material::Glitter: return {1.35f, 0.78f, 1.8f, 32.0f};
         case Material::BalloonSpore: return {0.72f, 0.92f, 4.5f, 89.0f};
@@ -322,6 +338,7 @@ inline constexpr float defaultParticleMass(Material material) {
     if (!isGas(material)) return properties(material).density;
     switch (material) {
         case Material::Hydrogen:
+        case Material::Antihydrogen:
         case Material::Fire:
         case Material::Plasma: return 0.60f;
         case Material::Helium: return 0.70f;
@@ -497,6 +514,15 @@ inline constexpr ThermalProperties thermalProperties(Material m) {
         case Material::FlowerPetal: return {1.8f,1.5f,340,-274,Material::Carbon,{},20.f};
         case Material::PodSeed: return {.25f,1.6f,280,-200,Material::Carbon,Material::Ice,20.f};
         case Material::FleshSeed: return {.25f,1.6f,280,-200,Material::Carbon,Material::Ice,20.f};
+        case Material::CosmicDust: return {.40f,0.9f,1600,-274,Material::MoltenGlass,{},20.f};
+        case Material::Strangelet: return {.05f,1.0f,1e9f,-1e9f,{},{},20.f};
+        case Material::Spaghetti:  return {.25f,1.7f,260,-274,Material::Carbon,{},20.f};
+        case Material::BlackHole:  return {.01f,1.0f,1e9f,-1e9f,{},{},20.f};
+        case Material::WhiteHole:  return {.01f,1.0f,1e9f,-1e9f,{},{},20.f};
+        case Material::Antisand:     return {2.0f,.83f,1e9f,-274,{},{},20.f};
+        case Material::Antiwater:    return {.60f,4.18f,10001,-274,{},{},20.f};
+        case Material::Antihydrogen: return {.18f,14.3f,10001,-274,{},{},20.f};
+        case Material::VacuumSeed:   return {.01f,1.0f,1e9f,-1e9f,{},{},20.f};
         case Material::Plastic: return {.22f,1.7f,260,-274,Material::Oil,{},20.f};
         case Material::Glitter: return {1.2f,1.1f,650,-274,Material::MoltenGlass,{},20.f};
         case Material::BalloonSpore: return {.22f,1.6f,240,-220,Material::Carbon,Material::Ice,20.f};
@@ -642,6 +668,9 @@ inline constexpr bool isFuseable(Material m) {
         case Material::Nova:
         case Material::Quake:
         case Material::Frost:
+        case Material::BlackHole:
+        case Material::WhiteHole:
+        case Material::VacuumSeed:
             return false;
         default:
             return true;

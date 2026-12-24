@@ -151,6 +151,32 @@ inline Color shadeParticlePixel(const sim::Particle* p, unsigned frame, unsigned
             c = {static_cast<unsigned char>(std::clamp(int(lc.r) + v / 2, 0, 255)),
                  static_cast<unsigned char>(std::clamp(int(lc.g) + v / 2, 0, 255)),
                  static_cast<unsigned char>(std::clamp(int(lc.b) + v / 2, 0, 255)), 255};
+        } else if (p->material == sim::Material::CosmicDust) {
+            const float spd = std::hypot(p->vx, p->vy);
+            if (spd >= 0.08f) {
+                // Glowing directional rainbow when in motion (hue from velocity direction, intensity from speed!)
+                const float ang = std::atan2(p->vy, p->vx); // -pi..pi
+                float h = (ang / 6.2831853f + 1.0f + float(p->visualSeed & 31U) * 0.004f);
+                h = (h - std::floor(h)) * 6.0f;
+                const int hi = int(h) % 6;
+                const float f = h - std::floor(h);
+                const float q = 1.0f - f;
+                float r = 1, g = 1, b = 1;
+                if (hi == 0) { r = 1; g = f; b = 0.22f; }
+                else if (hi == 1) { r = q; g = 1; b = 0.22f; }
+                else if (hi == 2) { r = 0.22f; g = 1; b = f; }
+                else if (hi == 3) { r = 0.22f; g = q; b = 1; }
+                else if (hi == 4) { r = f; g = 0.22f; b = 1; }
+                else { r = 1; g = 0.22f; b = q; }
+                const float t = std::clamp((spd - 0.08f) / 0.85f, 0.25f, 1.0f);
+                const float base = 138.0f + float(int(p->visualSeed & 15U) - 8);
+                c = {
+                    static_cast<unsigned char>(std::clamp(int(base + (r * 255.0f - base) * t), 0, 255)),
+                    static_cast<unsigned char>(std::clamp(int(base + (g * 255.0f - base) * t), 0, 255)),
+                    static_cast<unsigned char>(std::clamp(int(base + 6.0f + (b * 255.0f - base - 6.0f) * t), 0, 255)),
+                    255
+                };
+            }
         } else if (p->material == sim::Material::FlowerPetal) {
             static constexpr unsigned char PetalRGB[8][3] = {
                 {228, 48, 56},   // 0: Red

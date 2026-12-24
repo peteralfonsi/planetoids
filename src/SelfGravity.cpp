@@ -34,12 +34,16 @@ std::string planetName(std::mt19937& rng) {
 constexpr int Bin = 16;
 constexpr int MaxBodies = 32;
 struct Moment {
-    std::int64_t mass = 0, gasMass = 0, x = 0, y = 0; // hundredths of a water pixel, doubled coordinates
+    std::int64_t mass = 0, gasMass = 0, strangeMass = 0, x = 0, y = 0; // hundredths of a water pixel, doubled coordinates
+    bool hasBlackHole = false, hasWhiteHole = false;
     std::vector<ParticleHandle> members;
     void include(ParticleHandle h,const Particle& p) {
         const auto m = std::lround(p.mass*100);
         mass += m;
         if (isGas(p.material)) gasMass += m;
+        if (p.material == Material::Strangelet) strangeMass += m;
+        if (p.material == Material::BlackHole) hasBlackHole = true;
+        if (p.material == Material::WhiteHole) hasWhiteHole = true;
         x += m*(2LL*p.x()+1);
         y += m*(2LL*p.y()+1);
         members.push_back(h);
@@ -48,12 +52,17 @@ struct Moment {
         members.insert(members.end(),b.members.begin(),b.members.end());
         mass += b.mass;
         gasMass += b.gasMass;
+        strangeMass += b.strangeMass;
+        hasBlackHole |= b.hasBlackHole;
+        hasWhiteHole |= b.hasWhiteHole;
         x += b.x;
         y += b.y;
     }
     std::int64_t nonGasMass() const { return mass - gasMass; }
     bool gasDominated() const { return mass > 0 && gasMass * 4 > mass * 3; }
+    bool strangeDominated() const { return mass > 0 && strangeMass * 4 >= mass * 3; }
     bool meetsCollapse(int formationMass) const {
+        if (hasBlackHole || hasWhiteHole) return true;
         const std::int64_t solidThresh = std::int64_t(formationMass) * 100;
         const std::int64_t gasThresh = std::int64_t(std::max(5000, formationMass * 5)) * 100;
         return nonGasMass() >= solidThresh || mass >= gasThresh;
@@ -176,7 +185,8 @@ std::vector<Moment> concentrations(const ParticlePool& pool, const WorldGrid& wo
             usedCells.push_back(cell);
             if (static_cast<std::size_t>(bi) >= binPool.size()) binPool.emplace_back();
             auto& m = binPool[static_cast<std::size_t>(bi)];
-            m.mass = m.gasMass = m.x = m.y = 0;
+            m.mass = m.gasMass = m.strangeMass = m.x = m.y = 0;
+            m.hasBlackHole = m.hasWhiteHole = false;
             m.members.clear();
         }
         const ParticleHandle h = makeHandle(static_cast<std::uint32_t>(idx), p.generation);
@@ -189,7 +199,9 @@ std::vector<Moment> concentrations(const ParticlePool& pool, const WorldGrid& wo
     seedKeys.reserve(usedCount);
     for (std::size_t bi = 0; bi < usedCount; ++bi) {
         const auto& m = binPool[bi];
-        if (m.mass >= 800 && m.members.size() >= 4) {
+        if ((m.mass >= 800 && m.members.size() >= 4) ||
+            m.strangeMass >= std::int64_t(threshold) * 100 ||
+            m.hasBlackHole || m.hasWhiteHole) {
             isSeed[bi] = 1;
             const int cell = usedCells[bi];
             const int bx = cell % binsW, by = cell / binsW;
@@ -342,7 +354,9 @@ void Simulation::updateSources() {
             else fresh.push_back(h);
         }
         if (parts.empty()) {
-            if (accreting(b)) continue;
+            // Standalone Strangelets do not form new gravicenters below 100,000 mass.
+            if (!b.hasBlackHole && !b.hasWhiteHole && b.strangeDominated() && b.mass < 100000LL * 100) continue;
+            if (!b.hasBlackHole && !b.hasWhiteHole && accreting(b)) continue;
             targets.push_back({b,b.center(),nextBody_++});
             continue;
         }
@@ -650,8 +664,18 @@ void Simulation::updateSources() {
             it->hue = (35+137*(t.id-1))%360;
             it->customVelocity = true;
             it->naturalMass = mass;
-            // A new cloud inside an existing system builds up its pull.
-            if (!old.empty()) {
+            it->isBlackHole = t.matter.hasBlackHole;
+            it->isWhiteHole = !t.matter.hasBlackHole && t.matter.hasWhiteHole;
+            if (it->isBlackHole) {
+                for (auto h : t.matter.members) {
+                    if (const auto* sp = particles_.get(h); sp && sp->material == Material::BlackHole) {
+                        it->spaghettify = (sp->aux0 != 0);
+                        break;
+                    }
+                }
+            }
+            // A new cloud inside an existing system builds up its pull (singularities snap in immediately).
+            if (!old.empty() && !it->isBlackHole && !it->isWhiteHole) {
                 it->rail.strength = 0;
                 it->responseLeft = settings_.massResponse;
                 it->strengthStep = strength/it->responseLeft;
@@ -660,7 +684,18 @@ void Simulation::updateSources() {
             changed = topologyChanged = true;
         }
         auto& g = *it;
+        g.isBlackHole = t.matter.hasBlackHole;
+        g.isWhiteHole = !t.matter.hasBlackHole && t.matter.hasWhiteHole;
         g.gasDominated = t.matter.gasDominated();
+        if (g.isBlackHole || g.isWhiteHole) {
+            const Material targetSing = g.isBlackHole ? Material::BlackHole : Material::WhiteHole;
+            for (auto h : t.matter.members) {
+                if (const auto* sp = particles_.get(h); sp && sp->material == targetSing) {
+                    t.center = {sp->x(), sp->y()};
+                    break;
+                }
+            }
+        }
         // If a cut removes the old core, follow the surviving material
         // immediately. Ordinary feeding still moves the field gradually.
         const bool coreEmpty=std::none_of(t.matter.members.begin(),t.matter.members.end(),[&](auto h) {

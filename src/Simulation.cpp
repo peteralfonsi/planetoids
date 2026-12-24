@@ -34,6 +34,7 @@ void Simulation::registerRadioactive(ParticleHandle handle) {
 
 bool Simulation::spawn(Material material, int x, int y, std::uint32_t seed, Material origin) {
     if (!planetoid_.grid.inBounds(x, y) || planetoid_.grid.at(x, y) != 0) return false;
+    if (material != Material::WhiteHole && material != Material::BlackHole && isInsideWhiteHoleHorizon(x, y)) return false;
     if (material == Material::Grail) return addSource({{x,y}, {x,y}, 0, 160, 1});
     if (seed == 0) seed = rng_();
 
@@ -54,6 +55,123 @@ bool Simulation::spawn(Material material, int x, int y, std::uint32_t seed, Mate
         radioactive->aux0=std::uniform_int_distribution<int>(40,120)(radiationRng_);
         radioactive->countdown=std::uniform_int_distribution<int>(100,300)(radiationRng_);
         radioactiveHandles_.push_back(handle);
+    } else if (material == Material::CosmicDust) {
+        auto* dust = particles_.get(handle);
+        dust->aux0 = std::uniform_int_distribution<int>(1, 4200)(radiationRng_);
+        radioactiveHandles_.push_back(handle);
+    } else if (material == Material::Strangelet) {
+        strangeletHandles_.push_back(handle);
+    } else if (material == Material::BlackHole) {
+        auto* bh = particles_.get(handle);
+        bh->mass = defaultBlackHoleMass_;
+        bh->aux0 = defaultBlackHoleSpaghettify_ ? 1 : 0;
+        blackHoleHandles_.push_back(handle);
+        discoveryPending_ = true;
+    } else if (material == Material::WhiteHole) {
+        auto* wh = particles_.get(handle);
+        wh->mass = defaultWhiteHoleMass_;
+        whiteHoleHandles_.push_back(handle);
+        discoveryPending_ = true;
+    } else if (material == Material::VacuumSeed) {
+        VacuumField vf;
+        vf.handle = handle;
+        vf.x = x; vf.y = y;
+        vf.radius = 2.0f;
+        vf.unlimited = defaultVacuumUnlimited_;
+        vf.maxRadius = vf.unlimited
+            ? std::hypot(float(planetoid_.grid.width()), float(planetoid_.grid.height()))
+            : defaultVacuumRange_;
+        vf.seed = rng_();
+        vf.quadRotate = (rng_() & 1U) != 0U;
+        vf.constrainLiquids = (rng_() & 1U) != 0U;
+        vf.constrainTangential = (rng_() & 1U) != 0U;
+        vf.photonRedshift = (rng_() & 1U) != 0U;
+        vf.driftUp = (rng_() & 1U) != 0U;
+        vf.heatDir = static_cast<std::uint8_t>(rng_() % 4U);
+
+        // Build 10-element remap table: sources biased toward planet-forming elements,
+        // targets truly random across all non-indestructible positive elements for maximum chaos!
+        static constexpr Material planetForming[] = {
+            Material::Basalt, Material::Granite, Material::Olivine, Material::Sandstone,
+            Material::Sand, Material::Soil, Material::Clay, Material::Iron,
+            Material::Water, Material::Ice, Material::Oxygen, Material::Nitrogen,
+            Material::CO2, Material::Hydrogen, Material::Sulfur, Material::Quartz,
+            Material::Limestone, Material::Lava, Material::Pumice, Material::Salt
+        };
+        std::array<Material, std::size(planetForming)> srcPool{};
+        for (std::size_t i = 0; i < srcPool.size(); ++i) srcPool[i] = planetForming[i];
+        auto pickRandomTarget = [&](Material avoid) -> Material {
+            for (int tries = 0; tries < 32; ++tries) {
+                const int id = 1 + int(rng_() % static_cast<unsigned>(MaterialCount - 1));
+                if (id == PhotonElementId || id == NeutronElementId) continue;
+                const Material m = static_cast<Material>(id);
+                if (m == avoid || m == Material::Adamantite || m == Material::Grail ||
+                    m == Material::BlackHole || m == Material::WhiteHole ||
+                    m == Material::VacuumSeed) continue;
+                return m;
+            }
+            return Material::Gold;
+        };
+        for (std::size_t i = 0; i < 10; ++i) {
+            const std::size_t j = i + (rng_() % (srcPool.size() - i));
+            std::swap(srcPool[i], srcPool[j]);
+            vf.remapTable[i] = {srcPool[i], pickRandomTarget(srcPool[i])};
+        }
+
+        // Roll 2-4 non-conflicting Vacuum Laws across all categories!
+        const int gravRoll = int(rng_() % 9U);
+        if (gravRoll == 0) vf.laws |= VacuumInvertedGravity;
+        else if (gravRoll == 1) vf.laws |= VacuumVortexGravity;
+        else if (gravRoll == 2) vf.laws |= VacuumSquareGravity;
+        else if (gravRoll == 3) vf.laws |= VacuumQuadrupoleGravity;
+        else if (gravRoll == 4) vf.laws |= VacuumSpringGravity;
+        else if (gravRoll == 5) vf.laws |= VacuumCheckerGravity;
+        else if (gravRoll == 6) vf.laws |= VacuumZeroGravity;
+
+        const int stateRoll = int(rng_() % 9U);
+        if (stateRoll == 0) vf.laws |= VacuumLiquefyTerrain;
+        else if (stateRoll == 1) vf.laws |= VacuumSolidifyFluids;
+        else if (stateRoll == 2) vf.laws |= VacuumAxisConstrain;
+        else if (stateRoll == 3) vf.laws |= VacuumAntiBuoyancy;
+        else if (stateRoll == 4) vf.laws |= VacuumSelfRepel;
+        else if (stateRoll == 5) vf.laws |= VacuumPopcorn;
+        else if (stateRoll == 6) vf.laws |= VacuumGameOfLife;
+
+        if ((rng_() % 100U) < 25U) vf.laws |= VacuumScrambledPhases;
+        const int heatRoll = int(rng_() % 6U);
+        if (heatRoll == 0) vf.laws |= VacuumInvertedHeat;
+        else if (heatRoll == 1) vf.laws |= VacuumHeatDiode;
+
+        const int elemRoll = int(rng_() % 5U);
+        if (elemRoll == 0) vf.laws |= VacuumElementRemap;
+        else if (elemRoll == 1) vf.laws |= VacuumElementDrift;
+
+        const int timeRoll = int(rng_() % 6U);
+        if (timeRoll == 0) vf.laws |= VacuumSlowMo;
+        else if (timeRoll == 1) vf.laws |= VacuumFastMo;
+
+        const int optRoll = int(rng_() % 6U);
+        if (optRoll == 0) vf.laws |= VacuumPhotonShift;
+        else if (optRoll == 1) vf.laws |= VacuumLiquidLight;
+        if ((rng_() % 100U) < 20U) vf.laws |= VacuumSnowglobe;
+
+        const int visRoll = int(rng_() % 7U);
+        if (visRoll == 0) vf.laws |= VacuumInvertColors;
+        else if (visRoll == 1) vf.laws |= VacuumCirclePixels;
+        else if (visRoll == 2) vf.laws |= VacuumRainbow;
+
+        if ((rng_() % 100U) < 20U) vf.laws |= VacuumTurbulence;
+        if ((rng_() % 100U) < 18U) vf.laws |= VacuumSpontaneousLife;
+
+        // Ensure 2+ active laws so every bubble feels dramatic!
+        if (std::popcount(vf.laws) < 2) {
+            if (!(vf.laws & (VacuumInvertedGravity | VacuumVortexGravity | VacuumSquareGravity |
+                             VacuumQuadrupoleGravity | VacuumSpringGravity | VacuumCheckerGravity | VacuumZeroGravity)))
+                vf.laws |= VacuumVortexGravity;
+            if (std::popcount(vf.laws) < 2) vf.laws |= VacuumElementDrift;
+        }
+        vacuumFields_.push_back(vf);
+        planetoid_.grid.wakeField({x, y}, 32.0f);
     } else if (material == Material::Sponge) {
         auto* sp = particles_.get(handle);
         sp->aux0 = 0;
@@ -79,7 +197,7 @@ bool Simulation::spawn(Material material, int x, int y, std::uint32_t seed, Mate
         hasMembraneLiquid_ = true;
         membraneLiquidPool_.push_back(handle);
     }
-    if (!isSolid(material)) {
+    if (!isSolid(material) && material != Material::BlackHole && material != Material::WhiteHole && material != Material::VacuumSeed) {
         const auto* sp = particles_.get(handle);
         if (scheduledChunks_.empty() || particleCount() <= 15000) {
             scheduled_.push_back(handle);
@@ -134,7 +252,7 @@ std::size_t Simulation::eraseConnected(int x,int y) {
     return erased;
 }
 
-bool Simulation::eraseAt(int x, int y) {
+bool Simulation::eraseAt(int x, int y, bool triggerDiscovery) {
     const ParticleHandle handle = planetoid_.grid.at(x, y);
     if (handle == 0) return false;
     auto* p = particles_.get(handle);
@@ -142,6 +260,16 @@ bool Simulation::eraseAt(int x, int y) {
     if (p->membraneId != 0) detachFromMembrane(handle, *p);
     if (p->lifeId != 0) detachFromOrganism(handle, *p);
     if (p->material == Material::Phosphor) phosphorEnergy_.erase(handle);
+    if (p->material == Material::VacuumSeed) {
+        for (const auto& vf : vacuumFields_) {
+            if (vf.handle == handle) {
+                planetoid_.grid.wakeField({vf.x, vf.y}, std::min(vf.radius + 16.0f, 512.0f));
+                ++thermalRevision_;
+                break;
+            }
+        }
+        std::erase_if(vacuumFields_, [&](const VacuumField& vf) { return vf.handle == handle; });
+    }
     if (isSeedMaterial(p->material)) seedOrigins_.erase(handle);
     planetoid_.grid.remove(*p,handle);
     if (p->material == Material::Grail) {
@@ -163,14 +291,14 @@ bool Simulation::eraseAt(int x, int y) {
         fieldChanged_ = true;
         return true;
     }
-    if (natural_ && !isSolid(p->material) && !isFreeGas(*p) && particleCount() <= 50000)
+    if (natural_ && triggerDiscovery && !isSolid(p->material) && !isFreeGas(*p) && particleCount() <= 50000)
         discoveryPending_ = true;
     if (!isFreeGas(*p)) scheduleDirty_ = true;
     return particles_.destroy(handle);
 }
 
 void Simulation::clear() {
-    photons_.clear(); photonTrails_.clear(); radioactiveHandles_.clear(); chroniteHandles_.clear(); chroniteFields_.clear();
+    photons_.clear(); photonTrails_.clear(); radioactiveHandles_.clear(); strangeletHandles_.clear(); blackHoleHandles_.clear(); whiteHoleHandles_.clear(); chroniteHandles_.clear(); chroniteFields_.clear(); vacuumFields_.clear();
     phosphorEnergy_.clear();
     pressure_.clear();
     for (ParticleHandle handle : particles_.activeHandles()) {
@@ -871,9 +999,78 @@ void Simulation::applyPressureToMatter() {
     if (wokeAny) scheduleDirty_ = true;
 }
 
+bool Simulation::tryAnnihilate(ParticleHandle handle, Particle& particle) {
+    if (!isAntimatter(particle.material)) return false;
+    const int px = particle.x(), py = particle.y();
+    static constexpr Cell Dirs4[4] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+    for (Cell d : Dirs4) {
+        const int nx = px + d.x, ny = py + d.y;
+        if (!planetoid_.grid.inBounds(nx, ny)) continue;
+        const ParticleHandle nh = planetoid_.grid.at(nx, ny);
+        if (!nh || nh == handle) continue;
+        const auto* q = particles_.get(nh);
+        if (!q || isAntimatter(q->material) ||
+            q->material == Material::Adamantite ||
+            q->material == Material::Grail ||
+            q->material == Material::Chronite ||
+            q->material == Material::BlackHole ||
+            q->material == Material::WhiteHole ||
+            q->material == Material::VacuumSeed) continue;
+        // Annihilate the matter-antimatter pair into a strong pressure burst, local heat,
+        // and 2 opposite 1-packet gamma rays!
+        pressure_.addPressure(px, py, 42.0f);
+        for (int pdy = -1; pdy <= 1; ++pdy) {
+            for (int pdx = -1; pdx <= 1; ++pdx) {
+                if (pdx == 0 && pdy == 0) continue;
+                const float inv = (pdx != 0 && pdy != 0) ? 0.7071f : 1.0f;
+                pressure_.addVelocity(px + pdx * PressureGrid::CellSize,
+                                      py + pdy * PressureGrid::CellSize,
+                                      pdx * inv * 2.8f, pdy * inv * 2.8f);
+            }
+        }
+        for (int hdy = -2; hdy <= 2; ++hdy) {
+            for (int hdx = -2; hdx <= 2; ++hdx) {
+                const int d2 = hdx * hdx + hdy * hdy;
+                if (d2 == 0 || d2 > 5) continue;
+                const int hx = px + hdx, hy = py + hdy;
+                if (!planetoid_.grid.inBounds(hx, hy)) continue;
+                const ParticleHandle hh = planetoid_.grid.at(hx, hy);
+                if (!hh || hh == handle || hh == nh) continue;
+                if (auto* hp = particles_.get(hh); hp && hp->material != Material::Cryolite) {
+                    const float addC = 220.0f / (1.0f + 0.5f * float(d2));
+                    hp->temperature = std::min(MaxTemperature, hp->temperature + addC);
+                    thermalActive_ = true;
+                    ++thermalRevision_;
+                    planetoid_.grid.markThermalDirty(hx, hy, hp->owner);
+                    if (hp->temperature > 150.0f) {
+                        planetoid_.grid.layer(hp->owner).setHotThermal(hp->local.x, hp->local.y, true);
+                    }
+                }
+            }
+        }
+        if (settings_.radiationEnabled) {
+            const double ang = (double(radiationRng_()) / 4294967296.0) * 2.0 * std::numbers::pi;
+            const double spd = double(settings_.photonSpeed);
+            constexpr double gammaWl = 0.0098; // 9.8 pm (low-energy gamma edge)
+            constexpr double gammaWeight = 1.0; // 1 standard photon packet
+            const double vx = std::cos(ang) * spd, vy = std::sin(ang) * spd;
+            spawnPhoton(px, py,  vx,  vy, gammaWl, gammaWeight);
+            spawnPhoton(px, py, -vx, -vy, gammaWl, gammaWeight);
+        }
+        eraseAt(nx, ny, false);
+        eraseAt(px, py, false);
+        ++visualRevision_;
+        return true;
+    }
+    return false;
+}
+
 void Simulation::updateMaterial(ParticleHandle handle, Particle& particle) {
-    if (isSolid(particle.material) || particle.solidGroup != 0 || particle.membraneId != 0 ||
+    if (isSolid(particle.material) || particle.material == Material::BlackHole || particle.material == Material::WhiteHole ||
+        particle.material == Material::VacuumSeed ||
+        particle.solidGroup != 0 || particle.membraneId != 0 ||
         (particle.lifeId != 0 && static_cast<SpeciesId>(particle.lifeSpecies) == SpeciesId::Balloon)) return;
+    if (isAntimatter(particle.material) && tryAnnihilate(handle, particle)) return;
     if (isFreeGas(particle)) {
         updateGas(handle, particle);
         return;
@@ -983,6 +1180,63 @@ void Simulation::updateMaterial(ParticleHandle handle, Particle& particle) {
     }
 
     auto gravity = materialGravity(particle.x(), particle.y(), planetoid_,particle.material);
+    std::uint32_t vLaws = 0;
+    const VacuumField* vField = nullptr;
+    if (!vacuumFields_.empty()) {
+        vLaws = vacuumLawsAt(particle.x() + 0.5f, particle.y() + 0.5f, &vField);
+        if (vLaws & VacuumSlowMo) {
+            if (((tickCount_ + particle.visualSeed) & 3U) != 0U) return;
+        }
+        if (vLaws != 0) applyVacuumGravity(gravity, particle.x() + 0.5f, particle.y() + 0.5f);
+        if (vLaws & VacuumFastMo) gravity.strength = std::min(5.0f, gravity.strength * 1.6f);
+    }
+    const bool effectiveLiquid = (vLaws & VacuumLiquefyTerrain) ? true
+                               : (vLaws & VacuumSolidifyFluids) ? false
+                               : isLiquidLike(particle);
+    if ((vLaws & VacuumSelfRepel) && ((tickCount_ + particle.visualSeed) & 1U) == 0U) {
+        // Short-range (~3 px) mutual repulsion among powders & liquids -> sparse lattice/foam!
+        float rx = 0.0f, ry = 0.0f;
+        const int px = particle.x(), py = particle.y();
+        for (int dy = -2; dy <= 2; ++dy) {
+            for (int dx = -2; dx <= 2; ++dx) {
+                const int d2 = dx * dx + dy * dy;
+                if (d2 == 0 || d2 > 5) continue;
+                const ParticleHandle nh = planetoid_.grid.at(px + dx, py + dy);
+                if (!nh) continue;
+                const auto* q = particles_.get(nh);
+                if (q && !isFreeGas(*q)) {
+                    const float inv = 1.0f / float(d2);
+                    rx -= float(dx) * inv;
+                    ry -= float(dy) * inv;
+                }
+            }
+        }
+        const float rMag = std::hypot(rx, ry);
+        if (rMag > 0.25f) {
+            const int sx = std::clamp(int(std::lround(rx / rMag)), -1, 1);
+            const int sy = std::clamp(int(std::lround(ry / rMag)), -1, 1);
+            if ((sx != 0 || sy != 0) && tryMove(handle, particle, sx, sy)) {
+                particle.motionX = particle.motionY = 0.0f;
+                return;
+            }
+        }
+    }
+    if ((vLaws & VacuumAxisConstrain) && vField && gravity.strength > 0.0f) {
+        const bool applies = vField->constrainLiquids ? isLiquidLike(particle) : !isLiquidLike(particle);
+        if (applies) {
+            if (vField->constrainTangential) {
+                // Constrain to move purely tangentially (perpendicular to local gravity)
+                const float tx = -gravity.y, ty = gravity.x;
+                const float sign = ((particle.visualSeed & 1U) != 0U) ? 1.0f : -1.0f;
+                gravity.x = tx * sign;
+                gravity.y = ty * sign;
+            } else {
+                // Constrain to move purely radially (suppress tangential spread)
+                particle.motionX *= std::abs(gravity.x);
+                particle.motionY *= std::abs(gravity.y);
+            }
+        }
+    }
     // Smooth ballistic coasting for powders & liquids accelerated by wind or blasts.
     if (particle.vx != 0.0f || particle.vy != 0.0f) {
         ownLayer.disturb(particle.local.x, particle.local.y);
@@ -1022,8 +1276,17 @@ void Simulation::updateMaterial(ParticleHandle handle, Particle& particle) {
             }
         }
         if (blocked) {
-            // Landed against non-gas matter: hand off cleanly to normal powder/liquid physics.
-            particle.vx = particle.vy = particle.carryX = particle.carryY = 0.0f;
+            if (vLaws & VacuumPopcorn) {
+                // Super-elastic popcorn bounce off surfaces!
+                const float jx = (float(int(rng_() % 101U) - 50)) * 0.008f;
+                const float jy = (float(int(rng_() % 101U) - 50)) * 0.008f;
+                particle.vx = std::clamp(-particle.vx * 0.85f + jx, -2.5f, 2.5f);
+                particle.vy = std::clamp(-particle.vy * 0.85f + jy, -2.5f, 2.5f);
+                particle.carryX = particle.carryY = 0.0f;
+            } else {
+                // Landed against non-gas matter: hand off cleanly to normal powder/liquid physics.
+                particle.vx = particle.vy = particle.carryX = particle.carryY = 0.0f;
+            }
         } else {
             const float vMag = std::hypot(particle.vx, particle.vy);
             if (vMag < 0.08f) {
@@ -1114,7 +1377,16 @@ void Simulation::updateMaterial(ParticleHandle handle, Particle& particle) {
     if (desiredX == 0 && desiredY == 0) return;
 
     // Check repose before axis fallbacks can bypass it on a shallow slope.
-    if ((below || braced) && !isLiquidLike(particle)) {
+    if ((below || braced) && (vLaws & VacuumPopcorn) && ((tickCount_ + particle.visualSeed) % 5U) == 0U) {
+        const float jitter = (float(int(rng_() % 101U) - 50)) * 0.012f;
+        const float tx = -gravity.y, ty = gravity.x;
+        particle.vx = std::clamp(-gravity.x * 1.45f + tx * jitter, -2.5f, 2.5f);
+        particle.vy = std::clamp(-gravity.y * 1.45f + ty * jitter, -2.5f, 2.5f);
+        particle.blockedTicks = 0;
+        ownLayer.disturb(particle.local.x, particle.local.y);
+        return;
+    }
+    if ((below || braced) && !effectiveLiquid) {
         tryPowderFallback(handle, particle, gravity, fastLayer1);
         return;
     }
@@ -1161,7 +1433,7 @@ void Simulation::updateMaterial(ParticleHandle handle, Particle& particle) {
         }
     }
 
-    if (isLiquidLike(particle)) {
+    if (effectiveLiquid) {
         // A packed falling stream can drain around the drop ahead before
         // support propagates back up the column. Always gain inward distance.
         if (!particle.blockedTicks && below && below->material == particle.material &&
@@ -1266,6 +1538,1065 @@ void Simulation::refreshChroniteFields() {
     }
 }
 
+void Simulation::updateStrangelets() {
+    if (strangeletHandles_.empty()) return;
+    static constexpr float TargetDensity = 1000.0f;
+    static constexpr Cell Dirs4[4] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+    static constexpr Cell Dirs8[8] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
+    std::vector<ParticleHandle> newlyConverted;
+    bool prune = false;
+    const std::size_t count = strangeletHandles_.size();
+
+    auto countStrange8 = [&](int cx, int cy, ParticleHandle ignore) {
+        int n = 0;
+        for (Cell d : Dirs8) {
+            const int nx = cx + d.x, ny = cy + d.y;
+            if (!planetoid_.grid.inBounds(nx, ny)) continue;
+            const ParticleHandle nh = planetoid_.grid.at(nx, ny);
+            if (!nh || nh == ignore) continue;
+            const auto* q = particles_.get(nh);
+            if (q && q->material == Material::Strangelet) ++n;
+        }
+        return n;
+    };
+
+    auto isTouchingNormal = [&](int cx, int cy) {
+        for (Cell d : Dirs4) {
+            const int nx = cx + d.x, ny = cy + d.y;
+            if (!planetoid_.grid.inBounds(nx, ny)) continue;
+            const ParticleHandle nh = planetoid_.grid.at(nx, ny);
+            if (!nh) continue;
+            const auto* q = particles_.get(nh);
+            if (q && q->material != Material::Strangelet &&
+                q->material != Material::Adamantite &&
+                q->material != Material::Grail &&
+                q->material != Material::Chronite) return true;
+        }
+        return false;
+    };
+
+    for (std::size_t idx = 0; idx < count; ++idx) {
+        const ParticleHandle h = strangeletHandles_[idx];
+        auto* p = particles_.get(h);
+        if (!p || p->material != Material::Strangelet) { prune = true; continue; }
+
+        int px = p->x(), py = p->y();
+
+        // 1. Contagious conversion of adjacent normal matter (preserving original mass & body lineage).
+        bool touchingNormal = false;
+        for (Cell d : Dirs4) {
+            const int nx = px + d.x, ny = py + d.y;
+            if (!planetoid_.grid.inBounds(nx, ny)) continue;
+            const ParticleHandle nh = planetoid_.grid.at(nx, ny);
+            if (!nh) continue;
+            auto* q = particles_.get(nh);
+            if (!q || q->material == Material::Strangelet ||
+                q->material == Material::Adamantite ||
+                q->material == Material::Grail ||
+                q->material == Material::Chronite ||
+                q->material == Material::VacuumSeed) continue;
+            touchingNormal = true;
+            if ((rng_() % 4U) != 0U) continue; // ~25%/tick per contact for a crisp visible contagion wave
+
+            // Cleanly detach from organisms, membranes, phosphor, or non-strangelet solid clusters.
+            if (q->lifeId != 0) detachFromOrganism(nh, *q);
+            if (q->membraneId != 0) detachFromMembrane(nh, *q);
+            if (q->solidGroup != 0) detachFromSolidGroup(nh, *q);
+            if (q->material == Material::Phosphor) phosphorEnergy_.erase(nh);
+            if (isSeedMaterial(q->material)) seedOrigins_.erase(nh);
+
+            // Preserve q->mass (no mass creation!) and q->body (gravicenter lineage!).
+            // Leave newly converted low-density Strangelets unfused while they coalesce and pack tightly.
+            q->material = Material::Strangelet;
+            q->countdown = -1;
+            q->aux0 = 0;
+            q->aux1 = 0;
+            q->pendingReaction = RxNone;
+            planetoid_.grid.layer(q->owner).replace(q->local.x, q->local.y, nh, Material::Strangelet);
+            planetoid_.grid.disturb(nx, ny, q->owner);
+            scheduleUnfused(nh, *q);
+            newlyConverted.push_back(nh);
+            ++visualRevision_;
+
+            // Release a moderately high-energy photon (green to near-UV: 340..540 nm).
+            if (settings_.radiationEnabled) {
+                const double angle = (double(radiationRng_()) / 4294967296.0) * 2.0 * std::numbers::pi;
+                const double wl = 340.0 + (double(radiationRng_()) / 4294967296.0) * 200.0;
+                const double spd = double(settings_.photonSpeed);
+                spawnPhoton(nx, ny, std::cos(angle) * spd, std::sin(angle) * spd, wl, 1.0);
+            }
+        }
+
+        // 2. Coalesce nearby low-density Strangelets up to target density (1000/px), conserving mass.
+        p = particles_.get(h);
+        if (!p || p->material != Material::Strangelet) { prune = true; continue; }
+        const bool lowDensity = (p->mass < TargetDensity - 1e-3f);
+        bool sawLowDensityNeighbor = false;
+        if (lowDensity) {
+            ParticleHandle bestNeighbor = 0;
+            for (Cell d : Dirs4) {
+                const int nx = px + d.x, ny = py + d.y;
+                if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                const ParticleHandle nh = planetoid_.grid.at(nx, ny);
+                if (!nh || nh == h) continue;
+                const auto* q = particles_.get(nh);
+                if (q && q->material == Material::Strangelet && q->mass > 0.0f && q->mass < TargetDensity - 1e-3f &&
+                    !isTouchingNormal(nx, ny)) {
+                    bestNeighbor = nh;
+                    sawLowDensityNeighbor = true;
+                    break;
+                }
+            }
+            if (!bestNeighbor) {
+                for (int dy = -2; dy <= 2 && !bestNeighbor; ++dy) {
+                    for (int dx = -2; dx <= 2 && !bestNeighbor; ++dx) {
+                        if (dx == 0 && dy == 0) continue;
+                        const int nx = px + dx, ny = py + dy;
+                        if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                        const ParticleHandle nh = planetoid_.grid.at(nx, ny);
+                        if (!nh || nh == h) continue;
+                        const auto* q = particles_.get(nh);
+                        if (q && q->material == Material::Strangelet && q->mass > 0.0f && q->mass < TargetDensity - 1e-3f &&
+                            !isTouchingNormal(nx, ny)) {
+                            bestNeighbor = nh;
+                            sawLowDensityNeighbor = true;
+                        }
+                    }
+                }
+            }
+            if (bestNeighbor && !touchingNormal && (rng_() % 3U) == 0U) {
+                auto* q = particles_.get(bestNeighbor);
+                if (q && q->material == Material::Strangelet) {
+                    Particle* receiver = (p->mass >= q->mass) ? p : q;
+                    Particle* donor    = (p->mass >= q->mass) ? q : p;
+                    const float room = std::max(0.0f, TargetDensity - receiver->mass);
+                    if (donor->mass <= room + 1e-4f) {
+                        receiver->mass = std::min(TargetDensity, receiver->mass + donor->mass);
+                        if (receiver->body == 0 && donor->body != 0) receiver->body = donor->body;
+                        eraseAt(donor->x(), donor->y());
+                        prune = true;
+                        if (donor == p) continue;
+                    } else {
+                        receiver->mass = TargetDensity;
+                        donor->mass -= room;
+                        if (receiver->body == 0 && donor->body != 0) receiver->body = donor->body;
+                    }
+                    ++visualRevision_;
+                }
+            }
+        }
+
+        // 3. Surface-tension compaction (sintering) so Strangelets pack into dense nuggets rather than
+        //    coral/dendritic arms: a protruding Strangelet hops into an adjacent pocket with strictly more
+        //    Strangelet neighbors before locking into its fused SolidCluster.
+        p = particles_.get(h);
+        if (!p || p->material != Material::Strangelet) { prune = true; continue; }
+        px = p->x(); py = p->y();
+        const int curN8 = countStrange8(px, py, h);
+        if (!touchingNormal && curN8 >= 1 && curN8 <= 4 && (rng_() % 3U) == 0U) {
+            int bestN8 = curN8;
+            Cell bestStep{0, 0};
+            for (Cell d : Dirs8) {
+                const int nx = px + d.x, ny = py + d.y;
+                if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                const ParticleHandle th = planetoid_.grid.at(nx, ny);
+                if (th) {
+                    const auto* tq = particles_.get(th);
+                    if (!tq || !isFreeGas(*tq)) continue;
+                }
+                const int candN8 = countStrange8(nx, ny, h);
+                if (candN8 > bestN8) {
+                    bestN8 = candN8;
+                    bestStep = d;
+                }
+            }
+            if (bestStep.x != 0 || bestStep.y != 0) {
+                if (p->solidGroup != 0) detachFromSolidGroup(h, *p);
+                const int nx = px + bestStep.x, ny = py + bestStep.y;
+                if (const ParticleHandle gh = planetoid_.grid.at(nx, ny)) {
+                    if (auto* gp = particles_.get(gh); gp && isFreeGas(*gp)) {
+                        displaceFreeGasAt(nx, ny, Material::Strangelet);
+                    }
+                }
+                if (planetoid_.grid.move(*p, h, nx, ny)) {
+                    px = nx; py = ny;
+                    p->aux0 = 0;
+                    ++visualRevision_;
+                    continue;
+                }
+            }
+        }
+
+        // 4. Fuse compacted Strangelets together: full-density Strangelets fuse immediately once settled
+        //    in a dense spot; isolated low-density remainders fuse after 8 ticks with no other low-density
+        //    coalescence partners nearby.
+        if (sawLowDensityNeighbor) {
+            p->aux0 = 0;
+            if (p->solidGroup != 0) detachFromSolidGroup(h, *p);
+            continue;
+        }
+        const bool readyToFuse = !lowDensity || (++p->aux0 >= 8);
+        if (!readyToFuse) continue;
+
+        if (p->solidGroup == 0) {
+            fuseExisting(px, py);
+        }
+        if (p->solidGroup != 0) {
+            for (Cell d : Dirs4) {
+                const int nx = px + d.x, ny = py + d.y;
+                if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                const ParticleHandle nh = planetoid_.grid.at(nx, ny);
+                if (!nh) continue;
+                auto* q = particles_.get(nh);
+                if (!q || q->material != Material::Strangelet || q->solidGroup == 0 ||
+                    q->solidGroup == p->solidGroup || q->owner != p->owner) continue;
+                auto* cA = findSolidCluster(p->solidGroup);
+                auto* cB = findSolidCluster(q->solidGroup);
+                if (cA && cB && int(cA->members.size() + cB->members.size()) <= MaxSolidClusterSize) {
+                    const std::uint32_t keepId = cA->id, dropId = cB->id;
+                    for (ParticleHandle mh : cB->members) {
+                        if (auto* mp = particles_.get(mh)) {
+                            mp->solidGroup = keepId;
+                            cA->members.push_back(mh);
+                        }
+                    }
+                    cA->asleep = false;
+                    cA->quietTicks = 0;
+                    std::erase_if(solidClusters_, [&](const SolidCluster& c) { return c.id == dropId; });
+                }
+            }
+        }
+    }
+
+    if (!newlyConverted.empty()) {
+        strangeletHandles_.insert(strangeletHandles_.end(), newlyConverted.begin(), newlyConverted.end());
+    }
+    if (prune) {
+        std::erase_if(strangeletHandles_, [&](ParticleHandle h) {
+            const auto* p = particles_.get(h);
+            return !p || p->material != Material::Strangelet;
+        });
+    }
+
+    // Proactively unfuse non-strangelet solid clusters on planetoids actively being consumed
+    // (>= 12 strangelets on that planetoid) so rock/plant shells crumble cleanly into the core.
+    if (!solidClusters_.empty() && (tickCount_ & 3ULL) == 0ULL && !field().grids.empty()) {
+        std::vector<int> strangePerOwner(field().grids.size(), 0);
+        for (ParticleHandle h : strangeletHandles_) {
+            if (const auto* p = particles_.get(h); p && p->owner >= 0 && p->owner < int(strangePerOwner.size())) {
+                ++strangePerOwner[p->owner];
+            }
+        }
+        for (int oi = 0; oi < int(strangePerOwner.size()); ++oi) {
+            if (strangePerOwner[oi] >= 12) unfusePlanetoidSolids(oi);
+        }
+    }
+}
+
+void Simulation::unfusePlanetoidSolids(int ownerId) {
+    if (ownerId < 0 || solidClusters_.empty()) return;
+    bool any = false;
+    for (auto& c : solidClusters_) {
+        if (c.owner != ownerId || c.members.empty()) continue;
+        bool isStrangeOrSing = false;
+        for (ParticleHandle h : c.members) {
+            if (const auto* p = particles_.get(h)) {
+                if (p->material == Material::Strangelet || p->material == Material::BlackHole || p->material == Material::WhiteHole) {
+                    isStrangeOrSing = true;
+                    break;
+                }
+            }
+        }
+        if (isStrangeOrSing) continue;
+        for (ParticleHandle h : c.members) {
+            if (auto* p = particles_.get(h)) {
+                p->solidGroup = 0;
+                p->blockedTicks = 0;
+                planetoid_.grid.layer(p->owner).disturb(p->local.x, p->local.y);
+                scheduleUnfused(h, *p);
+            }
+        }
+        c.members.clear();
+        any = true;
+    }
+    if (any) {
+        std::erase_if(solidClusters_, [](const SolidCluster& c) { return c.members.empty(); });
+        scheduleDirty_ = true;
+        ++visualRevision_;
+    }
+}
+
+bool Simulation::spawnBlackHole(int x, int y, float mass, bool spaghettify) {
+    const float savedMass = defaultBlackHoleMass_;
+    const bool savedSpagh = defaultBlackHoleSpaghettify_;
+    defaultBlackHoleMass_ = std::clamp(mass, 100.0f, 1e7f);
+    defaultBlackHoleSpaghettify_ = spaghettify;
+    const bool ok = spawn(Material::BlackHole, x, y);
+    defaultBlackHoleMass_ = savedMass;
+    defaultBlackHoleSpaghettify_ = savedSpagh;
+    return ok;
+}
+
+bool Simulation::spawnWhiteHole(int x, int y, float mass) {
+    const float savedMass = defaultWhiteHoleMass_;
+    defaultWhiteHoleMass_ = std::clamp(std::abs(mass), 100.0f, 1e7f);
+    const bool ok = spawn(Material::WhiteHole, x, y);
+    defaultWhiteHoleMass_ = savedMass;
+    return ok;
+}
+
+bool Simulation::isInsideWhiteHoleHorizon(int x, int y) const {
+    if (whiteHoleHandles_.empty()) return false;
+    for (const auto& g : field().grids) {
+        if (!g.isWhiteHole) continue;
+        const float eh = g.eventHorizonRadius();
+        const float dx = float(x) + 0.5f - g.origin().x;
+        const float dy = float(y) + 0.5f - g.origin().y;
+        if (dx * dx + dy * dy <= eh * eh) return true;
+    }
+    return false;
+}
+
+std::uint64_t Simulation::singularityBodyAt(float wx, float wy, bool* outIsWhite) const {
+    std::uint64_t bestBody = 0;
+    float bestD2 = 1e30f;
+    bool bestWhite = false;
+    for (const auto& g : field().grids) {
+        if (!g.isBlackHole && !g.isWhiteHole) continue;
+        const float hitR = std::max(g.eventHorizonRadius() + 4.0f, 8.0f);
+        const float dx = wx - g.origin().x, dy = wy - g.origin().y;
+        const float d2 = dx * dx + dy * dy;
+        if (d2 <= hitR * hitR && d2 < bestD2) {
+            bestD2 = d2;
+            bestBody = g.body;
+            bestWhite = g.isWhiteHole;
+        }
+    }
+    if (outIsWhite) *outIsWhite = bestWhite;
+    return bestBody;
+}
+
+bool Simulation::linkWormhole(std::uint64_t bhBody, std::uint64_t whBody) {
+    GravityGrid* bh = nullptr;
+    GravityGrid* wh = nullptr;
+    for (auto& g : planetoid_.field.grids) {
+        if (g.body == bhBody && g.isBlackHole) bh = &g;
+        if (g.body == whBody && g.isWhiteHole) wh = &g;
+    }
+    if (!bh || !wh) return false;
+    // Unlink any previous partners cleanly.
+    if (bh->linkedBody != 0 && bh->linkedBody != wh->body) unlinkWormhole(bh->body);
+    if (wh->linkedBody != 0 && wh->linkedBody != bh->body) unlinkWormhole(wh->body);
+    bh->linkedBody = wh->body;
+    wh->linkedBody = bh->body;
+    return true;
+}
+
+bool Simulation::linkWormholeByName(std::uint64_t bodyId, const std::string& partnerName) {
+    auto norm = [](const std::string& s) {
+        std::size_t a = 0, b = s.size();
+        while (a < b && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
+        while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
+        std::string out;
+        for (std::size_t i = a; i < b; ++i) out.push_back(char(std::tolower(static_cast<unsigned char>(s[i]))));
+        return out;
+    };
+    const std::string target = norm(partnerName);
+    if (target.empty()) {
+        unlinkWormhole(bodyId);
+        return true;
+    }
+    GravityGrid* self = nullptr;
+    for (auto& g : planetoid_.field.grids) {
+        if (g.body == bodyId && (g.isBlackHole || g.isWhiteHole)) { self = &g; break; }
+    }
+    if (!self) return false;
+    for (auto& g : planetoid_.field.grids) {
+        if (g.body == bodyId) continue;
+        if (self->isBlackHole && !g.isWhiteHole) continue;
+        if (self->isWhiteHole && !g.isBlackHole) continue;
+        if (norm(g.name) == target || norm(g.alternateName) == target) {
+            return self->isBlackHole ? linkWormhole(self->body, g.body) : linkWormhole(g.body, self->body);
+        }
+    }
+    return false;
+}
+
+void Simulation::unlinkWormhole(std::uint64_t bodyId) {
+    for (auto& g : planetoid_.field.grids) {
+        if (g.body == bodyId) g.linkedBody = 0;
+        else if (g.linkedBody == bodyId) g.linkedBody = 0;
+    }
+}
+
+bool Simulation::setBlackHoleSpaghettify(std::uint64_t bodyId, bool enabled) {
+    for (auto& g : planetoid_.field.grids) {
+        if (g.body == bodyId && g.isBlackHole) {
+            g.spaghettify = enabled;
+            for (ParticleHandle h : blackHoleHandles_) {
+                if (auto* p = particles_.get(h); p && p->body == bodyId) p->aux0 = enabled ? 1 : 0;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Simulation::spawnVacuumSeed(int x, int y, float maxRadius, bool unlimited, std::uint32_t forcedLaws) {
+    const float savedR = defaultVacuumRange_;
+    const bool savedU = defaultVacuumUnlimited_;
+    defaultVacuumRange_ = std::clamp(maxRadius, 20.0f, 4000.0f);
+    defaultVacuumUnlimited_ = unlimited;
+    const bool ok = spawn(Material::VacuumSeed, x, y);
+    defaultVacuumRange_ = savedR;
+    defaultVacuumUnlimited_ = savedU;
+    if (ok && forcedLaws != 0 && !vacuumFields_.empty()) {
+        vacuumFields_.back().laws = forcedLaws;
+        if (forcedLaws & VacuumPhotonShift) vacuumFields_.back().photonRedshift = false;
+    }
+    return ok;
+}
+
+std::uint32_t Simulation::vacuumLawsAt(float wx, float wy, const VacuumField** outField) const {
+    if (vacuumFields_.empty()) return 0;
+    std::uint32_t combined = 0;
+    const VacuumField* matched = nullptr;
+    for (const auto& vf : vacuumFields_) {
+        const float dx = wx - (float(vf.x) + 0.5f);
+        const float dy = wy - (float(vf.y) + 0.5f);
+        if (dx * dx + dy * dy <= vf.radius * vf.radius) {
+            combined |= vf.laws;
+            if (!matched) matched = &vf;
+        }
+    }
+    if (outField) *outField = matched;
+    return combined;
+}
+
+void Simulation::applyVacuumGravity(FieldSample& s, float wx, float wy) const {
+    if (vacuumFields_.empty() || s.strength <= 0.0f) return;
+    const VacuumField* vf = nullptr;
+    const std::uint32_t vl = vacuumLawsAt(wx, wy, &vf);
+    if (vl == 0) return;
+    if (vl & VacuumInvertedGravity) {
+        s.x = -s.x; s.y = -s.y; s.potential = -s.potential;
+    } else if (vl & VacuumVortexGravity) {
+        // Outward-swirling vortex so packed planets peel and spiral!
+        float nx = -s.y * 0.92f - s.x * 0.35f;
+        float ny =  s.x * 0.92f - s.y * 0.35f;
+        const float len = std::hypot(nx, ny);
+        if (len > 1e-4f) { s.x = nx / len; s.y = ny / len; }
+    } else if (vl & VacuumSquareGravity) {
+        // Snap gravity to the nearest cardinal axis -> round planets collapse into squares!
+        if (std::abs(s.x) >= std::abs(s.y)) {
+            s.x = (s.x >= 0.0f) ? 1.0f : -1.0f;
+            s.y = 0.0f;
+        } else {
+            s.x = 0.0f;
+            s.y = (s.y >= 0.0f) ? 1.0f : -1.0f;
+        }
+    } else if (vl & VacuumQuadrupoleGravity) {
+        // Pull inward along one axis, push outward along the perpendicular -> dumbbells/rings!
+        if (vf && vf->quadRotate) s.x = -s.x;
+        else s.y = -s.y;
+    } else if (vl & VacuumSpringGravity) {
+        // Positive radial exponent: gravity grows stronger farther from center (clamped)!
+        const float mult = std::clamp(std::pow(std::max(1.0f, s.distance) / 28.0f, 1.35f), 0.15f, 3.5f);
+        s.strength = std::min(4.5f, s.strength * mult);
+    } else if (vl & VacuumCheckerGravity) {
+        // 16x16 checkerboard gravity sign flip -> floating polka-dot droplets!
+        const bool flip = (((int(std::floor(wx)) >> 4) ^ (int(std::floor(wy)) >> 4)) & 1) != 0;
+        if (flip) { s.x = -s.x; s.y = -s.y; s.potential = -s.potential; }
+    } else if (vl & VacuumZeroGravity) {
+        s.x = 0.0f; s.y = 0.0f; s.strength = 0.0f;
+    }
+}
+
+std::string Simulation::vacuumLawsLabel(std::uint32_t laws) {
+    std::string out;
+    auto add = [&](const char* s) {
+        if (!out.empty()) out += ", ";
+        out += s;
+    };
+    if (laws & VacuumLiquefyTerrain)    add("Liquefy");
+    if (laws & VacuumSolidifyFluids)    add("Solidify");
+    if (laws & VacuumInvertedGravity)   add("Anti-Grav");
+    if (laws & VacuumVortexGravity)     add("Vortex");
+    if (laws & VacuumSquareGravity)     add("Square-Grav");
+    if (laws & VacuumQuadrupoleGravity) add("Quadrupole");
+    if (laws & VacuumSpringGravity)     add("Spring-Grav");
+    if (laws & VacuumAntiBuoyancy)      add("Anti-Buoy");
+    if (laws & VacuumAxisConstrain)     add("Axis-Lock");
+    if (laws & VacuumScrambledPhases)   add("Phase-Scramble");
+    if (laws & VacuumInvertedHeat)      add("Maxwell-Heat");
+    if (laws & VacuumElementRemap)      add("Elem-Remap");
+    if (laws & VacuumSlowMo)            add("Slow-Mo");
+    if (laws & VacuumFastMo)            add("Fast-Mo");
+    if (laws & VacuumPhotonShift)       add("Light-Shift");
+    if (laws & VacuumSnowglobe)         add("Snowglobe");
+    if (laws & VacuumLiquidLight)       add("Liquid-Light");
+    if (laws & VacuumSelfRepel)         add("Self-Repel");
+    if (laws & VacuumHeatDiode)         add("Heat-Diode");
+    if (laws & VacuumCheckerGravity)    add("Checker-Grav");
+    if (laws & VacuumPopcorn)           add("Popcorn");
+    if (laws & VacuumElementDrift)      add("Elem-Drift");
+    if (laws & VacuumZeroGravity)       add("Zero-G");
+    if (laws & VacuumGameOfLife)        add("Game-Of-Life");
+    if (laws & VacuumInvertColors)      add("Invert-Colors");
+    if (laws & VacuumCirclePixels)      add("Circle-Pixels");
+    if (laws & VacuumRainbow)           add("Rainbow-Tint");
+    if (laws & VacuumTurbulence)        add("Turbulence");
+    if (laws & VacuumSpontaneousLife)   add("Auto-Garden");
+    return out.empty() ? "None" : out;
+}
+
+void Simulation::updateVacuumFields() {
+    if (vacuumFields_.empty()) return;
+    bool anyScrambled = false;
+    bool anyInvHeat = false;
+    bool prune = false;
+    for (auto& vf : vacuumFields_) {
+        const auto* p = particles_.get(vf.handle);
+        if (!p || p->material != Material::VacuumSeed) {
+            planetoid_.grid.wakeField({vf.x, vf.y}, std::min(vf.radius + 16.0f, 512.0f));
+            prune = true;
+            continue;
+        }
+        vf.x = p->x();
+        vf.y = p->y();
+        const float prevR = vf.radius;
+        if (vf.radius < vf.maxRadius) {
+            vf.radius = std::min(vf.maxRadius, vf.radius + 2.4f);
+            if ((tickCount_ & 3ULL) == 0ULL) {
+                planetoid_.grid.wakeField({vf.x, vf.y}, std::min(vf.radius + 8.0f, 640.0f));
+            }
+        }
+        if (vf.laws & VacuumScrambledPhases) anyScrambled = true;
+        if (vf.laws & (VacuumInvertedHeat | VacuumHeatDiode)) anyInvHeat = true;
+
+        // Wavefront Element Remap: transmute matching pixels inside the bubble using vf.remapTable!
+        if (vf.laws & VacuumElementRemap) {
+            const float rMax = vf.radius;
+            const int probes = (vf.radius > prevR + 0.1f) ? 96 : 40;
+            for (int k = 0; k < probes; ++k) {
+                const float ang = float((double(rng_()) / 4294967296.0) * 2.0 * std::numbers::pi);
+                const float u = float(double(rng_()) / 4294967296.0);
+                // Bias samples toward the expanding wavefront when growing, else uniform over the disk.
+                const float rad = (vf.radius > prevR + 0.1f && (k & 1) == 0)
+                    ? (prevR + u * (rMax - prevR))
+                    : (std::sqrt(u) * rMax);
+                const int sx = vf.x + int(std::lround(std::cos(ang) * rad));
+                const int sy = vf.y + int(std::lround(std::sin(ang) * rad));
+                if (!planetoid_.grid.inBounds(sx, sy)) continue;
+                const ParticleHandle sh = planetoid_.grid.at(sx, sy);
+                if (!sh || sh == vf.handle) continue;
+                auto* q = particles_.get(sh);
+                if (!q) continue;
+                Material mapped{};
+                for (const auto& pair : vf.remapTable) {
+                    if (pair.first == q->material) { mapped = pair.second; break; }
+                }
+                if (mapped == Material{}) continue;
+                if (q->lifeId != 0) detachFromOrganism(sh, *q);
+                if (q->membraneId != 0) detachFromMembrane(sh, *q);
+                if (q->solidGroup != 0 && (!isFuseable(mapped) || isGas(mapped))) detachFromSolidGroup(sh, *q);
+                q->material = mapped;
+                q->mass = defaultParticleMass(mapped);
+                if (isGas(mapped)) initGasState(*q);
+                else if (mapped == Material::CosmicDust) {
+                    q->aux0 = std::uniform_int_distribution<int>(1, 4200)(radiationRng_);
+                    radioactiveHandles_.push_back(sh);
+                } else if (mapped == Material::Strangelet) {
+                    strangeletHandles_.push_back(sh);
+                } else if (mapped == Material::Bremsstrahlite) {
+                    q->countdown = std::uniform_int_distribution<int>(100, 300)(radiationRng_);
+                    q->aux0 = std::uniform_int_distribution<int>(40, 120)(radiationRng_);
+                    radioactiveHandles_.push_back(sh);
+                }
+                planetoid_.grid.layer(q->owner).replace(q->local.x, q->local.y, sh, mapped);
+                planetoid_.grid.disturb(sx, sy, q->owner);
+                ++visualRevision_;
+            }
+        }
+
+        // Unstable Element Drift: elements randomly decay (-1) or ascend (+1) element IDs over time,
+        // skipping Adamantite, Grail, Chronite, Photon, Neutron, singularities, and VacuumSeed.
+        if (vf.laws & VacuumElementDrift) {
+            const int stepDir = vf.driftUp ? 1 : -1;
+            auto nextValidId = [&](int cur) -> int {
+                int id = cur + stepDir;
+                while (id >= 1 && id < MaterialCount) {
+                    if (id != PhotonElementId && id != NeutronElementId) {
+                        const Material m = static_cast<Material>(id);
+                        if (m != Material::Adamantite && m != Material::Grail && m != Material::Chronite &&
+                            m != Material::BlackHole && m != Material::WhiteHole && m != Material::VacuumSeed) {
+                            return id;
+                        }
+                    }
+                    id += stepDir;
+                }
+                return cur;
+            };
+            for (int k = 0; k < 48; ++k) {
+                const float ang = float((double(rng_()) / 4294967296.0) * 2.0 * std::numbers::pi);
+                const float rad = std::sqrt(float(double(rng_()) / 4294967296.0)) * vf.radius;
+                const int sx = vf.x + int(std::lround(std::cos(ang) * rad));
+                const int sy = vf.y + int(std::lround(std::sin(ang) * rad));
+                if (!planetoid_.grid.inBounds(sx, sy)) continue;
+                const ParticleHandle sh = planetoid_.grid.at(sx, sy);
+                if (!sh || sh == vf.handle) continue;
+                auto* q = particles_.get(sh);
+                if (!q) continue;
+                const int curId = materialId(q->material);
+                if (curId < 1 || curId >= MaterialCount ||
+                    q->material == Material::Adamantite || q->material == Material::Grail ||
+                    q->material == Material::Chronite || q->material == Material::BlackHole ||
+                    q->material == Material::WhiteHole || q->material == Material::VacuumSeed) continue;
+                const int nid = nextValidId(curId);
+                if (nid == curId) continue;
+                const Material target = static_cast<Material>(nid);
+                if (q->lifeId != 0) detachFromOrganism(sh, *q);
+                if (q->membraneId != 0) detachFromMembrane(sh, *q);
+                if (q->solidGroup != 0 && (!isFuseable(target) || isGas(target))) detachFromSolidGroup(sh, *q);
+                q->material = target;
+                q->mass = defaultParticleMass(target);
+                if (isGas(target)) initGasState(*q);
+                else if (target == Material::CosmicDust) {
+                    q->aux0 = std::uniform_int_distribution<int>(1, 4200)(radiationRng_);
+                    radioactiveHandles_.push_back(sh);
+                } else if (target == Material::Strangelet) {
+                    strangeletHandles_.push_back(sh);
+                }
+                planetoid_.grid.layer(q->owner).replace(q->local.x, q->local.y, sh, target);
+                planetoid_.grid.disturb(sx, sy, q->owner);
+                ++visualRevision_;
+            }
+        }
+
+        // Conway's Game of Life (B3/S23) on non-gas matter inside the bubble (capped to 80px radius for 60 FPS)!
+        if ((vf.laws & VacuumGameOfLife) && (tickCount_ % 10ULL) == 0ULL) {
+            const int lim = std::min(80, int(std::floor(vf.radius)));
+            const int w = planetoid_.grid.width(), h = planetoid_.grid.height();
+            const int x0 = std::max(1, vf.x - lim), x1 = std::min(w - 2, vf.x + lim);
+            const int y0 = std::max(1, vf.y - lim), y1 = std::min(h - 2, vf.y + lim);
+            const int bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+            if (bw > 2 && bh > 2) {
+                std::vector<Material> snap(static_cast<std::size_t>(bw * bh), Material{});
+                const float r2 = float(lim * lim);
+                for (int yy = y0; yy <= y1; ++yy) {
+                    for (int xx = x0; xx <= x1; ++xx) {
+                        const float ddx = float(xx - vf.x), ddy = float(yy - vf.y);
+                        if (ddx * ddx + ddy * ddy > r2) continue;
+                        const ParticleHandle ch = planetoid_.grid.at(xx, yy);
+                        if (!ch) continue;
+                        if (const auto* qp = particles_.get(ch); qp && !isFreeGas(*qp)) {
+                            snap[static_cast<std::size_t>((yy - y0) * bw + (xx - x0))] = qp->material;
+                        }
+                    }
+                }
+                for (int yy = y0 + 1; yy < y1; ++yy) {
+                    for (int xx = x0 + 1; xx < x1; ++xx) {
+                        const float ddx = float(xx - vf.x), ddy = float(yy - vf.y);
+                        if (ddx * ddx + ddy * ddy > r2) continue;
+                        const Material cur = snap[static_cast<std::size_t>((yy - y0) * bw + (xx - x0))];
+                        if (cur == Material::VacuumSeed || cur == Material::Adamantite || cur == Material::Grail ||
+                            cur == Material::BlackHole || cur == Material::WhiteHole) continue;
+                        int neighbors = 0;
+                        Material parentMat{};
+                        for (int dy = -1; dy <= 1; ++dy) {
+                            for (int dx = -1; dx <= 1; ++dx) {
+                                if (dx == 0 && dy == 0) continue;
+                                const Material nm = snap[static_cast<std::size_t>((yy + dy - y0) * bw + (xx + dx - x0))];
+                                if (nm != Material{}) {
+                                    ++neighbors;
+                                    if (nm != Material::VacuumSeed && nm != Material::BlackHole && nm != Material::WhiteHole)
+                                        parentMat = nm;
+                                }
+                            }
+                        }
+                        if (cur != Material{}) {
+                            if (neighbors < 2 || neighbors > 3) {
+                                eraseAt(xx, yy, false);
+                            }
+                        } else if (neighbors == 3 && parentMat != Material{}) {
+                            displaceFreeGasAt(xx, yy, parentMat);
+                            spawn(parentMat, xx, yy);
+                        }
+                    }
+                }
+                ++visualRevision_;
+            }
+        }
+
+        // Chaotic miniature hurricane pressure gusts inside the bubble!
+        if ((vf.laws & VacuumTurbulence) && (tickCount_ & 1ULL) == 0ULL) {
+            for (int k = 0; k < 6; ++k) {
+                const float ang = float((double(rng_()) / 4294967296.0) * 2.0 * std::numbers::pi);
+                const float rad = std::sqrt(float(double(rng_()) / 4294967296.0)) * vf.radius;
+                const int gx = vf.x + int(std::lround(std::cos(ang) * rad));
+                const int gy = vf.y + int(std::lround(std::sin(ang) * rad));
+                if (!planetoid_.grid.inBounds(gx, gy)) continue;
+                const float wa = float((double(rng_()) / 4294967296.0) * 2.0 * std::numbers::pi);
+                pressure_.addVelocity(gx, gy, std::cos(wa) * 3.2f, std::sin(wa) * 3.2f);
+                pressure_.addPressure(gx, gy, (k & 1) ? 4.0f : -4.0f);
+            }
+        }
+
+        // Spontaneous Abiogenesis Garden: random flowers/mushrooms/glitter sprout on surfaces!
+        if ((vf.laws & VacuumSpontaneousLife) && (tickCount_ % 12ULL) == 0ULL) {
+            static constexpr Material wildSeeds[] = {
+                Material::RedFlowerSeed, Material::OrangeFlowerSeed, Material::YellowFlowerSeed,
+                Material::GreenFlowerSeed, Material::BlueFlowerSeed, Material::PurpleFlowerSeed,
+                Material::Spore, Material::GrassSeed, Material::Glitter
+            };
+            for (int k = 0; k < 4; ++k) {
+                const float ang = float((double(rng_()) / 4294967296.0) * 2.0 * std::numbers::pi);
+                const float rad = std::sqrt(float(double(rng_()) / 4294967296.0)) * vf.radius;
+                const int sx = vf.x + int(std::lround(std::cos(ang) * rad));
+                const int sy = vf.y + int(std::lround(std::sin(ang) * rad));
+                if (!planetoid_.grid.inBounds(sx, sy) || planetoid_.grid.at(sx, sy) != 0) continue;
+                // Only sprout adjacent to a non-gas surface pixel
+                bool nearSurface = false;
+                for (Cell d : {Cell{1,0}, Cell{-1,0}, Cell{0,1}, Cell{0,-1}}) {
+                    if (const auto* qp = particles_.get(planetoid_.grid.at(sx + d.x, sy + d.y));
+                        qp && !isFreeGas(*qp) && qp->material != Material::VacuumSeed) {
+                        nearSurface = true; break;
+                    }
+                }
+                if (nearSurface) {
+                    spawn(wildSeeds[rng_() % std::size(wildSeeds)], sx, sy);
+                }
+            }
+        }
+    }
+    if (prune) {
+        std::erase_if(vacuumFields_, [&](const VacuumField& vf) {
+            const auto* p = particles_.get(vf.handle);
+            return !p || p->material != Material::VacuumSeed;
+        });
+    }
+    if ((anyScrambled || anyInvHeat) && (tickCount_ % 8ULL) == 0ULL) {
+        thermalActive_ = true;
+        ++thermalRevision_;
+    }
+}
+
+void Simulation::updateSingularities() {
+    if (blackHoleHandles_.empty() && whiteHoleHandles_.empty()) return;
+    static constexpr Cell Dirs8[8] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
+
+    // 1. Merge adjacent/touching BlackHole pixels (unbounded density) and touching WhiteHole pixels.
+    auto mergeSingularityList = [&](std::vector<ParticleHandle>& list, Material mat) {
+        bool prune = false;
+        for (std::size_t i = 0; i < list.size(); ++i) {
+            const ParticleHandle h = list[i];
+            auto* p = particles_.get(h);
+            if (!p || p->material != mat) { prune = true; continue; }
+            const int px = p->x(), py = p->y();
+            for (Cell d : Dirs8) {
+                const int nx = px + d.x, ny = py + d.y;
+                if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                const ParticleHandle nh = planetoid_.grid.at(nx, ny);
+                if (!nh || nh == h) continue;
+                auto* q = particles_.get(nh);
+                if (!q || q->material != mat) continue;
+                Particle* receiver = (p->mass >= q->mass) ? p : q;
+                Particle* donor    = (p->mass >= q->mass) ? q : p;
+                receiver->mass += donor->mass;
+                if (receiver->body == 0 && donor->body != 0) receiver->body = donor->body;
+                eraseAt(donor->x(), donor->y());
+                prune = true;
+                discoveryPending_ = true;
+                ++visualRevision_;
+                if (donor == p) break;
+            }
+        }
+        if (prune) {
+            std::erase_if(list, [&](ParticleHandle h) {
+                const auto* p = particles_.get(h);
+                return !p || p->material != mat;
+            });
+        }
+    };
+    mergeSingularityList(blackHoleHandles_, Material::BlackHole);
+    mergeSingularityList(whiteHoleHandles_, Material::WhiteHole);
+
+    auto& grids = planetoid_.field.grids;
+    // Map each singularity grid to its primary singularity particle handle.
+    auto findSingularityHandle = [&](const GravityGrid& g, Material mat) -> ParticleHandle {
+        const auto& list = (mat == Material::BlackHole) ? blackHoleHandles_ : whiteHoleHandles_;
+        ParticleHandle best = 0;
+        float bestD2 = 1e30f;
+        for (ParticleHandle h : list) {
+            const auto* p = particles_.get(h);
+            if (!p || p->material != mat) continue;
+            if (p->body == g.body) return h;
+            const float dx = float(p->x() - g.center.x), dy = float(p->y() - g.center.y);
+            const float d2 = dx * dx + dy * dy;
+            if (d2 < bestD2 && d2 <= 25.0f) { bestD2 = d2; best = h; }
+        }
+        return best;
+    };
+
+    // 2. Black Hole event horizon consumption, wormhole teleportation, proactive unfusing, & spaghettification!
+    for (int gi = 0; gi < int(grids.size()); ++gi) {
+        auto& g = grids[gi];
+        if (!g.isBlackHole) continue;
+        const ParticleHandle bhHandle = findSingularityHandle(g, Material::BlackHole);
+        auto* bh = particles_.get(bhHandle);
+        if (!bh) continue;
+
+        const float eh = g.eventHorizonRadius();
+        const int ehCeil = int(std::ceil(eh));
+        const float eh2 = eh * eh;
+        const int cx = g.center.x, cy = g.center.y;
+
+        // Check if linked to a live White Hole.
+        const GravityGrid* linkedWh = nullptr;
+        if (g.linkedBody != 0) {
+            for (const auto& og : grids) {
+                if (og.body == g.linkedBody && og.isWhiteHole) { linkedWh = &og; break; }
+            }
+            if (!linkedWh) g.linkedBody = 0;
+        }
+
+        // 2a. Consume or wormhole-teleport matter inside the Black Hole's event horizon.
+        for (int dy = -ehCeil; dy <= ehCeil; ++dy) {
+            for (int dx = -ehCeil; dx <= ehCeil; ++dx) {
+                if (float(dx * dx + dy * dy) > eh2) continue;
+                const int nx = cx + dx, ny = cy + dy;
+                if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                const ParticleHandle nh = planetoid_.grid.at(nx, ny);
+                if (!nh || nh == bhHandle) continue;
+                auto* q = particles_.get(nh);
+                if (!q) continue;
+                if (q->material == Material::BlackHole) {
+                    // Merge another Black Hole that fell inside the event horizon!
+                    bh->mass += q->mass;
+                    eraseAt(nx, ny);
+                    discoveryPending_ = true;
+                    continue;
+                }
+                if (q->material == Material::WhiteHole || q->material == Material::Adamantite ||
+                    q->material == Material::Grail || q->material == Material::Chronite ||
+                    q->material == Material::VacuumSeed) continue;
+
+                if (linkedWh) {
+                    // Teleport out of the linked White Hole's event horizon!
+                    const float whEh = linkedWh->eventHorizonRadius();
+                    const float baseAng = (dx == 0 && dy == 0)
+                        ? float((double(rng_()) / 4294967296.0) * 2.0 * std::numbers::pi)
+                        : std::atan2(float(dy), float(dx));
+                    int outX = -1, outY = -1;
+                    float outAng = baseAng;
+                    for (int attempt = 0; attempt < 12; ++attempt) {
+                        const float ang = baseAng + float(attempt) * 0.52f;
+                        const float rOut = whEh + 1.6f + float(attempt % 3);
+                        const int tx = int(std::lround(linkedWh->origin().x + std::cos(ang) * rOut));
+                        const int ty = int(std::lround(linkedWh->origin().y + std::sin(ang) * rOut));
+                        if (planetoid_.grid.inBounds(tx, ty) && planetoid_.grid.at(tx, ty) == 0) {
+                            outX = tx; outY = ty; outAng = ang;
+                            break;
+                        }
+                    }
+                    if (outX >= 0) {
+                        if (q->lifeId != 0) detachFromOrganism(nh, *q);
+                        if (q->membraneId != 0) detachFromMembrane(nh, *q);
+                        if (q->solidGroup != 0) detachFromSolidGroup(nh, *q);
+                        planetoid_.grid.remove(*q, nh);
+                        q->place(outX, outY, -1, nullptr);
+                        if (planetoid_.grid.insert(*q, nh, -1)) {
+                            q->body = 0;
+                            q->vx = std::cos(outAng) * 2.2f;
+                            q->vy = std::sin(outAng) * 2.2f;
+                            q->blockedTicks = 0;
+                            planetoid_.grid.layer(q->owner).disturb(q->local.x, q->local.y);
+                            scheduleUnfused(nh, *q);
+                            ++visualRevision_;
+                        } else {
+                            // Fallback if insertion failed
+                            particles_.destroy(nh);
+                        }
+                    }
+                } else {
+                    // Absorb into Black Hole mass (unbounded density) with inelastic momentum conservation!
+                    float qvx = q->vx, qvy = q->vy;
+                    if (q->owner >= 0 && q->owner < int(grids.size())) {
+                        qvx += float(grids[q->owner].velocity.x) * 0.001f;
+                        qvy += float(grids[q->owner].velocity.y) * 0.001f;
+                    }
+                    const float dm = std::max(0.0f, q->mass);
+                    const float oldM = std::max(1.0f, bh->mass);
+                    const float newM = oldM + dm;
+                    const float keep = oldM / newM;
+                    const float add  = dm / newM;
+                    g.velocity.x = int(std::lround(float(g.velocity.x) * keep + qvx * 1000.0f * add));
+                    g.velocity.y = int(std::lround(float(g.velocity.y) * keep + qvy * 1000.0f * add));
+                    g.impulse.x = g.impulse.x * keep + qvx * add;
+                    g.impulse.y = g.impulse.y * keep + qvy * add;
+                    bh->mass = newM;
+                    g.naturalMass = std::max(g.naturalMass, newM);
+                    eraseAt(nx, ny, false);
+                    ++visualRevision_;
+                }
+            }
+        }
+
+        // 2b. Animals entering the Black Hole's event horizon are consumed or wormhole-teleported!
+        for (auto& a : animals_) {
+            if (!a.alive) continue;
+            float awx = a.localX, awy = a.localY;
+            if (a.owner >= 0 && a.owner < int(grids.size())) {
+                awx += float(grids[a.owner].local->offset.x);
+                awy += float(grids[a.owner].local->offset.y);
+            }
+            const float adx = awx - g.origin().x, ady = awy - g.origin().y;
+            if (adx * adx + ady * ady > eh2) continue;
+            if (linkedWh) {
+                const float whEh = linkedWh->eventHorizonRadius();
+                const float ang = std::atan2(ady, adx);
+                a.owner = -1;
+                a.localX = std::clamp(linkedWh->origin().x + std::cos(ang) * (whEh + 3.0f), 4.0f, float(planetoid_.grid.width() - 4));
+                a.localY = std::clamp(linkedWh->origin().y + std::sin(ang) * (whEh + 3.0f), 4.0f, float(planetoid_.grid.height() - 4));
+                a.vx = std::cos(ang) * 2.0f;
+                a.vy = std::sin(ang) * 2.0f;
+                a.airborne = true;
+            } else {
+                bh->mass += float(a.adult ? 18 : 6);
+                g.naturalMass = std::max(g.naturalMass, bh->mass);
+                a.alive = false;
+            }
+        }
+
+        // 2c. Proactively unfuse solid clusters inside the Black Hole's inner() gravity radius
+        //     and apply an active inward tidal pull so nearby powder/liquid visibly streams
+        //     into the event horizon instead of just getting carved away.
+        const float inR = g.inner();
+        const float inR2 = inR * inR;
+        if ((tickCount_ & 3ULL) == 0ULL) {
+            planetoid_.grid.wakeField(g.center, inR);
+        }
+        if (!solidClusters_.empty() && (tickCount_ & 3ULL) == 0ULL) {
+            bool unfusedAny = false;
+            for (auto& c : solidClusters_) {
+                if (c.members.empty()) continue;
+                const auto* p0 = particles_.get(c.members[0]);
+                if (!p0 || p0->material == Material::Strangelet) continue;
+                const float ddx = float(p0->x() - cx), ddy = float(p0->y() - cy);
+                if (ddx * ddx + ddy * ddy > inR2) continue;
+                for (ParticleHandle mh : c.members) {
+                    if (auto* mp = particles_.get(mh)) {
+                        mp->solidGroup = 0;
+                        mp->blockedTicks = 0;
+                        planetoid_.grid.layer(mp->owner).disturb(mp->local.x, mp->local.y);
+                        scheduleUnfused(mh, *mp);
+                    }
+                }
+                c.members.clear();
+                unfusedAny = true;
+            }
+            if (unfusedAny) {
+                std::erase_if(solidClusters_, [](const SolidCluster& c) { return c.members.empty(); });
+                scheduleDirty_ = true;
+                ++visualRevision_;
+            }
+        }
+        // 2d. Inward gravitational streaming pull + Spaghettification (when enabled) on matter within inner() radius.
+        if (inR > eh + 1.0f) {
+            const float pullBase = 0.24f + 0.14f * std::min(4.0f, g.rail.strength);
+            for (int probe = 0; probe < 72; ++probe) {
+                const float ang = float((double(rng_()) / 4294967296.0) * 2.0 * std::numbers::pi);
+                const float u = float(double(rng_()) / 4294967296.0);
+                const float rad = eh + 0.5f + u * (inR - eh - 0.5f);
+                const int px = int(std::lround(g.origin().x + std::cos(ang) * rad));
+                const int py = int(std::lround(g.origin().y + std::sin(ang) * rad));
+                if (!planetoid_.grid.inBounds(px, py)) continue;
+                const ParticleHandle ph = planetoid_.grid.at(px, py);
+                if (!ph || ph == bhHandle) continue;
+                auto* q = particles_.get(ph);
+                if (!q || isSolid(q->material) || q->material == Material::BlackHole ||
+                    q->material == Material::WhiteHole || q->membraneId != 0) continue;
+                if (g.spaghettify && !isFreeGas(*q) &&
+                    q->material != Material::Spaghetti &&
+                    q->material != Material::Strangelet &&
+                    q->material != Material::Adamantite &&
+                    q->material != Material::Grail &&
+                    q->material != Material::Chronite &&
+                    q->material != Material::VacuumSeed) {
+                    if (q->lifeId != 0) detachFromOrganism(ph, *q);
+                    if (q->solidGroup != 0) detachFromSolidGroup(ph, *q);
+                    if (q->material == Material::Phosphor) phosphorEnergy_.erase(ph);
+                    if (isSeedMaterial(q->material)) seedOrigins_.erase(ph);
+                    q->material = Material::Spaghetti;
+                    q->mass = defaultParticleMass(Material::Spaghetti);
+                    q->countdown = -1;
+                    q->aux0 = 0;
+                    q->aux1 = 0;
+                    q->pendingReaction = RxNone;
+                    planetoid_.grid.layer(q->owner).replace(q->local.x, q->local.y, ph, Material::Spaghetti);
+                    scheduleUnfused(ph, *q);
+                    ++visualRevision_;
+                }
+                if (q->solidGroup != 0) continue;
+                const float dx = g.origin().x - (float(px) + 0.5f);
+                const float dy = g.origin().y - (float(py) + 0.5f);
+                const float d = std::hypot(dx, dy);
+                if (d < 0.5f) continue;
+                const float falloff = 1.0f - (d / inR) * 0.65f;
+                const float pull = pullBase * falloff;
+                q->vx = std::clamp(q->vx + (dx / d) * pull, -3.5f, 3.5f);
+                q->vy = std::clamp(q->vy + (dy / d) * pull, -3.5f, 3.5f);
+                q->motionX = std::clamp(q->motionX + (dx / d) * pull * 1.6f, -3.0f, 3.0f);
+                q->motionY = std::clamp(q->motionY + (dy / d) * pull * 1.6f, -3.0f, 3.0f);
+                q->blockedTicks = 0;
+                planetoid_.grid.layer(q->owner).disturb(q->local.x, q->local.y);
+            }
+        }
+    }
+
+    // 3. White Hole event horizon exclusion: gently eject any non-singularity matter inside its horizon.
+    for (const auto& g : grids) {
+        if (!g.isWhiteHole) continue;
+        const float eh = g.eventHorizonRadius();
+        const int ehCeil = int(std::ceil(eh));
+        const float eh2 = eh * eh;
+        const int cx = g.center.x, cy = g.center.y;
+        for (int dy = -ehCeil; dy <= ehCeil; ++dy) {
+            for (int dx = -ehCeil; dx <= ehCeil; ++dx) {
+                if (float(dx * dx + dy * dy) > eh2) continue;
+                const int nx = cx + dx, ny = cy + dy;
+                if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                const ParticleHandle nh = planetoid_.grid.at(nx, ny);
+                if (!nh) continue;
+                auto* q = particles_.get(nh);
+                if (!q || q->material == Material::WhiteHole || q->material == Material::BlackHole) continue;
+                const float ang = (dx == 0 && dy == 0)
+                    ? float((double(rng_()) / 4294967296.0) * 2.0 * std::numbers::pi)
+                    : std::atan2(float(dy), float(dx));
+                for (int rOff = 1; rOff <= 4; ++rOff) {
+                    const int tx = int(std::lround(g.origin().x + std::cos(ang) * (eh + float(rOff))));
+                    const int ty = int(std::lround(g.origin().y + std::sin(ang) * (eh + float(rOff))));
+                    if (planetoid_.grid.inBounds(tx, ty) && planetoid_.grid.at(tx, ty) == 0) {
+                        if (q->solidGroup != 0) detachFromSolidGroup(nh, *q);
+                        planetoid_.grid.remove(*q, nh);
+                        q->place(tx, ty, -1, nullptr);
+                        if (planetoid_.grid.insert(*q, nh, -1)) {
+                            q->vx = std::cos(ang) * 1.8f;
+                            q->vy = std::sin(ang) * 1.8f;
+                            planetoid_.grid.layer(q->owner).disturb(q->local.x, q->local.y);
+                            scheduleUnfused(nh, *q);
+                            ++visualRevision_;
+                        } else {
+                            particles_.destroy(nh);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
 void Simulation::step() {
     using Clock=std::chrono::steady_clock;
     timings_={};
@@ -1295,6 +2626,7 @@ void Simulation::step() {
 #endif
     }
     timed(TimingCategory::Radiation,[&]{ advanceRadiation(); });
+    if (!vacuumFields_.empty()) updateVacuumFields();
     timed(TimingCategory::Pressure,[&]{
         if (planetoid_.grid.gasCount() > 0 || pressure_.allocatedChunkCount() > 0) {
             pressure_.step(particles_);
@@ -1362,12 +2694,14 @@ void Simulation::step() {
                 for (int b = 0; b < buildGasBuckets; ++b) gasBufs[b].clear();
                 r.each([&](int, int, ParticleHandle h) {
                     const auto* p = particles_.get(h);
-                    if (isSolid(p->material) || p->solidGroup != 0 || p->membraneId != 0 ||
+                    if (isSolid(p->material) || p->material == Material::BlackHole || p->material == Material::WhiteHole ||
+                        p->material == Material::VacuumSeed ||
+                        p->solidGroup != 0 || p->membraneId != 0 ||
                         (p->lifeId != 0 && static_cast<SpeciesId>(p->lifeSpecies) == SpeciesId::Balloon)) return;
                     if (isFreeGas(*p)) {
                         const bool timedGas = p->countdown >= 0 ||
                             p->material == Material::Fire || p->material == Material::Smoke ||
-                            p->material == Material::Plasma;
+                            p->material == Material::Plasma || p->material == Material::Antihydrogen;
                         if (!timedGas) {
                             gasBufs[p->visualSeed % static_cast<unsigned>(buildGasBuckets)].push_back(h);
                             return;
@@ -1565,6 +2899,8 @@ void Simulation::step() {
     if (!chroniteHandles_.empty()) refreshChroniteFields();
     planetoid_.materialFrame = -1;
     updateComets();
+    if (!strangeletHandles_.empty()) updateStrangelets();
+    if (!blackHoleHandles_.empty() || !whiteHoleHandles_.empty()) updateSingularities();
     if (!solidClusters_.empty()) timed(TimingCategory::Solids, [&]{ updateSolids(); });
     if (!organisms_.empty()) timed(TimingCategory::Life, [&]{ updateLife(); });
     if (!animals_.empty()) timed(TimingCategory::Life, [&]{ updateAnimals(); });

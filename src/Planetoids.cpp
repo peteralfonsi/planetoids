@@ -96,6 +96,7 @@ struct FeatureSpec {
 
 struct PlanetRecipe {
     bool isGasGiant = false;
+    bool isAntimatter = false;
     MassTier tier = MassTier::Medium10to25k;
     float targetMass = 12000.f;
     int radius = 36;
@@ -163,7 +164,7 @@ Material resolvePhaseAtTemp(Material m, float temp, Material& phaseOrigin) {
 // Formalized 0.19.10 planetary distribution table.
 // Both primaries and moons iterate through this same chart with different mass
 // distributions (moons are capped below their primary's mass).
-PlanetRecipe makePlanetRecipe(std::mt19937& rng, bool isMoon, float maxMass = 100000.f, bool allowRings = true) {
+PlanetRecipe makePlanetRecipe(std::mt19937& rng, bool isMoon, float maxMass = 100000.f, bool allowRings = true, bool allowAntimatter = false) {
     PlanetRecipe rec;
 
     // 1. Top-level breakdown: gas giant or not (0% for now, ready for future).
@@ -577,6 +578,10 @@ PlanetRecipe makePlanetRecipe(std::mt19937& rng, bool isMoon, float maxMass = 10
     rec.radius = std::clamp(int(std::lround(rawR)), isMoon ? 11 : 13, isMoon ? 42 : 112);
 
     rec.mixPasses = rollMixPasses(rng);
+    if (allowAntimatter && (rng() % 100U) < 1U) {
+        rec.isAntimatter = true;
+        if (rec.features.dustRing) rec.features.ringMaterial = Material::Antisand;
+    }
     return rec;
 }
 
@@ -1255,6 +1260,26 @@ void buildPlanetInto(Simulation& world, const PlanetRecipe& rec, Cell c, std::mt
         }
     }
 
+    if (rec.isAntimatter) {
+        // Convert the generated planetoid into an Anti-Planetoid (Antisand, Antiwater, Antihydrogen).
+        for (ParticleHandle h : bodyHandles) {
+            auto* p = pool.get(h);
+            if (!p) continue;
+            const Material target = isGas(p->material) ? Material::Antihydrogen
+                                  : isLiquid(p->material) ? Material::Antiwater
+                                  : Material::Antisand;
+            p->material = target;
+            p->mass = defaultParticleMass(target);
+            p->phaseOrigin = {};
+            p->compressed = false;
+            p->countdown = -1;
+            p->aux0 = 0;
+            p->pendingReaction = RxNone;
+            grid.layer(p->owner).replace(p->local.x, p->local.y, h, target);
+        }
+        return;
+    }
+
     if (rec.postFeature) rec.postFeature(world, c, radius, sea, rng);
 }
 
@@ -1345,7 +1370,7 @@ bool Simulation::placePlanetoid(int x, int y) {
     sample.clearSpace();
     const Cell sc{1024, 1024};
     std::mt19937 gen(rng_());
-    const PlanetRecipe primaryRec = makePlanetRecipe(gen, false, 100000.f, true);
+    const PlanetRecipe primaryRec = makePlanetRecipe(gen, false, 100000.f, true, true);
     std::vector<ParticleHandle> primaryHandles;
     buildPlanetInto(sample, primaryRec, sc, gen, &primaryHandles);
     if (primaryHandles.empty()) return false;
@@ -1375,7 +1400,7 @@ bool Simulation::placePlanetoid(int x, int y) {
     for (int m = 0; m < primaryRec.moonCount; ++m) {
         const float maxMoonMass = std::min(10000.f, hostMass * 0.65f);
         if (maxMoonMass < 1200.f) break;
-        const PlanetRecipe moonRec = makePlanetRecipe(gen, true, maxMoonMass, false);
+        const PlanetRecipe moonRec = makePlanetRecipe(gen, true, maxMoonMass, false, true);
         const float estMoonInner = std::max(120.f, 2.1f * std::sqrt(moonRec.targetMass) + 40.f);
         // Ensure non-overlapping inner radii AND circular orbital speed safely below 1.0 cell/tick.
         const float kOrb = 0.00288f * (settings_.driftPercent / 20.f);
@@ -1545,7 +1570,7 @@ void Simulation::seedPlanetoids(std::uint32_t seed) {
     std::vector<PlanetRecipe> recipes;
     recipes.reserve(static_cast<std::size_t>(count));
     for (int i = 0; i < count; ++i) {
-        PlanetRecipe rec = makePlanetRecipe(gen, false, wide ? 100000.f : 6000.f, wide);
+        PlanetRecipe rec = makePlanetRecipe(gen, false, wide ? 100000.f : 6000.f, wide, true);
         if (!wide) {
             rec.moonCount = 0;
             rec.radius = std::min(rec.radius, 22);
@@ -1624,7 +1649,7 @@ void Simulation::seedPlanetoids(std::uint32_t seed) {
             for (int m = 0; m < rec.moonCount; ++m) {
                 const float maxMoonMass = std::min(10000.f, hostMass * 0.65f);
                 if (maxMoonMass < 1200.f) break;
-                const PlanetRecipe moonRec = makePlanetRecipe(gen, true, maxMoonMass, false);
+                const PlanetRecipe moonRec = makePlanetRecipe(gen, true, maxMoonMass, false, true);
                 const float estMoonInner = std::max(120.f, 2.1f * std::sqrt(moonRec.targetMass) + 40.f);
                 orbitR = std::max(orbitR, hostInner + estMoonInner + 45.f);
                 if (orbitR > GravityGrid::outerRadius(hostInner) * 0.78f) break;
@@ -1753,6 +1778,9 @@ void Simulation::seedPlanetoids(std::uint32_t seed) {
                 // Make Bremsstrahlite asteroids very rare (~25x rarer than normal wild asteroids).
                 if (mat == Material::Bremsstrahlite && (gen() % 25U) != 0U) {
                     mat = rockAsteroids[gen() % std::size(rockAsteroids)];
+                }
+                if ((gen() % 100U) < 5U) {
+                    mat = Material::Antisand;
                 }
                 const float temp = thermalProperties(mat).dispenseTemperature;
                 const float bRad = randRange(gen, 2.2f, 5.2f);
@@ -1906,6 +1934,63 @@ void Simulation::seedGasGiant(std::uint32_t seed) {
         }
     }
 }
+
+namespace {
+// Sprinkle diffuse, gently drifting nebula clouds of Cosmic Dust across open interplanetary space (0.31.0).
+void sprinkleCosmicDustClouds(Simulation& world, std::mt19937& gen) {
+    const int w = world.planetoid().grid.width();
+    const int h = world.planetoid().grid.height();
+    if (w < 128 || h < 128) return;
+    const int areaFactor = std::max(1, (w / 512) * (h / 512));
+    const int cloudCount = std::clamp(3 + areaFactor / 3, 4, 26);
+    const auto& grids = world.field().grids;
+    std::uniform_real_distribution<float> u01(0.0f, 1.0f);
+    std::normal_distribution<float> norm(0.0f, 1.0f);
+
+    for (int ci = 0; ci < cloudCount; ++ci) {
+        int cx = 0, cy = 0;
+        bool placed = false;
+        for (int tries = 0; tries < 24 && !placed; ++tries) {
+            cx = 64 + int(gen() % static_cast<unsigned>(std::max(1, w - 128)));
+            cy = 64 + int(gen() % static_cast<unsigned>(std::max(1, h - 128)));
+            bool clear = true;
+            for (const auto& g : grids) {
+                const float d = std::hypot(float(cx - g.center.x), float(cy - g.center.y));
+                if (d < std::max(75.0f, g.inner() * 0.65f)) { clear = false; break; }
+            }
+            if (clear) placed = true;
+        }
+        if (!placed) continue;
+
+        const float theta = u01(gen) * 6.2831853f;
+        const float cs = std::cos(theta), sn = std::sin(theta);
+        const float rx = 28.0f + u01(gen) * 68.0f;
+        const float ry = 10.0f + u01(gen) * 26.0f;
+        const float driftAng = u01(gen) * 6.2831853f;
+        const float driftSpd = 0.14f + u01(gen) * 0.24f;
+        const float dvx = std::cos(driftAng) * driftSpd;
+        const float dvy = std::sin(driftAng) * driftSpd;
+        const int count = 40 + int(gen() % 65U);
+
+        for (int k = 0; k < count; ++k) {
+            const float lx = norm(gen) * rx * 0.55f;
+            const float ly = norm(gen) * ry * 0.55f;
+            const int px = cx + int(std::lround(lx * cs - ly * sn));
+            const int py = cy + int(std::lround(lx * sn + ly * cs));
+            if (!world.planetoid().grid.inBounds(px, py)) continue;
+            if (world.planetoid().grid.at(px, py)) continue;
+            if (world.spawn(Material::CosmicDust, px, py)) {
+                world.setTemperature(px, py, -140.0f);
+                const ParticleHandle ph = world.planetoid().grid.at(px, py);
+                if (auto* p = world.particles().get(ph)) {
+                    p->vx = dvx + (u01(gen) - 0.5f) * 0.08f;
+                    p->vy = dvy + (u01(gen) - 0.5f) * 0.08f;
+                }
+            }
+        }
+    }
+}
+} // namespace
 
 void Simulation::seedLivingPlanetoids(std::uint32_t seed) {
     clearSpace();
@@ -2360,6 +2445,7 @@ void Simulation::seedLivingPlanetoids(std::uint32_t seed) {
             seedSurface(t.center, t.radius, Material::MoldSpore, 10, 0.75f);
         }
     }
+    sprinkleCosmicDustClouds(*this, gen);
     refreshChroniteFields();
 }
 
@@ -2712,6 +2798,7 @@ void Simulation::seedEden(std::uint32_t seed) {
         seedEdenSurface(Material::BurrowerEgg,       6, 0.97f);
         seedEdenSurface(Material::KelpSeed,         12, 0.10f, true);
     }
+    sprinkleCosmicDustClouds(*this, gen);
     refreshChroniteFields();
 }
 
@@ -3629,5 +3716,6 @@ void Simulation::seedEcosystems(std::uint32_t seed) {
             if (host && sat && host != sat && sat->mass() < host->mass()) orbit(*sat, *host);
         }
     }
+    sprinkleCosmicDustClouds(*this, gen);
 }
 }

@@ -42,11 +42,15 @@ enum class SpeciesId : std::uint8_t {
     Bear          = 29,
     Bee           = 30,
     Fleshflower   = 31,
+    Fish          = 32,
+    Walrus        = 33,
+    Bird          = 34,
     Count
 };
 
 inline constexpr bool isAnimalSpecies(SpeciesId sp) {
-    return sp >= SpeciesId::Critter && sp <= SpeciesId::Bee;
+    return (sp >= SpeciesId::Critter && sp <= SpeciesId::Bee) ||
+           sp == SpeciesId::Fish || sp == SpeciesId::Walrus || sp == SpeciesId::Bird;
 }
 
 inline constexpr bool isRainbowFlower(SpeciesId sp) {
@@ -429,8 +433,8 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             s.lifespanMin = 8000;
             s.lifespanMax = 14000;
             s.reproduces = true;
-            s.reproMinTicks = 550;
-            s.reproMaxTicks = 1000;
+            s.reproMinTicks = 1100;
+            s.reproMaxTicks = 1900;
             s.puffPressure = 4.6f;
             s.puffSpeed = 2.8f;
             return s;
@@ -1128,6 +1132,76 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             s.puffPressure = 2.4f; s.puffSpeed = 1.8f;
             return s;
         }
+        case SpeciesId::Fish: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::Fish;
+            s.name = "Fish";
+            s.description = "Fish: colorful aquatic swimmer (varying colors & sizes) that lives in Water/Brine, grazes Kelp, and flees Walruses. (Shift-click: Baby/Adult)";
+            s.lifeViewColor = {72, 198, 252};
+            s.primaryMaterial = Material::Meat;
+            s.secondaryMaterial = Material::Bone;
+            s.requirementCount = 2;
+            s.requirements[0] = { RequirementKind::TemperatureRange, "Temp (-4..45 C)", -4.0f, 45.0f, {}, {}, 0, 160, TempCheckMode::BodyAverage };
+            s.requirements[1] = { RequirementKind::NearbyMaterial, "Submerged (Water/Brine)", -999.0f, 999.0f, Material::Water, Material::Brine, 2, 180 };
+            s.metabolism.enabled = true;
+            s.metabolism.dietLabel = "Kelp Grazer (Aquatic)";
+            s.metabolism.foodA = Material::Leaf;
+            s.metabolism.maxHungerTicks = 3200;
+            s.metabolism.feedBonusTicks = 900;
+            s.dieOnBodyDisruption = true;
+            s.hasSprite = true;
+            s.lifespanMin = 9000; s.lifespanMax = 15000;
+            s.reproduces = true; s.reproMinTicks = 1300; s.reproMaxTicks = 2300;
+            s.isMobile = true;
+            return s;
+        }
+        case SpeciesId::Walrus: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::Walrus;
+            s.name = "Walrus";
+            s.description = "Walrus: amphibious tusked swimmer (3x4 baby, 4x6 adult) that lounges near water, dives downward to hunt Fish, and eats Meat. (Shift-click: Baby/Adult)";
+            s.lifeViewColor = {166, 134, 118};
+            s.primaryMaterial = Material::Meat;
+            s.secondaryMaterial = Material::Bone;
+            s.requirementCount = 2;
+            s.requirements[0] = { RequirementKind::TemperatureRange, "Temp (-30..45 C)", -30.0f, 45.0f, {}, {}, 0, 200, TempCheckMode::BodyAverage };
+            s.requirements[1] = { RequirementKind::NearbyMaterial, "Atmo (O2)", -999.0f, 999.0f, Material::Oxygen, {}, 18, 480 };
+            s.metabolism.enabled = true;
+            s.metabolism.dietLabel = "Fish Hunter / Meat (O2->CO2)";
+            s.metabolism.foodA = Material::Meat;
+            s.metabolism.maxHungerTicks = 4000;
+            s.metabolism.feedBonusTicks = 880;
+            s.dieOnBodyDisruption = true;
+            s.hasSprite = true;
+            s.lifespanMin = 12000; s.lifespanMax = 20000;
+            s.reproduces = true; s.reproMinTicks = 2400; s.reproMaxTicks = 3800;
+            s.isMobile = true;
+            return s;
+        }
+        case SpeciesId::Bird: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::Bird;
+            s.name = "Bird";
+            s.description = "Bird: colorful songbird (5 plumage colors) that prefers Seeds over Leaves, alternates between walking, flying, and roosting in Trees, and flies away from predators. (Shift-click: Baby/Adult)";
+            s.lifeViewColor = {246, 98, 92};
+            s.primaryMaterial = Material::Meat;
+            s.secondaryMaterial = Material::Bone;
+            s.requirementCount = 2;
+            s.requirements[0] = { RequirementKind::TemperatureRange, "Temp (-15..52 C)", -15.0f, 52.0f, {}, {}, 0, 180, TempCheckMode::BodyAverage };
+            s.requirements[1] = { RequirementKind::NearbyMaterial, "Atmo (O2)", -999.0f, 999.0f, Material::Oxygen, {}, 12, 300 };
+            s.metabolism.enabled = true;
+            s.metabolism.dietLabel = "Seeds > Leaves (O2->CO2)";
+            s.metabolism.foodA = Material::GrassSeed;
+            s.metabolism.foodB = Material::Leaf;
+            s.metabolism.maxHungerTicks = 3200;
+            s.metabolism.feedBonusTicks = 780;
+            s.dieOnBodyDisruption = true;
+            s.hasSprite = true;
+            s.lifespanMin = 9500; s.lifespanMax = 15500;
+            s.reproduces = true; s.reproMinTicks = 1400; s.reproMaxTicks = 2400;
+            s.isMobile = true;
+            return s;
+        }
         default:
             return SpeciesSpec{};
     }
@@ -1278,7 +1352,11 @@ enum class AnimalState : std::uint8_t {
     Hunting     = 5,
     Fleeing     = 6,
     Fighting    = 7,
-    Pollinating = 8
+    Pollinating = 8,
+    Roosting    = 9,
+    Flying      = 10,
+    Frozen      = 11,
+    Tangled     = 12
 };
 
 struct AnimalSpec {
@@ -1294,7 +1372,10 @@ struct AnimalSpec {
     bool eatsPlants = true;
     bool eatsCarrion = false;   // Eats loose Meat & Bone off the ground
     bool huntsPrey = false;     // Actively hunts smaller animals when hungry
-    bool flies = false;         // Airborne flying locomotion (Bee)
+    bool flies = false;         // Pure airborne locomotion (Bee)
+    bool canFlyAndWalk = false; // Alternates walking, tree-roosting, and flying (Bird)
+    bool aquaticOnly = false;   // Must stay submerged in Water/Brine (Fish)
+    bool divesInWater = false;  // Amphibious diver that can swim freely downward (Walrus)
     bool diesToRot = false;     // True for Bee (drops Rot instead of Meat/Bone/Water)
     int localPopCap = 8;
 };
@@ -1302,14 +1383,20 @@ struct AnimalSpec {
 inline constexpr AnimalSpec animalSpec(SpeciesId sp) {
     switch (sp) {
         case SpeciesId::Hog:
-            return {4, 3, 5, 4, 0.38f, 0.54f, 420, 230, 85, 75, false, true, true, false, false, false, 5};
+            return {4, 3, 5, 4, 0.38f, 0.54f, 420, 230, 85, 75, false, true, true, false, false, false, false, false, false, 5};
         case SpeciesId::Bear:
-            return {5, 4, 6, 5, 0.42f, 0.62f, 640, 260, 100, 0, false, false, true, true, false, false, 2};
+            return {5, 4, 6, 5, 0.42f, 0.62f, 640, 260, 100, 0, false, false, true, true, false, false, false, false, false, 2};
         case SpeciesId::Bee:
-            return {1, 1, 1, 1, 0.44f, 0.58f, 50, 10, 0, 0, true, true, false, false, true, true, 5};
+            return {1, 1, 1, 1, 0.44f, 0.58f, 50, 10, 0, 0, true, true, false, false, true, false, false, false, true, 5};
+        case SpeciesId::Fish:
+            return {2, 1, 3, 2, 0.38f, 0.56f, 40, 20, 0, 0, true, true, false, false, false, false, true, true, false, 8};
+        case SpeciesId::Walrus:
+            return {4, 3, 6, 4, 0.30f, 0.54f, 480, 240, 90, 40, false, false, true, true, false, false, false, true, false, 3};
+        case SpeciesId::Bird:
+            return {2, 2, 3, 3, 0.36f, 0.62f, 60, 25, 0, 0, true, true, false, false, false, true, false, false, false, 7};
         case SpeciesId::Critter:
         default:
-            return {3, 2, 4, 3, 0.34f, 0.50f, 80, 40, 10, 0, true, true, false, false, false, false, 6};
+            return {3, 2, 4, 3, 0.34f, 0.50f, 80, 40, 10, 0, true, true, false, false, false, false, false, false, false, 6};
     }
 }
 
@@ -1327,6 +1414,7 @@ struct AnimalRenderInfo {
     bool jumping = false;
     bool grazing = false;
     bool hurtFlash = false;         // True for ~14 ticks after taking an attack hit (flashes red!)
+    bool frozen = false;            // True when cryogenically frozen in open space (0.30.5)
 };
 
 struct AnimalInspectInfo {

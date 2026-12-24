@@ -121,6 +121,24 @@ inline const char* elementDescription(sim::Material m) {
             return "Pod Seed: sprouts into a Pitcher Pod that launches seed-filled soap bubbles (and nearby hitchhikers) into space.";
         case sim::Material::FleshSeed:
             return "Flesh Seed: sprouts into a drooping Fleshflower that breathes O2 -> CO2 and draws nearby metals/rust to drop Meat onto the ground.";
+        case sim::Material::CosmicDust:
+            return "Cosmic Dust: ethereal light interplanetary powder; gray with slow rainbow sparkles at rest, glowing in directional rainbow hues when in motion.";
+        case sim::Material::Strangelet:
+            return "Strangelet: contagious neon-green strange matter (target density 1000/px); converts contacted matter into strangelets (releasing green-UV photons) and coalesces without creating mass.";
+        case sim::Material::Spaghetti:
+            return "Spaghetti: golden organic pasta formed by spaghettification; herbivores can eat it, chars into Carbon at high heat, and eventually rots.";
+        case sim::Material::BlackHole:
+            return "Black Hole: singularity with unbounded density that always forms a gravicenter, bends light, consumes matter at its event horizon, and can spaghettify or wormhole-link to a White Hole (Shift-click to configure).";
+        case sim::Material::WhiteHole:
+            return "White Hole: negative-mass singularity that repels matter and light, blocks placement inside its event horizon, and ejects matter arriving from a linked Black Hole (Shift-click to configure).";
+        case sim::Material::Antisand:
+            return "Antisand: antimatter sand; obeys normal gravity and fuses into anti-rock, annihilating any normal matter on contact into 2 opposite low-energy gamma rays.";
+        case sim::Material::Antiwater:
+            return "Antiwater: antimatter liquid; flows into shimmering inverted seas and annihilates any normal matter on contact into 2 opposite low-energy gamma rays.";
+        case sim::Material::Antihydrogen:
+            return "Antihydrogen: buoyant antimatter gas; forms glowing inverted atmospheres and annihilates any normal matter on contact into 2 opposite low-energy gamma rays.";
+        case sim::Material::VacuumSeed:
+            return "False Vacuum Seed: rapidly expands a shimmery red vacuum-decay bubble that rewrites local laws of physics inside its range (Shift-click to set range or Unlimited; erase seed to restore).";
         case sim::Material::Plastic:
             return "Plastic: glossy bluish-white powder; high-energy photons can convert it into Balloon Spores.";
         case sim::Material::Glitter:
@@ -251,6 +269,7 @@ inline const char* toolDescription(int toolIndex) {
         case 13: return "COMET: click and drag to launch an icy comet with a glowing tail.";
         case 14: return "BOULDER: drops a fused solid boulder (Shift-click to choose element & size).";
         case 15: return "CRYSTAL: grows a fused crystal spire (Shift-click to choose element & height).";
+        case 16: return "LINK: click a Black Hole then a White Hole to form a wormhole (matter & light entering the BH exit the WH).";
         default: return "";
     }
 }
