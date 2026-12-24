@@ -217,6 +217,7 @@ public:
         VacuumRainbow           = 1U << 26, // Visual-only: cycling psychedelic rainbow tint inside the bubble!
         VacuumTurbulence        = 1U << 27, // Chaotic miniature hurricane pressure gusts inside the bubble!
         VacuumSpontaneousLife   = 1U << 28, // Spontaneous abiogenesis: random seeds/glitter sprout on surfaces!
+        VacuumColorSort         = 1U << 29, // Pixels sort themselves by perceptual color along a random axis!
     };
     struct VacuumField {
         ParticleHandle handle = 0;
@@ -230,6 +231,8 @@ public:
         bool constrainTangential = false;
         bool driftUp = false; // for VacuumElementDrift: false = decay (-1), true = ascend (+1)
         std::uint8_t heatDir = 0; // 0=+x, 1=-x, 2=+y, 3=-y for VacuumHeatDiode
+        std::int8_t sortDx = 1;   // Random axis for VacuumColorSort
+        std::int8_t sortDy = 0;
         std::uint32_t laws = 0;
         std::uint32_t seed = 0;
         std::array<std::pair<Material, Material>, 10> remapTable{};
@@ -239,6 +242,8 @@ public:
     void setDefaultVacuumRange(float r) { defaultVacuumRange_ = std::clamp(r, 20.0f, 4000.0f); }
     bool defaultVacuumUnlimited() const { return defaultVacuumUnlimited_; }
     void setDefaultVacuumUnlimited(bool u) { defaultVacuumUnlimited_ = u; }
+    std::uint32_t defaultVacuumLaws() const { return defaultVacuumLaws_; }
+    void setDefaultVacuumLaws(std::uint32_t laws) { defaultVacuumLaws_ = laws; }
     bool spawnVacuumSeed(int x, int y, float maxRadius, bool unlimited, std::uint32_t forcedLaws = 0);
     std::uint32_t vacuumLawsAt(float wx, float wy, const VacuumField** outField = nullptr) const;
     void applyVacuumGravity(FieldSample& s, float wx, float wy) const;
@@ -380,6 +385,7 @@ private:
     std::vector<VacuumField> vacuumFields_;
     float defaultVacuumRange_ = 120.0f;
     bool defaultVacuumUnlimited_ = false;
+    std::uint32_t defaultVacuumLaws_ = 0; // 0 = random roll on spawn
     void updateVacuumFields();
     float defaultBlackHoleMass_ = 1000.0f;
     bool defaultBlackHoleSpaghettify_ = true;

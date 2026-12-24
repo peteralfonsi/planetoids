@@ -825,6 +825,7 @@ void Simulation::updateSolids() {
         }
 
         // 2. Gravity & velocity movement.
+        if (!vacuumFields_.empty() && (vacuumLawsAt(comX + 0.5f, comY + 0.5f) & VacuumGameOfLife)) continue;
         const FieldSample gSample = gravityAt(comX + 0.5f, comY + 0.5f);
         float gx = 0.0f, gy = 0.0f;
         const bool freeOrbit = natural_ && c.owner < 0;

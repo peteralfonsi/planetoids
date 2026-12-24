@@ -28,6 +28,8 @@ bool Simulation::tryDensitySort(ParticleHandle handle, Particle& particle, const
     // Debug solids are pinned obstacles, not mobile material, and must not be
     // exchanged with powder or liquid by the density sorter.
     if (isSolid(particle.material) || particle.solidGroup != 0) return false;
+    if (!vacuumFields_.empty() &&
+        (vacuumLawsAt(float(particle.x()), float(particle.y())) & VacuumColorSort)) return false;
 
     const float ownRadius = gravity.potential;
     const MaterialProperties ownProperties = properties(particle.material);

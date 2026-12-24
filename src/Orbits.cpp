@@ -41,7 +41,7 @@ void Simulation::orbitalKick() {
                 } else if (vl & VacuumSquareGravity) {
                     if (std::abs(fx) >= std::abs(fy)) { fx = (fx >= 0.0f) ? r : -r; fy = 0.0f; }
                     else                              { fy = (fy >= 0.0f) ? r : -r; fx = 0.0f; }
-                } else if (vl & VacuumZeroGravity) {
+                } else if (vl & (VacuumZeroGravity | VacuumGameOfLife)) {
                     force = 0.0f;
                 }
             }
@@ -91,7 +91,7 @@ Vec2 Simulation::debrisAcceleration(float x,float y,int* dominant) const {
             } else if (vl & VacuumSquareGravity) {
                 if (std::abs(adx) >= std::abs(ady)) { adx = (adx >= 0.0f) ? r : -r; ady = 0.0f; }
                 else                                { ady = (ady >= 0.0f) ? r : -r; adx = 0.0f; }
-            } else if (vl & VacuumZeroGravity) {
+            } else if (vl & (VacuumZeroGravity | VacuumGameOfLife)) {
                 acceleration = 0.0f;
             }
         }
@@ -116,6 +116,7 @@ Vec2 Simulation::debrisAcceleration(float x,float y,int* dominant) const {
 
 void Simulation::advanceDebris(ParticleHandle h,Particle& p) {
     if (p.lifeId != 0 || p.membraneId != 0) return;
+    if (!vacuumFields_.empty() && (vacuumLawsAt(p.x() + 0.5f, p.y() + 0.5f) & VacuumGameOfLife)) return;
     if (isAntimatter(p.material) && tryAnnihilate(h, p)) return;
     auto a=debrisAcceleration(p.x()+.5f,p.y()+.5f);
     if (repelledByGravity(p.material)) { a.x=-a.x; a.y=-a.y; }

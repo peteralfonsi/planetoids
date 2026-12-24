@@ -1,6 +1,7 @@
 #pragma once
 #include "Palette.hpp"
 #include <array>
+#include <bit>
 #include <cctype>
 #include <cerrno>
 #include <cstdlib>
@@ -20,7 +21,47 @@ struct ToolEditor {
     bool animalAdultDraft=false;
     bool spaghettifyDraft=true;
     bool vacuumUnlimitedDraft=false;
+    std::uint32_t vacuumLawsDraft=0;
     bool singularityIsWhite=false;
+
+    struct VacuumLawOption { std::uint32_t bit; const char* label; };
+    static constexpr VacuumLawOption VacuumLawOptions[] = {
+        {sim::Simulation::VacuumInvertedGravity,   "Anti-Grav"},
+        {sim::Simulation::VacuumVortexGravity,     "Vortex"},
+        {sim::Simulation::VacuumSquareGravity,     "Square-Grav"},
+        {sim::Simulation::VacuumQuadrupoleGravity, "Quadrupole"},
+        {sim::Simulation::VacuumSpringGravity,     "Spring-Grav"},
+        {sim::Simulation::VacuumCheckerGravity,    "Checker-Grav"},
+        {sim::Simulation::VacuumZeroGravity,       "Zero-G"},
+        {sim::Simulation::VacuumLiquefyTerrain,    "Liquefy"},
+        {sim::Simulation::VacuumSolidifyFluids,    "Solidify"},
+        {sim::Simulation::VacuumAxisConstrain,     "Axis-Lock"},
+        {sim::Simulation::VacuumAntiBuoyancy,      "Anti-Buoy"},
+        {sim::Simulation::VacuumSelfRepel,         "Self-Repel"},
+        {sim::Simulation::VacuumPopcorn,           "Popcorn"},
+        {sim::Simulation::VacuumGameOfLife,        "Game-Of-Life"},
+        {sim::Simulation::VacuumScrambledPhases,   "Phase-Scram"},
+        {sim::Simulation::VacuumInvertedHeat,      "Maxwell-Heat"},
+        {sim::Simulation::VacuumHeatDiode,         "Heat-Diode"},
+        {sim::Simulation::VacuumElementRemap,      "Elem-Remap"},
+        {sim::Simulation::VacuumElementDrift,      "Elem-Drift"},
+        {sim::Simulation::VacuumSlowMo,            "Slow-Mo"},
+        {sim::Simulation::VacuumFastMo,            "Fast-Mo"},
+        {sim::Simulation::VacuumPhotonShift,       "Light-Shift"},
+        {sim::Simulation::VacuumLiquidLight,       "Liquid-Light"},
+        {sim::Simulation::VacuumSnowglobe,         "Snowglobe"},
+        {sim::Simulation::VacuumInvertColors,      "Invert-Cols"},
+        {sim::Simulation::VacuumCirclePixels,      "Circle-Px"},
+        {sim::Simulation::VacuumRainbow,           "Rainbow"},
+        {sim::Simulation::VacuumTurbulence,        "Turbulence"},
+        {sim::Simulation::VacuumSpontaneousLife,   "Auto-Garden"},
+        {sim::Simulation::VacuumColorSort,         "Color-Sort"},
+    };
+    Rectangle vacuumLawBox(int idx) const {
+        const int col = idx % 3;
+        const int row = idx / 3;
+        return rect(18.f + float(col) * 130.f, 148.f + float(row) * 24.f, 124.f, 20.f);
+    }
     std::uint64_t singularityBodyId=0;
     int sizeDraft=3;
     int worldCellX=0, worldCellY=0;
@@ -67,8 +108,9 @@ struct ToolEditor {
 
     void open(int which,const Palette& palette,const sim::Simulation& world,Vector2 mouse) {
         kind=which; focus=0; selectAll=true; invalid=false; draggingSlider=false;
-        const float h = which==2 ? 236.f : (which==5 || which==6 || which==7 || which==9 || which==13 || which==16 || which==19) ? 192.f : 142.f;
-        origin={std::clamp(mouse.x,Sidebar+8.f,GetScreenWidth()-368.f),
+        const float w = which==19 ? 426.f : 368.f;
+        const float h = which==19 ? 444.f : which==2 ? 236.f : (which==5 || which==6 || which==7 || which==9 || which==13 || which==16) ? 192.f : 142.f;
+        origin={std::clamp(mouse.x,Sidebar+8.f,GetScreenWidth()-w),
                 std::clamp(mouse.y-h,8.f,GetScreenHeight()-Strip-(h-2.f))};
         if(kind==1) draft[0]=TextFormat("%.2f",palette.targetTemperature());
         else if(kind==3) draft[0]=TextFormat("%.6g",world.bremsstrahliteWeight());
@@ -102,6 +144,7 @@ struct ToolEditor {
         } else if(kind==19) {
             draft[0]=TextFormat("%.0f",world.defaultVacuumRange());
             vacuumUnlimitedDraft=world.defaultVacuumUnlimited();
+            vacuumLawsDraft=world.defaultVacuumLaws();
         } else {
             draft[0]=TextFormat("%.12g",world.settings().photonWavelength);
             draft[1]=TextFormat("%.6g",palette.photonWeight());
@@ -200,12 +243,13 @@ struct ToolEditor {
         else if(kind==14) { world.setChroniteScaleAt(worldCellX, worldCellY, float(a)); world.setChroniteUseGcmAt(worldCellX, worldCellY, chroniteGcmDraft); }
         else if(kind==16) { world.setDefaultBlackHoleMass(float(a)); world.setDefaultBlackHoleSpaghettify(spaghettifyDraft); }
         else if(kind==17) { world.setDefaultWhiteHoleMass(float(std::abs(a))); }
-        else if(kind==19) { world.setDefaultVacuumRange(float(a)); world.setDefaultVacuumUnlimited(vacuumUnlimitedDraft); }
+        else if(kind==19) { world.setDefaultVacuumRange(float(a)); world.setDefaultVacuumUnlimited(vacuumUnlimitedDraft); world.setDefaultVacuumLaws(vacuumLawsDraft); }
         else { world.setPhotonWavelength(a); palette.setPhotonWeight(b); palette.setPhotonBeam(photonBeamDraft); }
         kind=0; return true;
     }
     void input(Palette& palette,sim::Simulation& world,Vector2 mouse,bool click) {
-        if(IsKeyPressed(KEY_ESCAPE) || (click && CheckCollisionPointRec(mouse,rect(322,8,28,26)))) { kind=0; draggingSlider=false; return; }
+        const float closeX = kind==19 ? 380.f : 322.f;
+        if(IsKeyPressed(KEY_ESCAPE) || (click && CheckCollisionPointRec(mouse,rect(closeX,8,28,26)))) { kind=0; draggingSlider=false; return; }
         if(isShapeTool() || isSoapTool() || isSpongeTool()) {
             const auto track = rect(18, isSpongeTool() ? 64.f : 108.f, 316, 20);
             if(click && CheckCollisionPointRec(mouse, track)) draggingSlider=true;
@@ -251,7 +295,16 @@ struct ToolEditor {
             if(click && CheckCollisionPointRec(mouse, rect(18, 92, 316, 28))) spaghettifyDraft = !spaghettifyDraft;
         }
         if(kind==19) {
-            if(click && CheckCollisionPointRec(mouse, rect(18, 92, 316, 28))) vacuumUnlimitedDraft = !vacuumUnlimitedDraft;
+            if(click && CheckCollisionPointRec(mouse, rect(18, 92, 382, 28))) vacuumUnlimitedDraft = !vacuumUnlimitedDraft;
+            if(click && CheckCollisionPointRec(mouse, rect(288, 124, 112, 20))) vacuumLawsDraft = 0;
+            if(click) {
+                for(int i=0;i<int(std::size(VacuumLawOptions));++i) {
+                    if(CheckCollisionPointRec(mouse, vacuumLawBox(i))) {
+                        vacuumLawsDraft ^= VacuumLawOptions[i].bit;
+                        break;
+                    }
+                }
+            }
         }
         if(click && CheckCollisionPointRec(mouse,rect(18,48+focus*48,316,28))) { selectAll=true; }
         else if(click) for(int i=0;i<fields();++i)
@@ -273,18 +326,21 @@ struct ToolEditor {
             else if(!draft[focus].empty()) draft[focus].pop_back();
             selectAll=false; invalid=false;
         }
-        const int buttonY = kind==2 ? 195 : (fields()==2 || isShapeTool() || kind==13 || kind==14 || kind==16 || (kind==18 && !singularityIsWhite) || kind==19) ? 151 : 103;
+        const int buttonY = kind==19 ? 398 : kind==2 ? 195 : (fields()==2 || isShapeTool() || kind==13 || kind==14 || kind==16 || (kind==18 && !singularityIsWhite)) ? 151 : 103;
+        const float applyX = kind==19 ? 310.f : 244.f;
         if(IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER) ||
-           (click && CheckCollisionPointRec(mouse,rect(244,float(buttonY),90,27)))) apply(palette,world);
+           (click && CheckCollisionPointRec(mouse,rect(applyX,float(buttonY),90,27)))) apply(palette,world);
     }
     void draw() const {
-        const int height = kind==2 ? 232 : (fields()==2 || isShapeTool() || isSoapTool() || kind==13 || kind==14 || kind==16 || (kind==18 && !singularityIsWhite) || kind==19) ? 188 : 140;
-        DrawRectangleRec(rect(0,0,360,float(height)),Panel);
-        DrawRectangleLinesEx(rect(0,0,360,float(height)),1,Accent);
+        const float widthPx = kind==19 ? 418.f : 360.f;
+        const int height = kind==19 ? 436 : kind==2 ? 232 : (fields()==2 || isShapeTool() || isSoapTool() || kind==13 || kind==14 || kind==16 || (kind==18 && !singularityIsWhite)) ? 188 : 140;
+        DrawRectangleRec(rect(0,0,widthPx,float(height)),Panel);
+        DrawRectangleLinesEx(rect(0,0,widthPx,float(height)),1,Accent);
         const char* title = kind==1?"SET TEMPERATURE":kind==3?"BREMSSTRAHLITE":kind==4?"METEOR SHOWER":kind==5?"BOULDER TOOL":kind==6?"CRYSTAL TOOL":kind==7?"SOAP DISPENSER":kind==8?"SPONGE CAPACITY":kind==9?"PHOSPHOR":kind==10?"GRASS OPTIONS":kind==11?"TREE OPTIONS":kind==12?"MOSS OPTIONS":kind==13?"CHRONITE":kind==14?"CHRONITE FIELD":kind==15?"ANIMAL STAGE":kind==16?"BLACK HOLE":kind==17?"WHITE HOLE":kind==18?(singularityIsWhite?"WHITE HOLE LINK":"BLACK HOLE LINK"):kind==19?"VACUUM DECAY":"PHOTON";
         label(title,int(origin.x)+18,int(origin.y)+10,Accent,21);
-        DrawRectangleRec(rect(322,8,28,26),PanelEdge);
-        label("X",int(origin.x)+331,int(origin.y)+10,TextMuted,20);
+        const float closeX = kind==19 ? 380.f : 322.f;
+        DrawRectangleRec(rect(closeX,8,28,26),PanelEdge);
+        label("X",int(origin.x)+int(closeX)+9,int(origin.y)+10,TextMuted,20);
         if(isAnimalTool()) {
             label("Dispense life stage", int(origin.x)+18, int(origin.y)+32, TextMuted, 15);
             const auto babyBtn = rect(18, 52, 152, 28);
@@ -388,18 +444,37 @@ struct ToolEditor {
                 label("Spaghettification (inner radius)", int(cb.x)+32, int(cb.y)+5, spaghettifyDraft ? TextMain : TextMuted, 16);
             }
             if(kind==19) {
-                const auto cb = rect(18, 92, 316, 28);
+                const auto cb = rect(18, 92, 382, 28);
                 DrawRectangleRec(cb, PanelEdge);
                 if(vacuumUnlimitedDraft) DrawRectangleLinesEx(cb, 1.5f, Accent);
                 const auto box = rect(26, 98, 16, 16);
                 DrawRectangleLinesEx(box, 1.5f, vacuumUnlimitedDraft ? Accent : TextMuted);
                 if(vacuumUnlimitedDraft) DrawRectangle(int(box.x)+3, int(box.y)+3, 10, 10, Accent);
                 label("Unlimited expansion range", int(cb.x)+32, int(cb.y)+5, vacuumUnlimitedDraft ? TextMain : TextMuted, 16);
+
+                const int chosenCount = std::popcount(vacuumLawsDraft);
+                const char* lawHdr = chosenCount == 0 ? "Laws: Random (none checked)" : TextFormat("Laws: %d selected", chosenCount);
+                label(lawHdr, int(origin.x)+18, int(origin.y)+126, chosenCount ? Accent : TextMuted, 15);
+                const auto clrBtn = rect(288, 124, 112, 20);
+                DrawRectangleRec(clrBtn, PanelEdge);
+                label("CLEAR (RAND)", int(clrBtn.x)+8, int(clrBtn.y)+3, TextMuted, 13);
+
+                for(int i=0;i<int(std::size(VacuumLawOptions));++i) {
+                    const auto r = vacuumLawBox(i);
+                    const bool on = (vacuumLawsDraft & VacuumLawOptions[i].bit) != 0U;
+                    DrawRectangleRec(r, PanelEdge);
+                    if(on) DrawRectangleLinesEx(r, 1.f, Accent);
+                    const Rectangle b{r.x+4.f, r.y+4.f, 12.f, 12.f};
+                    DrawRectangleLinesEx(b, 1.f, on ? Accent : TextMuted);
+                    if(on) DrawRectangle(int(b.x)+2, int(b.y)+2, 8, 8, Accent);
+                    label(VacuumLawOptions[i].label, int(r.x)+20, int(r.y)+3, on ? TextMain : TextMuted, 13);
+                }
             }
         }
-        const int buttonY = kind==2 ? 195 : (fields()==2 || isShapeTool() || isSoapTool() || kind==13 || kind==14 || kind==16 || (kind==18 && !singularityIsWhite) || kind==19) ? 151 : 103;
-        DrawRectangleRec(rect(244,float(buttonY),90,27),PanelEdge);
-        label("APPLY",int(origin.x)+255,int(origin.y)+buttonY+4,Accent,18);
+        const int buttonY = kind==19 ? 398 : kind==2 ? 195 : (fields()==2 || isShapeTool() || isSoapTool() || kind==13 || kind==14 || kind==16 || (kind==18 && !singularityIsWhite)) ? 151 : 103;
+        const float applyX = kind==19 ? 310.f : 244.f;
+        DrawRectangleRec(rect(applyX,float(buttonY),90,27),PanelEdge);
+        label("APPLY",int(origin.x)+int(applyX)+11,int(origin.y)+buttonY+4,Accent,18);
         label(invalid?"Invalid value":"Enter to apply",int(origin.x)+18,int(origin.y)+buttonY+5,invalid?Color{255,140,140,255}:TextMuted,16);
     }
 };

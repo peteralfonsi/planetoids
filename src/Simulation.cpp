@@ -88,6 +88,12 @@ bool Simulation::spawn(Material material, int x, int y, std::uint32_t seed, Mate
         vf.photonRedshift = (rng_() & 1U) != 0U;
         vf.driftUp = (rng_() & 1U) != 0U;
         vf.heatDir = static_cast<std::uint8_t>(rng_() % 4U);
+        static constexpr std::int8_t SortAxes[8][2] = {
+            {1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}
+        };
+        const auto& sa = SortAxes[rng_() & 7U];
+        vf.sortDx = sa[0];
+        vf.sortDy = sa[1];
 
         // Build 10-element remap table: sources biased toward planet-forming elements,
         // targets truly random across all non-indestructible positive elements for maximum chaos!
@@ -118,57 +124,63 @@ bool Simulation::spawn(Material material, int x, int y, std::uint32_t seed, Mate
             vf.remapTable[i] = {srcPool[i], pickRandomTarget(srcPool[i])};
         }
 
-        // Roll 2-4 non-conflicting Vacuum Laws across all categories!
-        const int gravRoll = int(rng_() % 9U);
-        if (gravRoll == 0) vf.laws |= VacuumInvertedGravity;
-        else if (gravRoll == 1) vf.laws |= VacuumVortexGravity;
-        else if (gravRoll == 2) vf.laws |= VacuumSquareGravity;
-        else if (gravRoll == 3) vf.laws |= VacuumQuadrupoleGravity;
-        else if (gravRoll == 4) vf.laws |= VacuumSpringGravity;
-        else if (gravRoll == 5) vf.laws |= VacuumCheckerGravity;
-        else if (gravRoll == 6) vf.laws |= VacuumZeroGravity;
+        // If user selected explicit laws in the Shift-click dispenser menu, use those;
+        // otherwise (0) roll 2-4 non-conflicting Vacuum Laws randomly as before!
+        if (defaultVacuumLaws_ != 0U) {
+            vf.laws = defaultVacuumLaws_;
+        } else {
+            const int gravRoll = int(rng_() % 9U);
+            if (gravRoll == 0) vf.laws |= VacuumInvertedGravity;
+            else if (gravRoll == 1) vf.laws |= VacuumVortexGravity;
+            else if (gravRoll == 2) vf.laws |= VacuumSquareGravity;
+            else if (gravRoll == 3) vf.laws |= VacuumQuadrupoleGravity;
+            else if (gravRoll == 4) vf.laws |= VacuumSpringGravity;
+            else if (gravRoll == 5) vf.laws |= VacuumCheckerGravity;
+            else if (gravRoll == 6) vf.laws |= VacuumZeroGravity;
 
-        const int stateRoll = int(rng_() % 9U);
-        if (stateRoll == 0) vf.laws |= VacuumLiquefyTerrain;
-        else if (stateRoll == 1) vf.laws |= VacuumSolidifyFluids;
-        else if (stateRoll == 2) vf.laws |= VacuumAxisConstrain;
-        else if (stateRoll == 3) vf.laws |= VacuumAntiBuoyancy;
-        else if (stateRoll == 4) vf.laws |= VacuumSelfRepel;
-        else if (stateRoll == 5) vf.laws |= VacuumPopcorn;
-        else if (stateRoll == 6) vf.laws |= VacuumGameOfLife;
+            const int stateRoll = int(rng_() % 9U);
+            if (stateRoll == 0) vf.laws |= VacuumLiquefyTerrain;
+            else if (stateRoll == 1) vf.laws |= VacuumSolidifyFluids;
+            else if (stateRoll == 2) vf.laws |= VacuumAxisConstrain;
+            else if (stateRoll == 3) vf.laws |= VacuumAntiBuoyancy;
+            else if (stateRoll == 4) vf.laws |= VacuumSelfRepel;
+            else if (stateRoll == 5) vf.laws |= VacuumPopcorn;
+            else if (stateRoll == 6) vf.laws |= VacuumGameOfLife;
 
-        if ((rng_() % 100U) < 25U) vf.laws |= VacuumScrambledPhases;
-        const int heatRoll = int(rng_() % 6U);
-        if (heatRoll == 0) vf.laws |= VacuumInvertedHeat;
-        else if (heatRoll == 1) vf.laws |= VacuumHeatDiode;
+            if ((rng_() % 100U) < 25U) vf.laws |= VacuumScrambledPhases;
+            const int heatRoll = int(rng_() % 6U);
+            if (heatRoll == 0) vf.laws |= VacuumInvertedHeat;
+            else if (heatRoll == 1) vf.laws |= VacuumHeatDiode;
 
-        const int elemRoll = int(rng_() % 5U);
-        if (elemRoll == 0) vf.laws |= VacuumElementRemap;
-        else if (elemRoll == 1) vf.laws |= VacuumElementDrift;
+            const int elemRoll = int(rng_() % 5U);
+            if (elemRoll == 0) vf.laws |= VacuumElementRemap;
+            else if (elemRoll == 1) vf.laws |= VacuumElementDrift;
 
-        const int timeRoll = int(rng_() % 6U);
-        if (timeRoll == 0) vf.laws |= VacuumSlowMo;
-        else if (timeRoll == 1) vf.laws |= VacuumFastMo;
+            const int timeRoll = int(rng_() % 6U);
+            if (timeRoll == 0) vf.laws |= VacuumSlowMo;
+            else if (timeRoll == 1) vf.laws |= VacuumFastMo;
 
-        const int optRoll = int(rng_() % 6U);
-        if (optRoll == 0) vf.laws |= VacuumPhotonShift;
-        else if (optRoll == 1) vf.laws |= VacuumLiquidLight;
-        if ((rng_() % 100U) < 20U) vf.laws |= VacuumSnowglobe;
+            const int optRoll = int(rng_() % 6U);
+            if (optRoll == 0) vf.laws |= VacuumPhotonShift;
+            else if (optRoll == 1) vf.laws |= VacuumLiquidLight;
+            if ((rng_() % 100U) < 20U) vf.laws |= VacuumSnowglobe;
 
-        const int visRoll = int(rng_() % 7U);
-        if (visRoll == 0) vf.laws |= VacuumInvertColors;
-        else if (visRoll == 1) vf.laws |= VacuumCirclePixels;
-        else if (visRoll == 2) vf.laws |= VacuumRainbow;
+            const int visRoll = int(rng_() % 7U);
+            if (visRoll == 0) vf.laws |= VacuumInvertColors;
+            else if (visRoll == 1) vf.laws |= VacuumCirclePixels;
+            else if (visRoll == 2) vf.laws |= VacuumRainbow;
 
-        if ((rng_() % 100U) < 20U) vf.laws |= VacuumTurbulence;
-        if ((rng_() % 100U) < 18U) vf.laws |= VacuumSpontaneousLife;
+            if ((rng_() % 100U) < 20U) vf.laws |= VacuumTurbulence;
+            if ((rng_() % 100U) < 18U) vf.laws |= VacuumSpontaneousLife;
+            if ((rng_() % 100U) < 20U) vf.laws |= VacuumColorSort;
 
-        // Ensure 2+ active laws so every bubble feels dramatic!
-        if (std::popcount(vf.laws) < 2) {
-            if (!(vf.laws & (VacuumInvertedGravity | VacuumVortexGravity | VacuumSquareGravity |
-                             VacuumQuadrupoleGravity | VacuumSpringGravity | VacuumCheckerGravity | VacuumZeroGravity)))
-                vf.laws |= VacuumVortexGravity;
-            if (std::popcount(vf.laws) < 2) vf.laws |= VacuumElementDrift;
+            // Ensure 2+ active laws so every bubble feels dramatic!
+            if (std::popcount(vf.laws) < 2) {
+                if (!(vf.laws & (VacuumInvertedGravity | VacuumVortexGravity | VacuumSquareGravity |
+                                 VacuumQuadrupoleGravity | VacuumSpringGravity | VacuumCheckerGravity | VacuumZeroGravity)))
+                    vf.laws |= VacuumVortexGravity;
+                if (std::popcount(vf.laws) < 2) vf.laws |= VacuumElementDrift;
+            }
         }
         vacuumFields_.push_back(vf);
         planetoid_.grid.wakeField({x, y}, 32.0f);
@@ -1184,6 +1196,7 @@ void Simulation::updateMaterial(ParticleHandle handle, Particle& particle) {
     const VacuumField* vField = nullptr;
     if (!vacuumFields_.empty()) {
         vLaws = vacuumLawsAt(particle.x() + 0.5f, particle.y() + 0.5f, &vField);
+        if ((vLaws & VacuumGameOfLife) && !isFreeGas(particle)) return;
         if (vLaws & VacuumSlowMo) {
             if (((tickCount_ + particle.visualSeed) & 3U) != 0U) return;
         }
@@ -1978,6 +1991,10 @@ void Simulation::applyVacuumGravity(FieldSample& s, float wx, float wy) const {
     const VacuumField* vf = nullptr;
     const std::uint32_t vl = vacuumLawsAt(wx, wy, &vf);
     if (vl == 0) return;
+    if (vl & (VacuumZeroGravity | VacuumGameOfLife)) {
+        s.x = 0.0f; s.y = 0.0f; s.strength = 0.0f;
+        return;
+    }
     if (vl & VacuumInvertedGravity) {
         s.x = -s.x; s.y = -s.y; s.potential = -s.potential;
     } else if (vl & VacuumVortexGravity) {
@@ -2007,8 +2024,6 @@ void Simulation::applyVacuumGravity(FieldSample& s, float wx, float wy) const {
         // 16x16 checkerboard gravity sign flip -> floating polka-dot droplets!
         const bool flip = (((int(std::floor(wx)) >> 4) ^ (int(std::floor(wy)) >> 4)) & 1) != 0;
         if (flip) { s.x = -s.x; s.y = -s.y; s.potential = -s.potential; }
-    } else if (vl & VacuumZeroGravity) {
-        s.x = 0.0f; s.y = 0.0f; s.strength = 0.0f;
     }
 }
 
@@ -2047,6 +2062,7 @@ std::string Simulation::vacuumLawsLabel(std::uint32_t laws) {
     if (laws & VacuumRainbow)           add("Rainbow-Tint");
     if (laws & VacuumTurbulence)        add("Turbulence");
     if (laws & VacuumSpontaneousLife)   add("Auto-Garden");
+    if (laws & VacuumColorSort)         add("Color-Sort");
     return out.empty() ? "None" : out;
 }
 
@@ -2267,6 +2283,51 @@ void Simulation::updateVacuumFields() {
                     spawn(wildSeeds[rng_() % std::size(wildSeeds)], sx, sy);
                 }
             }
+        }
+
+        // Color-Sort: comb-sort pixels along the seed's random axis (sortDx, sortDy)
+        // so mixed terrain rapidly organizes into crisp rainbow/luminance bands!
+        if (vf.laws & VacuumColorSort) {
+            static constexpr int CombSteps[5] = {8, 4, 2, 1, 1};
+            const int step = CombSteps[tickCount_ % 5ULL];
+            const int ox = vf.sortDx * step;
+            const int oy = vf.sortDy * step;
+            const float rMax = vf.radius;
+            const float rMax2 = rMax * rMax;
+            const auto& handles = particles_.activeHandles();
+            const std::size_t nHandles = handles.size();
+            const std::size_t stride = (nHandles > 12000) ? 4 : 1;
+            const std::size_t start = static_cast<std::size_t>(tickCount_ % stride);
+            int swaps = 0;
+            for (std::size_t idx = start; idx < nHandles && swaps < 2000; idx += stride) {
+                const ParticleHandle h1 = handles[idx];
+                if (!h1 || h1 == vf.handle) continue;
+                const auto* a = particles_.get(h1);
+                if (!a) continue;
+                const int sx = a->x(), sy = a->y();
+                const float adx = float(sx - vf.x), ady = float(sy - vf.y);
+                if (adx * adx + ady * ady > rMax2) continue;
+                if (isSolid(a->material) || a->solidGroup != 0 || isFreeGas(*a) ||
+                    a->lifeId != 0 || a->membraneId != 0 ||
+                    a->material == Material::BlackHole || a->material == Material::WhiteHole ||
+                    a->material == Material::VacuumSeed) continue;
+                const int nx = sx + ox, ny = sy + oy;
+                if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                const float ndx = float(nx - vf.x), ndy = float(ny - vf.y);
+                if (ndx * ndx + ndy * ndy > rMax2) continue;
+                const ParticleHandle h2 = planetoid_.grid.at(nx, ny);
+                if (!h2 || h2 == h1 || h2 == vf.handle) continue;
+                const auto* b = particles_.get(h2);
+                if (!b || a->material == b->material) continue;
+                if (isSolid(b->material) || b->solidGroup != 0 || isFreeGas(*b) ||
+                    b->lifeId != 0 || b->membraneId != 0 ||
+                    b->material == Material::BlackHole || b->material == Material::WhiteHole ||
+                    b->material == Material::VacuumSeed) continue;
+                if (materialColorSortKey(a->material) > materialColorSortKey(b->material)) {
+                    if (swapParticles(h1, h2)) ++swaps;
+                }
+            }
+            if (swaps > 0) ++visualRevision_;
         }
     }
     if (prune) {

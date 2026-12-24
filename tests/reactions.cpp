@@ -1792,6 +1792,56 @@ int main() {
             if (const auto* p = sGol.particles().get(h); p && p->material == Material::Iron) ++ironGol;
         }
         CHECK(ironGol == 3);
+
+        // (g) Explicit defaultVacuumLaws applies chosen rules on spawn; 0 rolls random rules!
+        Simulation sSel(96, 96);
+        sSel.clearSpace();
+        sSel.setSeed(426);
+        const std::uint32_t chosen = Simulation::VacuumPopcorn | Simulation::VacuumRainbow;
+        sSel.setDefaultVacuumLaws(chosen);
+        CHECK(sSel.spawn(Material::VacuumSeed, 40, 48));
+        CHECK(sSel.vacuumFields().size() == 1);
+        CHECK(sSel.vacuumFields()[0].laws == chosen);
+        sSel.setDefaultVacuumLaws(0);
+        CHECK(sSel.spawn(Material::VacuumSeed, 56, 48));
+        CHECK(sSel.vacuumFields().size() == 2);
+        CHECK(sSel.vacuumFields()[1].laws != 0U);
+
+        // (h) Color-Sort rapidly sorts a realistic 7-color planetoid inside a 120px bubble!
+        Simulation sCs(160, 160);
+        sCs.clearSpace();
+        sCs.setSeed(427);
+        sCs.setRadiationEnabled(false);
+        static constexpr Material rainbowMats[] = {
+            Material::Basalt, Material::Rust, Material::Sand, Material::Leaf, Material::Water, Material::Iridium, Material::Quartz
+        };
+        for (int dy = -16; dy <= 16; ++dy) {
+            for (int dx = -16; dx <= 16; ++dx) {
+                if (dx * dx + dy * dy <= 256) {
+                    const int idx = ((dx * 7 + dy * 13) % 7 + 7) % 7;
+                    sCs.spawn(rainbowMats[idx], 80 + dx, 80 + dy);
+                }
+            }
+        }
+        CHECK(sCs.spawnVacuumSeed(80, 48, 120.0f, false, Simulation::VacuumColorSort));
+        const int sdx = sCs.vacuumFields()[0].sortDx;
+        const int sdy = sCs.vacuumFields()[0].sortDy;
+        for (int t = 0; t < 90; ++t) sCs.step();
+        // Verify all 7 color bands are strictly ordered along (sdx, sdy)!
+        double prevAvg = -1e9;
+        for (Material m : rainbowMats) {
+            double sum = 0.0; int n = 0;
+            for (auto h : sCs.particles().activeHandles()) {
+                if (const auto* p = sCs.particles().get(h); p && p->material == m) {
+                    sum += double((p->x() - 80) * sdx + (p->y() - 80) * sdy);
+                    ++n;
+                }
+            }
+            CHECK(n > 50);
+            const double avg = sum / double(n);
+            CHECK(avg > prevAvg + 1.5);
+            prevAvg = avg;
+        }
     }
 
     std::cout << "All 42 reaction system checks passed!\n";

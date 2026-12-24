@@ -2,6 +2,13 @@
 
 ## 0.31 Whimsical Interplanetary Space
 
+### 0.31.8
+- **False Vacuum Decay Law Selector, GoL Override, & Color-Sort** (`src/Types.hpp`, `src/Simulation.hpp`, `src/Simulation.cpp`, `src/Density.cpp`, `src/ToolEditor.hpp`, `src/Palette.hpp`, `src/main.cpp`):
+  - Expanded the Shift-click dispenser menu for `VACUUM SEED 86` with a 3-column checklist of all **30 Vacuum Laws** plus a `CLEAR (RAND)` button.
+  - Leaving all checkboxes unchecked keeps spawns fully randomized as before; checking specific laws applies that exact combination on spawn while keeping internal sub-parameters (remap tables, heat diode direction, drift direction, color-sort axis, etc.) randomized.
+  - **`Game-Of-Life`** now cleanly overrides gravity, falling, solid-cluster drift, and debris motion inside the bubble so cellular automata patterns evolve undisturbed.
+  - **`Color-Sort`** (`VacuumColorSort`): Pixels inside the bubble sort themselves by perceptual color (dark neutrals → rainbow HSV hue → light neutrals) along a per-seed random 8-way axis, pausing normal density stratification inside the bubble so crisp color bands form.
+
 ### 0.31.7
 - **8 More False Vacuum Decay Laws** (`src/Simulation.hpp`, `src/Simulation.cpp`, `src/Orbits.cpp`, `src/main.cpp`):
   - **`Elem-Drift`**: Unstable elements stochastically decay (`-1`) or ascend (`+1`) element IDs over time (skipping `Adamantite`, `Grail`, `Chronite`, singularities, and `VacuumSeed`).

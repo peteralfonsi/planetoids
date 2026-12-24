@@ -730,6 +730,98 @@ inline int clampLiquidSearchDistance(int distance) {
     return std::clamp(distance, 0, MaxLiquidSearchDistance);
 }
 
+// Smooth perceptual color sort key in [0, 1000] for VacuumColorSort:
+// dark neutrals -> [0, 100), chromatic rainbow by HSV hue -> [100, 900), light neutrals -> [900, 1000].
+inline float materialColorSortKey(Material m) {
+    auto rgbKey = [](int r, int g, int b) -> float {
+        const float rf = float(r) / 255.0f;
+        const float gf = float(g) / 255.0f;
+        const float bf = float(b) / 255.0f;
+        const float cmax = std::max({rf, gf, bf});
+        const float cmin = std::min({rf, gf, bf});
+        const float d = cmax - cmin;
+        const float sat = (cmax > 1e-4f) ? (d / cmax) : 0.0f;
+        if (sat < 0.14f) {
+            return (cmax < 0.5f) ? (cmax * 190.0f) : (900.0f + (cmax - 0.5f) * 200.0f);
+        }
+        float h = 0.0f;
+        if (d > 1e-4f) {
+            if (cmax == rf) h = std::fmod((gf - bf) / d + 6.0f, 6.0f);
+            else if (cmax == gf) h = (bf - rf) / d + 2.0f;
+            else h = (rf - gf) / d + 4.0f;
+        }
+        return 100.0f + (h / 6.0f) * 800.0f;
+    };
+    switch (m) {
+        // Dark neutrals & blacks
+        case Material::Soot: case Material::Obsidian: case Material::FrozenOil:
+        case Material::Oil: case Material::BlackPetal: case Material::BlackDaisySeed:
+            return rgbKey(32, 30, 36);
+        case Material::Carbon: case Material::Basalt:
+            return rgbKey(56, 56, 62);
+        case Material::Lead: case Material::Iron:
+            return rgbKey(88, 92, 102);
+        case Material::Granite: case Material::Pumice: case Material::CosmicDust:
+            return rgbKey(132, 134, 140);
+        case Material::Glass: case Material::Quartz: case Material::Mirror:
+        case Material::Mercury: case Material::FrozenMercury: case Material::Platinum:
+        case Material::Anar:
+            return rgbKey(208, 214, 224);
+        case Material::Salt: case Material::DryIce: case Material::Bone:
+        case Material::WhitePetal: case Material::WhiteDaisySeed: case Material::Soap:
+        case Material::FrozenSoap:
+            return rgbKey(242, 240, 232);
+        // Reds & pinks
+        case Material::Calorite: case Material::Quake: case Material::Rust:
+        case Material::RedFlowerSeed: case Material::Lava:
+        case Material::Meat: case Material::MoltenIron: case Material::MoltenLead:
+            return rgbKey(214, 58, 42);
+        case Material::FlowerPetal: case Material::FleshSeed:
+        case Material::BurrowerEgg: case Material::CoreSpore:
+            return rgbKey(230, 96, 138);
+        // Oranges & browns
+        case Material::Soil: case Material::Wood: case Material::Clay: case Material::Slurry:
+        case Material::Rot: case Material::Thermite: case Material::OrangeFlowerSeed:
+        case Material::TreeSeed: case Material::MethanSpore:
+        case Material::ThermoSpore: case Material::Fuse:
+            return rgbKey(196, 118, 48);
+        // Yellows & golds
+        case Material::Sand: case Material::Sandstone: case Material::Gold:
+        case Material::MoltenGold: case Material::Sulfur: case Material::MoltenSulfur:
+        case Material::Bomb: case Material::Glue: case Material::FrozenGlue:
+        case Material::Sponge: case Material::YellowFlowerSeed:
+        case Material::Spaghetti: case Material::Fungus: case Material::YeastSpore:
+            return rgbKey(232, 204, 62);
+        // Greens
+        case Material::Leaf: case Material::Olivine: case Material::GrassSeed:
+        case Material::MossSeed: case Material::KelpSeed: case Material::VineSeed:
+        case Material::GreenFlowerSeed: case Material::SulfuricAcid:
+        case Material::FrozenAcid: case Material::Nitroglycerin: case Material::Phosphor:
+        case Material::MoltenPhosphor: case Material::Bremsstrahlite: case Material::Strangelet:
+        case Material::Gallium: case Material::MoltenGallium: case Material::MoldSpore:
+        case Material::SerpSpore: case Material::PodSeed: case Material::BalloonSpore:
+        case Material::PlastSpore:
+            return rgbKey(76, 198, 72);
+        // Cyans & light blues
+        case Material::Ice: case Material::Cryolite: case Material::Frost:
+        case Material::Brine: case Material::Ethanol: case Material::FrozenEthanol:
+        case Material::CryoSpore: case Material::Grail: case Material::MoltenGrail:
+            return rgbKey(72, 206, 232);
+        // Blues
+        case Material::Water: case Material::BlueFlowerSeed:
+        case Material::Osmium: case Material::Chronite: case Material::Antisand:
+            return rgbKey(52, 112, 234);
+        // Purples & magentas
+        case Material::Nova: case Material::PurpleFlowerSeed:
+        case Material::Spore: case Material::Iridium: case Material::MoltenIridium:
+        case Material::Glitter: case Material::Plastic: case Material::Antiwater:
+        case Material::Antihydrogen:
+            return rgbKey(178, 72, 228);
+        default:
+            return 100.0f + float((static_cast<int>(m) * 47) % 800);
+    }
+}
+
 // A packed, generation-counted handle. Zero is reserved for an empty grid cell.
 // Low 32 bits store (slot + 1); high 32 bits store the slot generation.
 using ParticleHandle = std::uint64_t;
