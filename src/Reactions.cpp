@@ -541,7 +541,7 @@ const std::array<ReactionRule, RxCount>& makeReactionTable() {
             .id = RxWaterSootSlurry,
             .name = "Soot + Water -> Slurry",
             .primary = Material::Soot,
-            .chancePerMille = 75,
+            .chancePerMille = 35,
             .primaryOutcome = { .kind = ReactionOutcomeKind::Transform, .matA = Material::Slurry, .detachFused = true },
             .reagent1 = {
                 .match = ReagentMatch::Exact, .material = Material::Water, .radius = 1,
@@ -939,6 +939,168 @@ const std::array<ReactionRule, RxCount>& makeReactionTable() {
             },
         };
 
+        // --- Volcanic outgassing & hydrothermal reactions ---
+        // Carbonate thermal decomposition: hot Lava + Limestone -> CO2 + volatile eruption pulse
+        t[RxVolcanicLimestoneCO2] = ReactionRule{
+            .id = RxVolcanicLimestoneCO2,
+            .name = "Volcanic Limestone -> CO2",
+            .primary = Material::Lava,
+            .minTemp = 1250.0f,
+            .chancePerMille = 4,
+            .primaryOutcome = { .kind = ReactionOutcomeKind::Keep, .pressurePulse = 5.0f },
+            .reagent1 = {
+                .match = ReagentMatch::Exact,
+                .material = Material::Limestone,
+                .radius = 1,
+                .outcome = {
+                    .kind = ReactionOutcomeKind::Transform,
+                    .matA = Material::CO2,
+                    .minTemp = 600.0f,
+                    .detachFused = true,
+                },
+            },
+        };
+        // Deep crustal carbonate outgassing: very hot Lava + Granite -> trace CO2
+        t[RxVolcanicMantleCO2] = ReactionRule{
+            .id = RxVolcanicMantleCO2,
+            .name = "Volcanic Granite -> CO2",
+            .primary = Material::Lava,
+            .minTemp = 1500.0f,
+            .chancePerMille = 1,
+            .primaryOutcome = { .kind = ReactionOutcomeKind::Keep, .pressurePulse = 0.4f },
+            .reagent1 = {
+                .match = ReagentMatch::Exact,
+                .material = Material::Granite,
+                .radius = 1,
+                .outcome = {
+                    .kind = ReactionOutcomeKind::Transform,
+                    .matA = Material::CO2,
+                    .minTemp = 650.0f,
+                    .detachFused = true,
+                },
+            },
+        };
+        // Hydrous mineral dehydration: hot Lava + Clay -> Steam + phreatomagmatic pulse
+        t[RxVolcanicClaySteam] = ReactionRule{
+            .id = RxVolcanicClaySteam,
+            .name = "Volcanic Clay -> Steam",
+            .primary = Material::Lava,
+            .minTemp = 1220.0f,
+            .chancePerMille = 4,
+            .primaryOutcome = { .kind = ReactionOutcomeKind::Keep, .pressurePulse = 5.0f },
+            .reagent1 = {
+                .match = ReagentMatch::Exact,
+                .material = Material::Clay,
+                .radius = 1,
+                .outcome = {
+                    .kind = ReactionOutcomeKind::Transform,
+                    .matA = Material::Steam,
+                    .minTemp = 350.0f,
+                    .detachFused = true,
+                },
+            },
+        };
+        // Wet sediment flashing: hot Lava + Slurry -> Steam + phreatomagmatic pulse
+        t[RxVolcanicSlurrySteam] = ReactionRule{
+            .id = RxVolcanicSlurrySteam,
+            .name = "Volcanic Slurry -> Steam",
+            .primary = Material::Lava,
+            .minTemp = 1220.0f,
+            .chancePerMille = 5,
+            .primaryOutcome = { .kind = ReactionOutcomeKind::Keep, .pressurePulse = 5.0f },
+            .reagent1 = {
+                .match = ReagentMatch::Exact,
+                .material = Material::Slurry,
+                .radius = 1,
+                .outcome = {
+                    .kind = ReactionOutcomeKind::Transform,
+                    .matA = Material::Steam,
+                    .minTemp = 350.0f,
+                    .detachFused = true,
+                },
+            },
+        };
+        // Magmatic sulfide exsolution: very hot Lava + Basalt -> GaseousSulfur (condenses to Sulfur on slopes!)
+        t[RxVolcanicSulfur] = ReactionRule{
+            .id = RxVolcanicSulfur,
+            .name = "Volcanic Basalt -> GaseousSulfur",
+            .primary = Material::Lava,
+            .minTemp = 1400.0f,
+            .chancePerMille = 10,
+            .primaryOutcome = { .kind = ReactionOutcomeKind::Keep, .pressurePulse = 3.0f },
+            .reagent1 = {
+                .match = ReagentMatch::Exact,
+                .material = Material::Basalt,
+                .radius = 1,
+                .outcome = {
+                    .kind = ReactionOutcomeKind::Transform,
+                    .matA = Material::GaseousSulfur,
+                    .minTemp = 600.0f,
+                    .detachFused = true,
+                },
+            },
+        };
+        // Explosive froth quenching: cooling Lava + Steam -> buoyant Pumice
+        t[RxVolcanicPumice] = ReactionRule{
+            .id = RxVolcanicPumice,
+            .name = "Volcanic Lava + Steam -> Pumice",
+            .primary = Material::Lava,
+            .minTemp = 1150.0f,
+            .maxTemp = 1380.0f,
+            .chancePerMille = 18,
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::Transform,
+                .matA = Material::Pumice,
+                .deltaTemp = -220.0f,
+                .pressurePulse = 0.8f,
+            },
+            .reagent1 = {
+                .match = ReagentMatch::Exact,
+                .material = Material::Steam,
+                .radius = 1,
+                .outcome = { .kind = ReactionOutcomeKind::Keep },
+            },
+        };
+        // Volcanic ash puff (0.32.2): hot Lava + Steam -> Soot (conserves mass by transforming Lava)
+        t[RxVolcanicAsh] = ReactionRule{
+            .id = RxVolcanicAsh,
+            .name = "Volcanic Lava + Steam -> Ash (Soot)",
+            .primary = Material::Lava,
+            .minTemp = 1200.0f,
+            .chancePerMille = 7,
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::Transform,
+                .matA = Material::Soot,
+                .deltaTemp = -180.0f,
+                .pressurePulse = 3.5f,
+            },
+            .reagent1 = {
+                .match = ReagentMatch::Exact,
+                .material = Material::Steam,
+                .radius = 1,
+                .outcome = { .kind = ReactionOutcomeKind::Keep },
+            },
+        };
+        // Volcanic fertility (0.32.2): Soot weathered by liquid Water -> fertile Soil!
+        t[RxSootFertilize] = ReactionRule{
+            .id = RxSootFertilize,
+            .name = "Ash Weathering: Soot + Water -> Soil",
+            .primary = Material::Soot,
+            .maxTemp = 95.0f,
+            .chancePerMille = 40,
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::Transform,
+                .matA = Material::Soil,
+                .detachFused = true,
+            },
+            .reagent1 = {
+                .match = ReagentMatch::Exact,
+                .material = Material::Water,
+                .radius = 1,
+                .outcome = { .kind = ReactionOutcomeKind::Keep },
+            },
+        };
+
         return t;
     }();
     return table;
@@ -1303,7 +1465,7 @@ bool Simulation::applyReactionOutcome(ParticleHandle handle, Particle& particle,
 }
 
 bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle) {
-    const float ts = hasChronite() ? timeScaleAt(particle.x(), particle.y()) : 1.0f;
+    const float ts = hasChronite() ? timeScaleAt(particle.x(), particle.y(), false) : 1.0f;
     // 1. Handle any armed/pending countdown reaction first
     if (particle.pendingReaction >= 0) {
         const ReactionRule* pendingRule = reactionById(particle.pendingReaction);

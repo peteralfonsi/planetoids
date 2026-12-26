@@ -50,6 +50,9 @@ public:
     PressureGrid(int worldWidth, int worldHeight);
 
     void clear();
+    void setTrappedSubsurface(bool enabled) { trappedSubsurface_ = enabled; }
+    bool trappedSubsurface() const { return trappedSubsurface_; }
+    void shiftConfinedRegion(int oldCx, int oldCy, int radius, int dgx, int dgy);
     void addPressure(int wx, int wy, float delta);
     void addVelocity(int wx, int wy, float dvx, float dvy);
     PressureSample sample(int wx, int wy) const {
@@ -104,6 +107,7 @@ private:
     std::vector<std::size_t> active_;
     std::vector<BlastCell> blastCells_;
     bool anyWave_ = false;
+    bool trappedSubsurface_ = false;
     int calmRefreshTicks_ = 0;
 
     bool inWorld(int wx, int wy) const {

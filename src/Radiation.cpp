@@ -327,10 +327,16 @@ void Simulation::emitRadiation() {
                     const double available = cap * kelvin;
                     double expected = sigma * t2 * t2 * localScale;
                     // For large time multipliers on hot pixels, integrate the exact
-                    // Stefan-Boltzmann ODE C*dT/dt = -sigma*T^4 so energy never overshoots.
+                    // Stefan-Boltzmann ODE C*dT/dt = -sigma*T^4 so energy never overshoots,
+                    // and cap single-tick packet energy at 5% of available thermal energy
+                    // so high-Chronite eruptions cannot dump monster packets that spike
+                    // low-heat-capacity gas pixels into a runaway UV supernova.
                     if (localScale > 1.0 && expected > 0.02 * available) {
                         const double tNext = std::cbrt(1.0 / (1.0 / (t2 * kelvin) + 3.0 * sigma * localScale / cap));
                         expected = cap * std::max(0.0, kelvin - tNext);
+                    }
+                    if (ts > 10.0 && expected > 0.05 * available) {
+                        expected = 0.05 * available;
                     }
                     // Ensure chance is high enough that emitted packet energy (expected/chance)
                     // never gets truncated by the pixel's available thermal energy.
@@ -365,7 +371,8 @@ void Simulation::emitRadiation() {
                     // wavelength. This preserves both the number spectrum and E = k/lambda.
                     const double meanEnergy = PhotonEnergyWavelength * meanX * kelvin / hcOverK;
                     double weight = (expected / chance) / meanEnergy;
-                    weight = std::min(weight, available / individual);
+                    const double maxPacketE = (ts > 10.0) ? (0.08 * available) : available;
+                    weight = std::min(weight, maxPacketE / individual);
                     const double energy = weight * individual;
                     // Account for the representable float temperature change, so rounding
                     // cannot create photon energy when a very small change rounds away.
@@ -373,7 +380,49 @@ void Simulation::emitRadiation() {
                     weight = (double(p->temperature) - cooled) * cap / individual;
                     if (weight > 0 && spawnPhoton(px + d.x, py + d.y, dirCos * settings_.photonSpeed,
                                                   dirSin * settings_.photonSpeed, wavelength, weight)) {
-                        p->temperature = cooled;
+                        const int coolR = settings_.surfaceCoolingRadius;
+                        if (coolR > 0 && !allGas && !isFreeGas(*p)) {
+                            const float baseT = p->temperature;
+                            const double totalE = weight * individual;
+                            const int r2Max = coolR * coolR;
+                            struct CoolCand { Particle* q; double cap; };
+                            thread_local std::vector<CoolCand> cands;
+                            cands.clear();
+                            double sumCap = cap;
+                            for (int ndy = -coolR; ndy <= coolR; ++ndy) {
+                                for (int ndx = -coolR; ndx <= coolR; ++ndx) {
+                                    if ((ndx == 0 && ndy == 0) || ndx * ndx + ndy * ndy > r2Max) continue;
+                                    const int qx = px + ndx, qy = py + ndy;
+                                    if (!planetoid_.grid.inBounds(qx, qy)) continue;
+                                    auto* q = particles_.get(planetoid_.grid.at(qx, qy));
+                                    if (!q || isFreeGas(*q) || q->temperature < baseT ||
+                                        q->material == Material::Cryolite || q->material == Material::Brimstone ||
+                                        q->material == Material::Calorite) continue;
+                                    const double qc = capacity(*q);
+                                    cands.push_back({q, qc});
+                                    sumCap += qc;
+                                }
+                            }
+                            double remE = totalE;
+                            const double shareDT = totalE / sumCap;
+                            for (const auto& c : cands) {
+                                // Never cool a neighbor below the emitter's pre-emission temperature!
+                                const double maxDT = std::max(0.0, double(c.q->temperature) - double(baseT));
+                                const double dT = std::min(shareDT, maxDT);
+                                if (dT > 0.0) {
+                                    const float nextT = std::max(MinTemperature, float(double(c.q->temperature) - dT));
+                                    const double taken = (double(c.q->temperature) - double(nextT)) * c.cap;
+                                    c.q->temperature = nextT;
+                                    remE -= taken;
+                                    planetoid_.grid.markThermalDirty(c.q->x(), c.q->y(), c.q->owner);
+                                }
+                            }
+                            if (remE > 0.0) {
+                                p->temperature = std::max(MinTemperature, float(double(baseT) - remE / cap));
+                            }
+                        } else {
+                            p->temperature = cooled;
+                        }
                         ++thermalRevision_;
                         thermalActive_ = true;
                         planetoid_.grid.markThermalDirty(px, py, p->owner);
@@ -476,6 +525,9 @@ void Simulation::emitRadiation() {
                         const double tNext = std::cbrt(1.0 / (1.0 / (t2 * kelvin) + 3.0 * sigma * localScale / cap));
                         expected = cap * std::max(0.0, kelvin - tNext);
                     }
+                    if (ts > 10.0 && expected > 0.05 * available) {
+                        expected = 0.05 * available;
+                    }
                     if (ts > 1.0 && available > 0.0) {
                         chance = std::max(chance, std::min(1.0, expected / (0.25 * available)));
                     }
@@ -505,7 +557,8 @@ void Simulation::emitRadiation() {
                     const double individual = PhotonEnergyWavelength / wavelength;
                     const double meanEnergy = PhotonEnergyWavelength * meanX * kelvin / hcOverK;
                     double weight = (expected / chance) / meanEnergy;
-                    weight = std::min(weight, available / individual);
+                    const double maxPacketE = (ts > 10.0) ? (0.08 * available) : available;
+                    weight = std::min(weight, maxPacketE / individual);
                     const double energy = weight * individual;
                     const float cooled = float(double(p->temperature) - energy / cap);
                     weight = (double(p->temperature) - cooled) * cap / individual;
@@ -526,7 +579,49 @@ void Simulation::emitRadiation() {
             if (photons_.size() >= MaxPhotonPixels) break;
             if (spawnPhoton(e.sx, e.sy, e.vx, e.vy, e.wavelength, e.weight)) {
                 if (auto* p = particles_.get(e.handle)) {
-                    p->temperature = e.cooled;
+                    const int coolR = settings_.surfaceCoolingRadius;
+                    if (coolR > 0 && !isFreeGas(*p)) {
+                        const float baseT = p->temperature;
+                        const double capP = capacity(*p);
+                        const double totalE = e.weight * (PhotonEnergyWavelength / e.wavelength);
+                        const int r2Max = coolR * coolR;
+                        struct CoolCand { Particle* q; double cap; };
+                        thread_local std::vector<CoolCand> cands;
+                        cands.clear();
+                        double sumCap = capP;
+                        for (int ndy = -coolR; ndy <= coolR; ++ndy) {
+                            for (int ndx = -coolR; ndx <= coolR; ++ndx) {
+                                if ((ndx == 0 && ndy == 0) || ndx * ndx + ndy * ndy > r2Max) continue;
+                                const int qx = e.px + ndx, qy = e.py + ndy;
+                                if (!planetoid_.grid.inBounds(qx, qy)) continue;
+                                auto* q = particles_.get(planetoid_.grid.at(qx, qy));
+                                if (!q || isFreeGas(*q) || q->temperature < baseT ||
+                                    q->material == Material::Cryolite || q->material == Material::Brimstone ||
+                                    q->material == Material::Calorite) continue;
+                                const double qc = capacity(*q);
+                                cands.push_back({q, qc});
+                                sumCap += qc;
+                            }
+                        }
+                        double remE = totalE;
+                        const double shareDT = totalE / sumCap;
+                        for (const auto& c : cands) {
+                            const double maxDT = std::max(0.0, double(c.q->temperature) - double(baseT));
+                            const double dT = std::min(shareDT, maxDT);
+                            if (dT > 0.0) {
+                                const float nextT = std::max(MinTemperature, float(double(c.q->temperature) - dT));
+                                const double taken = (double(c.q->temperature) - double(nextT)) * c.cap;
+                                c.q->temperature = nextT;
+                                remE -= taken;
+                                planetoid_.grid.markThermalDirty(c.q->x(), c.q->y(), c.q->owner);
+                            }
+                        }
+                        if (remE > 0.0) {
+                            p->temperature = std::max(MinTemperature, float(double(baseT) - remE / capP));
+                        }
+                    } else {
+                        p->temperature = e.cooled;
+                    }
                     ++thermalRevision_;
                     thermalActive_ = true;
                     planetoid_.grid.markThermalDirty(e.px, e.py, p->owner);
@@ -992,12 +1087,18 @@ void Simulation::advanceRadiation() {
                             case Material::Antiwater:
                             case Material::Antihydrogen:
                             case Material::Chronite:        allowProb = 0.01;  break;
-                            case Material::Bremsstrahlite:  allowProb = 0.02;  break;
+                            case Material::Bremsstrahlite:
+                            case Material::Brimstone:         allowProb = 0.02;  break;
                             case Material::Cryolite:
                             case Material::Calorite:        allowProb = 0.05;  break;
+                            case Material::Dest:            allowProb = 0.05;  break;
                             case Material::Bomb:
                             case Material::Nova:
-                            case Material::Frost:           allowProb = 0.50;  break;
+                            case Material::Frost:
+                            case Material::Fireworks:
+                            case Material::ChaffBomb:
+                            case Material::Cluster:
+                            case Material::Flashbang:       allowProb = 0.50;  break;
                             default:                        allowProb = 1.0;   break;
                         }
                         if (allowProb >= 1.0 || (allowProb > 0.0 && nextUnit() < allowProb)) {
@@ -1020,6 +1121,9 @@ void Simulation::advanceRadiation() {
                             } else if (targetMat == Material::CosmicDust) {
                                 matter->aux0 = std::uniform_int_distribution<int>(1, 4200)(radiationRng_);
                                 radioactiveHandles_.push_back(mh);
+                            } else if (targetMat == Material::Brimstone) {
+                                matter->aux0 = std::uniform_int_distribution<int>(60, brimstonePressureInterval_)(radiationRng_);
+                                brimstoneHandles_.push_back(mh);
                             } else if (targetMat == Material::Bremsstrahlite) {
                                 matter->countdown = std::uniform_int_distribution<int>(100, 300)(radiationRng_);
                                 matter->aux0 = std::uniform_int_distribution<int>(40, 120)(radiationRng_);
@@ -1100,6 +1204,19 @@ void Simulation::advanceRadiation() {
                 stopped = true;
                 break;
             }
+            // Reflective metallic Chaff foil: scatters incoming photons in random directions!
+            if (matter->material == Material::Chaff && nextUnit() < 0.85) {
+                const double speed = std::max(0.5, std::hypot(double(p.vx), double(p.vy)));
+                const double ang = nextUnit() * 6.283185307179586;
+                const double dxOut = std::cos(ang), dyOut = std::sin(ang);
+                p.vx = float(dxOut * speed);
+                p.vy = float(dyOut * speed);
+                p.x = float((x + 0.5) + dxOut * 1.15);
+                p.y = float((y + 0.5) + dyOut * 1.15);
+                pushTrail(p, p.x, p.y);
+                stopped = true;
+                break;
+            }
             // Tunable Phosphor: absorbs photons lower-energy than its configured wavelength
             // (p.wavelength > emitWl) and immediately emits a photon at emitWl with emitWeight
             // once enough energy has accumulated!
@@ -1137,7 +1254,14 @@ void Simulation::advanceRadiation() {
                     break;
                 }
             }
-            const auto optics=opticalProperties(matter->material);
+            auto optics=opticalProperties(matter->material);
+            // Greenhouse gases (CO2, Methane, Steam) selectively absorb outgoing thermal infrared
+            // (>= 2000 nm) while staying transparent to incoming visible/near-IR starlight!
+            if (p.wavelength >= 2000.0f) {
+                if (matter->material == Material::CO2)          { optics.transmission = 0.72f; optics.scattering = 0.04f; }
+                else if (matter->material == Material::Methane) { optics.transmission = 0.58f; optics.scattering = 0.04f; }
+                else if (matter->material == Material::Steam)   { optics.transmission = 0.70f; optics.scattering = 0.06f; }
+            }
             if (optics.transmission > 0.0f || optics.scattering > 0.0f) {
                 const double draw=nextUnit();
                 if(draw<optics.transmission) continue;

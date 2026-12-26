@@ -38,7 +38,8 @@ enum class Material : std::int16_t {
     BlackPetal=68, WhitePetal=69, Rust=70, FlowerPetal=71,
     Plastic=72, Glitter=73, Meat=74, Bone=75, Limestone=76, CosmicDust=77,
     Strangelet=79, Spaghetti=80, BlackHole=81, WhiteHole=82,
-    Antisand=83, Antiwater=84, Antihydrogen=85, VacuumSeed=86,
+    Antisand=83, Antiwater=84, Antihydrogen=85, VacuumSeed=86, Brimstone=87,
+    Dest=88, Fireworks=89, ChaffBomb=90, Chaff=91, Cluster=92, Flashbang=93,
     FrozenOil=-1, MoltenIron=-2, MoltenGold=-3, MoltenGlass=-4,
     MoltenPumice=-5, MoltenQuartz=-6, MoltenAnar=-7, MoltenCarbon=-8,
     MoltenSlurry=-9, MoltenClay=-10, MoltenGrail=-11,
@@ -75,8 +76,8 @@ enum class Material : std::int16_t {
 inline constexpr int PhotonElementId = 24;
 inline constexpr int NeutronElementId = 78;
 // Exclusive upper bound (max positive Material ID + 1) so MaterialCount + (-MinMaterialId) covers all IDs.
-inline constexpr int MaterialCount = 87;
-static_assert(static_cast<int>(Material::VacuumSeed) < MaterialCount,
+inline constexpr int MaterialCount = 94;
+static_assert(static_cast<int>(Material::Flashbang) < MaterialCount,
               "MaterialCount must be strictly greater than the highest positive Material ID");
 inline constexpr int MinMaterialId = -91;
 inline constexpr int materialId(Material m) { return static_cast<int>(m); }
@@ -169,7 +170,7 @@ inline constexpr MaterialProperties properties(Material material) {
         case Material::Carbon: return {1.6f,.7f,1.6f,32};
         case Material::Glass: case Material::Obsidian: return {1.8f,.7f,1.8f,30};
         case Material::FrozenOil: return {.75f,.5f,1.2f,30};
-        case Material::Lava: return {1.35f,.45f,.2f,0,.03f};
+        case Material::Lava: return {1.65f,.45f,.2f,0,.03f};
         case Material::MoltenIron: return {3.1f,.45f,.2f,0,.03f};
         case Material::MoltenGold: return {4.4f,.45f,.2f,0,.03f};
         case Material::MoltenGlass: case Material::MoltenQuartz: return {1.5f,.4f,.2f,0,.02f};
@@ -190,7 +191,7 @@ inline constexpr MaterialProperties properties(Material material) {
         case Material::Grail:
         case Material::Adamantite: return {3.00f, 0.00f, 0.00f};
         case Material::Gold: return {5.0f,.72f,3.5f,35};
-        case Material::Olivine: return {1.8f,.72f,3.6f,30};
+        case Material::Olivine: return {2.2f,.72f,3.6f,30};
         case Material::Basalt: return {1.8f,.72f,3.6f,34};
         case Material::Granite: return {1.8f,.72f,3.6f,27};
         case Material::Sandstone: return {1.8f,.72f,3.6f,28};
@@ -296,6 +297,13 @@ inline constexpr MaterialProperties properties(Material material) {
         case Material::Chlorine: return {0.26f, 0.35f, 0.0f, 0.0f, 0.0f};
         case Material::Gallium: return {1.65f, 0.72f, 2.2f, 32.0f};
         case Material::Calorite: return {3.20f, 0.72f, 2.0f, 32.0f};
+        case Material::Brimstone: return {1.85f, 0.72f, 100.0f, 34.0f};
+        case Material::Dest:      return {2.80f, 0.82f, 0.15f, 26.0f};
+        case Material::Fireworks: return {1.35f, 0.72f, 0.25f, 30.0f};
+        case Material::ChaffBomb: return {1.30f, 0.72f, 1.60f, 30.0f};
+        case Material::Chaff:     return {0.14f, 0.22f, 0.05f, 18.0f, 0.45f};
+        case Material::Cluster:   return {1.80f, 0.74f, 0.25f, 30.0f};
+        case Material::Flashbang: return {1.60f, 0.72f, 0.25f, 30.0f};
         case Material::MoltenGallium: return {1.70f, 0.45f, 0.20f, 0.0f, 0.05f};
         case Material::LiquidOxygen: return {1.14f, 0.48f, 0.24f, 0.0f, 0.08f};
         case Material::SolidOxygen: return {1.43f, 0.65f, 1.2f, 30.0f};
@@ -377,6 +385,14 @@ inline constexpr ThermalProperties thermalProperties(Material m) {
         case Material::Cryolite: return {20.f,.8f,10001,-274,{},{},-273.15f};
         // Radiogenic heat-source counterpart to Cryolite: gently self-heats toward 1600 C.
         case Material::Calorite: return {12.f,.9f,10001,-274,{},{},1600.f};
+        // Episodic subsurface volcanic heat engine: dormant by default, wakes in coordinated pockets!
+        case Material::Brimstone: return {24.f,.9f,10001,-274,{},{},20.f};
+        case Material::Dest:      return {1.8f,.8f};
+        case Material::Fireworks: return {1.2f,.8f};
+        case Material::ChaffBomb: return {1.5f,.8f};
+        case Material::Chaff:     return {18.f,.5f,1538,-274,Material::MoltenIron};
+        case Material::Cluster:   return {1.5f,.8f};
+        case Material::Flashbang: return {1.4f,.8f};
         case Material::MoltenIridium: return {100.f,.18f,4428,2446,Material::GaseousIridium,Material::Iridium,2500};
         case Material::MoltenOsmium: return {70.f,.18f,5012,3033,Material::GaseousOsmium,Material::Osmium,3100};
         case Material::MoltenLead: return {20.f,.16f,1749,327,Material::GaseousLead,Material::Lead,350};
@@ -603,6 +619,8 @@ struct SimulationSettings {
     int heatDeadbandMilli = 50; // minimum temperature difference (mC) to conduct in scheduled pass
     int impactHeating = 1500; // game energy per reduced mass and (cell/tick)^2
     int pressureCoupling = 100; // % strength of blast pressure/airflow pushing powders and liquids
+    int surfaceCoolingRadius = 0; // 0 = 1-px skin emission; >0 = draw photon energy from warmer neighbors within radius
+    int trappedSubsurfacePressure = 0; // 0 = normal dissipation; 1 = confined solid/liquid pressure builds until venting
     int massResponse = 72;
     int mergerDelay = 60;
     int mergeRadiusPercent = 100;
@@ -717,6 +735,8 @@ inline constexpr float fractureStrength(Material m) {
         case Material::Anar: case Material::Cryolite: case Material::Calorite:
         case Material::Bremsstrahlite: case Material::Thermite:
             return 58.0f;
+        case Material::Brimstone:
+            return 180.0f;
         case Material::Iron: case Material::Gold: case Material::Lead:
         case Material::Gallium: case Material::Iridium: case Material::Osmium:
         case Material::Platinum:
@@ -778,12 +798,14 @@ inline float materialColorSortKey(Material m) {
             return rgbKey(214, 58, 42);
         case Material::FlowerPetal: case Material::FleshSeed:
         case Material::BurrowerEgg: case Material::CoreSpore:
+        case Material::Dest:
             return rgbKey(230, 96, 138);
         // Oranges & browns
         case Material::Soil: case Material::Wood: case Material::Clay: case Material::Slurry:
         case Material::Rot: case Material::Thermite: case Material::OrangeFlowerSeed:
         case Material::TreeSeed: case Material::MethanSpore:
-        case Material::ThermoSpore: case Material::Fuse:
+        case Material::ThermoSpore: case Material::Fuse: case Material::Brimstone:
+        case Material::Fireworks: case Material::Cluster:
             return rgbKey(196, 118, 48);
         // Yellows & golds
         case Material::Sand: case Material::Sandstone: case Material::Gold:

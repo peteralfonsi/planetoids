@@ -671,28 +671,70 @@ void Simulation::updateSolids() {
             sumStrength += fractureStrength(p->material);
         }
         cluster.members.resize(write);
-        // Run generic reactions & antimatter annihilation on fused pixels
+        // Run generic reactions, antimatter annihilation, & fuseable explosive ignition on fused pixels
         // since fused pixels are intentionally excluded from scheduled_.
         {
+            auto isFuseableExplosive = [](Material m) {
+                return m == Material::Dest || m == Material::Fireworks ||
+                       m == Material::ChaffBomb || m == Material::Cluster ||
+                       m == Material::Flashbang;
+            };
             bool anyReactive = false;
             bool anyAnti = false;
+            bool anyExplosive = false;
             for (ParticleHandle h : cluster.members) {
                 if (const auto* p = particles_.get(h)) {
                     if (p->pendingReaction >= 0 || materialHasActiveReactions(p->material)) anyReactive = true;
                     if (isAntimatter(p->material)) anyAnti = true;
+                    if (isFuseableExplosive(p->material)) anyExplosive = true;
                 }
             }
-            if (anyReactive || anyAnti) {
+            if (anyReactive || anyAnti || anyExplosive) {
                 const auto snapshot = cluster.members;
                 for (ParticleHandle h : snapshot) {
                     auto* p = particles_.get(h);
                     if (!p) continue;
                     if (anyAnti && isAntimatter(p->material) && tryAnnihilate(h, *p)) continue;
+                    if (anyExplosive && isFuseableExplosive(p->material)) {
+                        const int px = p->x(), py = p->y();
+                        const float ap = std::abs(pressure_.sample(px, py).p);
+                        bool trig = (p->temperature >= 220.0f) ||
+                                    (p->material != Material::Fireworks && ap >= 18.0f);
+                        if (!trig) {
+                            for (Cell d : {Cell{1,0}, Cell{-1,0}, Cell{0,1}, Cell{0,-1}}) {
+                                const int nx = px + d.x, ny = py + d.y;
+                                if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                                const auto* q = particles_.get(planetoid_.grid.at(nx, ny));
+                                if (!q) continue;
+                                if (q->material == Material::Fire || q->material == Material::Plasma ||
+                                    q->material == Material::Lava ||
+                                    (p->material == Material::Dest && !isFreeGas(*q) &&
+                                     q->solidGroup != p->solidGroup && q->material != Material::Dest &&
+                                     !isSolid(q->material) && q->material != Material::BlackHole &&
+                                     q->material != Material::WhiteHole && q->material != Material::VacuumSeed)) {
+                                    trig = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (trig) {
+                            p->solidGroup = 0;
+                            p->blockedTicks = 0;
+                            planetoid_.grid.layer(p->owner).disturb(p->local.x, p->local.y);
+                            scheduleUnfused(h, *p);
+                            if (p->material == Material::Dest) updateDest(h, *p);
+                            else if (p->material == Material::Fireworks) updateFireworks(h, *p);
+                            else if (p->material == Material::ChaffBomb) updateChaffBomb(h, *p);
+                            else if (p->material == Material::Cluster) updateCluster(h, *p);
+                            else if (p->material == Material::Flashbang) updateFlashbang(h, *p);
+                            continue;
+                        }
+                    }
                     if (anyReactive && (p->pendingReaction >= 0 || materialHasActiveReactions(p->material))) {
                         stepParticleReactions(h, *p);
                     }
                 }
-                if (anyAnti) {
+                if (anyAnti || anyExplosive) {
                     std::erase_if(cluster.members, [&](ParticleHandle h) {
                         const auto* p = particles_.get(h);
                         return !p || p->solidGroup != cluster.id;

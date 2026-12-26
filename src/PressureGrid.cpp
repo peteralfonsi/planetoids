@@ -52,6 +52,49 @@ void PressureGrid::addPressure(int wx, int wy, float delta) {
     anyWave_ = true;
 }
 
+void PressureGrid::shiftConfinedRegion(int oldCx, int oldCy, int radius, int dgx, int dgy) {
+    if (!trappedSubsurface_ || !anyWave_ || (dgx == 0 && dgy == 0)) return;
+    const int cgx0 = std::max(0, (oldCx - radius) >> 3);
+    const int cgy0 = std::max(0, (oldCy - radius) >> 3);
+    const int cgx1 = std::min((width_ - 1) >> 3, (oldCx + radius) >> 3);
+    const int cgy1 = std::min((height_ - 1) >> 3, (oldCy + radius) >> 3);
+    const int r2Max = (radius + CellSize) * (radius + CellSize);
+    struct SavedCell { int gx, gy; float p, vx, vy; };
+    std::vector<SavedCell> moved;
+    for (int gy = cgy0; gy <= cgy1; ++gy) {
+        const int wy = (gy << 3) + 4;
+        const int dy = wy - oldCy;
+        for (int gx = cgx0; gx <= cgx1; ++gx) {
+            const int wx = (gx << 3) + 4;
+            const int dx = wx - oldCx;
+            if (dx * dx + dy * dy > r2Max) continue;
+            Chunk* chunk = getChunk(gx >> 3, gy >> 3);
+            if (!chunk) continue;
+            auto& cell = chunk->cells[static_cast<std::size_t>(((gy & 7) << 3) | (gx & 7))];
+            if (cell.gas <= 5 && (cell.matter + cell.wall) >= 54 &&
+                (std::abs(cell.p) > 0.01f || std::abs(cell.vx) > 0.01f || std::abs(cell.vy) > 0.01f)) {
+                moved.push_back({gx + dgx, gy + dgy, cell.p, cell.vx, cell.vy});
+                cell.p = 0.0f;
+                cell.vx = 0.0f;
+                cell.vy = 0.0f;
+            }
+        }
+    }
+    for (const auto& s : moved) {
+        const int nwx = (s.gx << 3) + 4;
+        const int nwy = (s.gy << 3) + 4;
+        if (!inWorld(nwx, nwy)) continue;
+        Chunk* chunk = ensureChunk(s.gx >> 3, s.gy >> 3);
+        if (!chunk) continue;
+        auto& cell = chunk->cells[static_cast<std::size_t>(((s.gy & 7) << 3) | (s.gx & 7))];
+        cell.p = std::clamp(cell.p + s.p, -MaxPressure, MaxPressure);
+        cell.vx = std::clamp(cell.vx + s.vx, -MaxVelocity, MaxVelocity);
+        cell.vy = std::clamp(cell.vy + s.vy, -MaxVelocity, MaxVelocity);
+        chunk->maxAbs = std::max({chunk->maxAbs, std::abs(cell.p), std::abs(cell.vx), std::abs(cell.vy)});
+        chunk->quietTicks = 0;
+    }
+}
+
 void PressureGrid::addVelocity(int wx, int wy, float dvx, float dvy) {
     if (!inWorld(wx, wy) || !std::isfinite(dvx) || !std::isfinite(dvy)) return;
     Chunk* chunk = ensureChunk(wx >> 6, wy >> 6);
@@ -232,14 +275,20 @@ void PressureGrid::step(const ParticlePool& pool) {
 
                     const bool hasAir = cell.gas > 0;
                     const bool hasMatter = cell.matter > 0;
-                    const float vDamp = hasAir ? 0.93f : (hasMatter ? 0.80f : 0.72f);
-                    const float pDamp = hasAir ? 0.96f : (hasMatter ? 0.82f : 0.70f);
+                    auto isConfined = [](const PressureCell* c) {
+                        return c && c->gas <= 5 && (c->matter + c->wall) >= 54;
+                    };
+                    const bool trapped = trappedSubsurface_ && isConfined(&cell);
+                    const float vDamp = trapped ? 0.65f : (hasAir ? 0.93f : (hasMatter ? 0.80f : 0.72f));
+                    const float pDamp = trapped ? 0.9995f : (hasAir ? 0.96f : (hasMatter ? 0.82f : 0.70f));
+                    const float vCoup = trapped ? 0.03f : 0.16f;
 
-                    const float nvx = (cell.vx + 0.16f * (pL - pR)) * vDamp * open;
-                    const float nvy = (cell.vy + 0.16f * (pU - pD)) * vDamp * open;
-                    const float div = 0.16f * ((vxL - vxR) + (vyU - vyD));
+                    const float nvx = (cell.vx + vCoup * (pL - pR)) * vDamp * open;
+                    const float nvy = (cell.vy + vCoup * (pU - pD)) * vDamp * open;
+                    const float div = vCoup * ((vxL - vxR) + (vyU - vyD));
                     const float avgP = 0.25f * (pL + pR + pU + pD);
-                    const float np = (cell.p * 0.76f + avgP * 0.24f + div) * pDamp;
+                    const float mix = trapped ? 0.03f : 0.24f;
+                    const float np = (cell.p * (1.0f - mix) + avgP * mix + div) * pDamp;
 
                     chunk.nextVx[ci] = std::clamp(nvx, -MaxVelocity, MaxVelocity);
                     chunk.nextVy[ci] = std::clamp(nvy, -MaxVelocity, MaxVelocity);

@@ -221,6 +221,18 @@ inline const char* elementDescription(sim::Material m) {
             return "Nitroglycerin: sensitive liquid explosive.";
         case sim::Material::Fuse:
             return "Fuse: fuseable slow-burning cord.";
+        case sim::Material::Dest:
+            return "DEST: hyper-destructive crimson explosive attracted to high pressure; tunnels inward with 4-pointed shock beams.";
+        case sim::Material::Fireworks:
+            return "Fireworks: orange pyrotechnic powder; rockets skyward when lit and bursts into a harmless shower of rainbow embers.";
+        case sim::Material::ChaffBomb:
+            return "Chaff Bomb: low-heat, high-pressure burst that scatters a mass-conserving cloud of light-reflecting Chaff foil.";
+        case sim::Material::Chaff:
+            return "Chaff: ultra-light shimmering metallic foil strips that flutter in air and scatter incoming photons.";
+        case sim::Material::Cluster:
+            return "Cluster: pops open on ignition to fling 7 armed mini-bomblets outward in a radial arc.";
+        case sim::Material::Flashbang:
+            return "Flashbang: low-blast photobomb that unleashes a blinding radial burst of visible and UV photons.";
 
         // --- Radioactive ---
         case sim::Material::Bremsstrahlite:
@@ -229,6 +241,8 @@ inline const char* elementDescription(sim::Material m) {
             return "Cryolite: endothermic crystal that continuously cools nearby matter toward absolute zero.";
         case sim::Material::Calorite:
             return "Calorite: exothermic crystal that continuously heats nearby matter.";
+        case sim::Material::Brimstone:
+            return "Brimstone: subsurface volcanic ore; normally dormant, sporadically wakes in coordinated pockets to melt lava and erupt.";
         case sim::Material::Phosphor:
             return "Phosphor: absorbs lower-energy photons & re-emits as green light (Shift-click to tune).";
 

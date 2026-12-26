@@ -92,7 +92,7 @@ bool ChunkGrid::insert(int x, int y, ParticleHandle handle, Material material) {
         chunk->edgeActivity |= x%ChunkSize<wakeReach_ || y%ChunkSize<wakeReach_ ||
                                x%ChunkSize>=ChunkSize-wakeReach_ || y%ChunkSize>=ChunkSize-wakeReach_;
     }
-    if (material == Material::Bremsstrahlite || material == Material::Calorite ||
+    if (material == Material::Bremsstrahlite || material == Material::Calorite || material == Material::Brimstone ||
         material == Material::Lava || thermalProperties(material).dispenseTemperature > 150.0f) {
         chunk->hotThermal = true;
     }
@@ -250,7 +250,7 @@ void ChunkGrid::replace(int x, int y, ParticleHandle h, Material material) {
     c->materials[cellIndex(x,y)] = material;
     c->cells[cellIndex(x,y)] = h;
     c->version = ++revision_;
-    if (material == Material::Bremsstrahlite || material == Material::Calorite ||
+    if (material == Material::Bremsstrahlite || material == Material::Calorite || material == Material::Brimstone ||
         material == Material::Lava || thermalProperties(material).dispenseTemperature > 150.0f) {
         c->hotThermal = true;
     }

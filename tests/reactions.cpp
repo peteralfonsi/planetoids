@@ -361,8 +361,8 @@ int main() {
             }
         }
         CHECK(lava + glass == 200);
-        CHECK(lava >= 115 && lava <= 165);
-        CHECK(glass >= 35 && glass <= 85);
+        CHECK(lava >= 175 && lava <= 198);
+        CHECK(glass >= 2 && glass <= 25);
     }
 
     // 14. Methane + Oxygen + Fire burns into CO2 + Steam with pressure.
@@ -1651,7 +1651,7 @@ int main() {
     //     physics, Anti-Grav / Vortex-Grav / Phase-Scramble / Light-Shift laws work inside bubble only!
     {
         CHECK(materialId(Material::VacuumSeed) == 86);
-        CHECK(MaterialCount == 87);
+        CHECK(MaterialCount == 94);
 
         // (a) Fast expansion to maxRadius, InvertedGravity flips gravity inside bubble only,
         //     erasing seed immediately removes bubble and restores normal gravity!
@@ -1844,6 +1844,356 @@ int main() {
         }
     }
 
-    std::cout << "All 42 reaction system checks passed!\n";
+    // 43. 0.32.0 Volcanism: Brimstone heating & pressure, radiation-only Chronite, volcanic outgassing, & CO2 greenhouse!
+    {
+        // (a) Episodic Brimstone wakes after dormancy, coordinates with neighbors, melts Basalt -> Lava, & emits pressure!
+        Simulation sTh(96, 96);
+        sTh.clearSpace();
+        sTh.setSeed(430);
+        sTh.setRadiationEnabled(false);
+        sTh.setHeatInterval(1);
+        sTh.setBrimstoneParams(2700.0f, 40.0f, 12.0f, 40);
+        for (int dy = -2; dy <= 2; ++dy)
+            for (int dx = -2; dx <= 2; ++dx)
+                sTh.spawn((std::abs(dx) <= 1 && std::abs(dy) <= 1) ? Material::Brimstone : Material::Basalt, 48 + dx, 48 + dy);
+        bool sawPressure = false;
+        int peakLava = 0;
+        for (int t = 0; t < 480; ++t) {
+            sTh.step();
+            if (sTh.pressure().sample(48, 48).p > 0.5f) sawPressure = true;
+            int curLava = 0;
+            for (auto h : sTh.particles().activeHandles())
+                if (const auto* p = sTh.particles().get(h); p && p->material == Material::Lava) ++curLava;
+            if (curLava > peakLava) peakLava = curLava;
+        }
+        CHECK(peakLava > 0);
+        CHECK(sawPressure);
+
+        // (b) Chronite radiationOnly mode accelerates radiation timeScaleAt(..., true) while leaving cond/rx at 1.0!
+        Simulation sCh(96, 96);
+        sCh.clearSpace();
+        sCh.setSeed(431);
+        sCh.setChroniteDefaultScale(1000.0f);
+        sCh.setChroniteDefaultRadiationOnly(true);
+        CHECK(sCh.spawn(Material::Chronite, 48, 48));
+        CHECK(sCh.timeScaleAt(52, 48, true) > 900.0f);
+        CHECK(std::abs(sCh.timeScaleAt(52, 48, false) - 1.0f) < 1e-4f);
+        sCh.setChroniteRadiationOnlyAt(48, 48, false);
+        CHECK(sCh.timeScaleAt(52, 48, false) > 900.0f);
+
+        // (c) Volcanic outgassing reactions: hot Lava + Limestone -> CO2, + Clay -> Steam, + Basalt -> GaseousSulfur!
+        Simulation sVol(96, 96);
+        sVol.clearSpace();
+        sVol.setSeed(432);
+        sVol.setRadiationEnabled(false);
+        sVol.setHeatConductivityScale(0.0);
+        for (int x = 20; x < 76; x += 2) {
+            sVol.spawn(Material::Lava, x, 30);      sVol.setTemperature(x, 30, 1600.0f);
+            sVol.spawn(Material::Limestone, x+1, 30);
+            sVol.spawn(Material::Lava, x, 45);      sVol.setTemperature(x, 45, 1600.0f);
+            sVol.spawn(Material::Clay, x+1, 45);
+            sVol.spawn(Material::Lava, x, 60);      sVol.setTemperature(x, 60, 1650.0f);
+            sVol.spawn(Material::Basalt, x+1, 60);
+        }
+        for (int t = 0; t < 240; ++t) sVol.step();
+        int nCO2 = 0, nSteam = 0, nSulfur = 0;
+        for (auto h : sVol.particles().activeHandles()) {
+            const auto* p = sVol.particles().get(h);
+            if (!p) continue;
+            if (p->material == Material::CO2) ++nCO2;
+            else if (p->material == Material::Steam) ++nSteam;
+            else if (p->material == Material::GaseousSulfur || p->material == Material::MoltenSulfur || p->material == Material::Sulfur) ++nSulfur;
+        }
+        CHECK(nCO2 > 0);
+        CHECK(nSteam > 0);
+        CHECK(nSulfur > 0);
+
+        // (d) CO2 greenhouse IR absorption: CO2 absorbs thermal IR (>= 2000 nm) much more strongly than N2!
+        auto measureIRTransmit = [](Material gas) {
+            Simulation s(96, 96);
+            s.clearSpace();
+            s.setSeed(433);
+            s.setRadiationEnabled(true);
+            for (int y = 40; y <= 56; ++y)
+                for (int x = 32; x <= 64; ++x)
+                    s.spawn(gas, x, y);
+            for (int i = 0; i < 60; ++i)
+                s.spawnPhoton(28, 42 + (i % 13), 2.0, 0.0, 6000.0, 1.0); // Thermal IR (6000 nm)
+            for (int t = 0; t < 22; ++t) s.step();
+            int passed = 0;
+            for (const auto& ph : s.photons()) if (ph.x > 65.0f) ++passed;
+            return passed;
+        };
+        CHECK(measureIRTransmit(Material::CO2) < measureIRTransmit(Material::Nitrogen) / 2);
+
+        // (e) Neighborhood radiative cooling: conserves energy, preserves Stefan-Boltzmann power,
+        //     and NEVER cools neighbors that are cooler than the emitter!
+        auto totalThermalEnergy = [](const Simulation& s) {
+            double E = 0.0;
+            for (auto h : s.particles().activeHandles()) {
+                if (const auto* p = s.particles().get(h))
+                    E += heatCapacity(*p) * (double(p->temperature) - MinTemperature);
+            }
+            return E;
+        };
+        auto runCoolingPower = [&](int coolR, float chronScale) {
+            Simulation s(96, 96);
+            s.clearSpace(); s.setSeed(434);
+            s.setRadiationEnabled(true);
+            s.setHeatConductivityScale(0.0); // isolate pure radiative emission!
+            s.setSurfaceCoolingRadius(coolR);
+            if (chronScale > 1.0f) {
+                s.setChroniteDefaultScale(chronScale);
+                s.spawn(Material::Chronite, 48, 80);
+            }
+            // 7x7 block of hot Basalt (400 C) with one cold Basalt (10 C) next to top edge!
+            for (int dy = -3; dy <= 3; ++dy)
+                for (int dx = -3; dx <= 3; ++dx) {
+                    s.spawn(Material::Basalt, 48 + dx, 48 + dy);
+                    s.setTemperature(48 + dx, 48 + dy, (dx == 0 && dy == -2) ? 10.0f : 400.0f);
+                }
+            const double E0 = totalThermalEnergy(s);
+            for (int t = 0; t < 40; ++t) s.step();
+            const double E1 = totalThermalEnergy(s);
+            const auto* cold = s.particles().get(s.planetoid().grid.at(48, 46));
+            CHECK(cold && cold->temperature >= 9.99f); // Cooler neighbor NEVER cooled!
+            return E0 - E1;
+        };
+        const double dE_r0 = runCoolingPower(0, 500.0f);
+        const double dE_r4 = runCoolingPower(4, 500.0f);
+        CHECK(dE_r0 > 10.0 && dE_r4 > 10.0);
+        // Total emitted energy matches within 25% (no clipping or runaway amplification)!
+        CHECK(dE_r4 > dE_r0 * 0.75 && dE_r4 < dE_r0 * 1.35);
+
+        // (f) Trapped subsurface pressure: persists inside packed rock (with <=5 gas), dissipates when OFF!
+        auto measureTrappedSumP = [](int trappedOn) {
+            Simulation sPr(96, 96);
+            sPr.clearSpace(); sPr.setSeed(435);
+            sPr.setRadiationEnabled(false);
+            sPr.setTrappedSubsurfacePressure(trappedOn);
+            for (int y = 24; y < 72; ++y)
+                for (int x = 24; x < 72; ++x)
+                    sPr.spawn(Material::Basalt, x, y);
+            sPr.addPressure(48, 48, 40.0f);
+            for (int t = 0; t < 50; ++t) sPr.step();
+            float sumP = 0.0f;
+            for (int y = 28; y < 68; y += 8)
+                for (int x = 28; x < 68; x += 8)
+                    sumP += std::max(0.0f, sPr.pressure().sample(x, y).p);
+            return sumP;
+        };
+        const float sumOff = measureTrappedSumP(0);
+        const float sumOn  = measureTrappedSumP(1);
+        CHECK(sumOff < 1.0f);
+        CHECK(sumOn > 20.0f);
+
+        // (g) Moving planetoid carries its trapped subsurface pressure rigidly (no trailing burst)!
+        Simulation sMov(160, 160);
+        sMov.clearSpace(); sMov.setSeed(436);
+        sMov.setRadiationEnabled(false);
+        sMov.setDriftPercent(100);
+        sMov.setTrappedSubsurfacePressure(1);
+        for (int dy = -20; dy <= 20; ++dy)
+            for (int dx = -20; dx <= 20; ++dx)
+                if (dx * dx + dy * dy <= 400) sMov.spawn(Material::Basalt, 56 + dx, 80 + dy);
+        for (int t = 0; t < 5; ++t) sMov.step();
+        CHECK(!sMov.field().grids.empty());
+        // Give the planetoid a steady rightward velocity (+1.0 px/tick -> moves ~24 px in 24 ticks!)
+        auto& gMov = sMov.planetoid().field.grids[0];
+        gMov.customVelocity = true;
+        gMov.speedLimit = 2.0f;
+        gMov.impulse = {1.0f, 0.0f};
+        gMov.velocity = {1000, 0};
+        sMov.addPressure(56, 80, 45.0f);
+        for (int t = 0; t < 24; ++t) sMov.step();
+        const Cell newCenter = sMov.field().grids[0].center;
+        CHECK(newCenter.x >= 72);
+        // Pressure followed the moving center rather than getting left behind at x=56!
+        float pAtNew = 0.0f, pAtOld = 0.0f;
+        for (int dy = -8; dy <= 8; dy += 8)
+            for (int dx = -8; dx <= 8; dx += 8) {
+                pAtNew += std::max(0.0f, sMov.pressure().sample(newCenter.x + dx, newCenter.y + dy).p);
+                pAtOld += std::max(0.0f, sMov.pressure().sample(48 + dx, 80 + dy).p);
+            }
+        CHECK(pAtNew > pAtOld + 5.0f);
+    }
+
+    // 44. 0.32.1 New Explosives: DEST, Fireworks, Chaff Bomb + Chaff optics/sintering, Cluster, Flashbang!
+    {
+        auto countMat = [](const Simulation& sim, Material m) {
+            int n = 0;
+            for (auto h : sim.particles().activeHandles())
+                if (const auto* p = sim.particles().get(h); p && p->material == m) ++n;
+            return n;
+        };
+        // (a) DEST tunnels inward on contact, destroys rock, releases huge pressure & emits 4-pointed beam flashes!
+        Simulation sD(96, 96);
+        sD.clearSpace(); sD.setSeed(440);
+        sD.setRadiationEnabled(false);
+        for (int dy = -12; dy <= 12; ++dy)
+            for (int dx = -12; dx <= 12; ++dx)
+                if (dx * dx + dy * dy <= 144) sD.spawn(Material::Basalt, 48 + dx, 56 + dy);
+        sD.step(); // establish gravity center
+        const int beforeBasalt = countMat(sD, Material::Basalt);
+        sD.spawn(Material::Dest, 48, 43);
+        bool sawFlash = false;
+        float peakP = 0.0f;
+        for (int t = 0; t < 45; ++t) {
+            sD.step();
+            if (!sD.explosiveFlashes().empty()) sawFlash = true;
+            for (int sy = 44; sy <= 56; sy += 4)
+                peakP = std::max(peakP, std::abs(sD.pressure().sample(48, sy).p));
+        }
+        CHECK(sawFlash);
+        CHECK(peakP > 30.0f);
+        CHECK(countMat(sD, Material::Basalt) < beforeBasalt - 15);
+
+        // (b) Fireworks ignites on Fire, rockets up, bursts into rainbow embers, and decays into Smoke!
+        Simulation sFw(96, 96);
+        sFw.clearSpace(); sFw.setSeed(441);
+        sFw.setRadiationEnabled(false);
+        sFw.spawn(Material::Fireworks, 48, 60);
+        sFw.spawn(Material::Fire, 48, 61);
+        bool sawEmbers = false;
+        int peakEmbers = 0;
+        for (int t = 0; t < 160; ++t) {
+            sFw.step();
+            int emb = 0;
+            for (auto h : sFw.particles().activeHandles()) {
+                if (const auto* p = sFw.particles().get(h); p && p->material == Material::Fireworks && p->aux1 == 2) ++emb;
+            }
+            if (emb >= 6) sawEmbers = true;
+            peakEmbers = std::max(peakEmbers, emb);
+        }
+        CHECK(sawEmbers);
+        CHECK(peakEmbers >= 6);
+
+        // (c) Chaff Bomb bursts into mass-conserving low-density Chaff; Chaff reflects photons & sinters into Iron at >=500 C!
+        Simulation sCb(96, 96);
+        sCb.clearSpace(); sCb.setSeed(442);
+        sCb.setRadiationEnabled(false);
+        sCb.spawn(Material::ChaffBomb, 48, 48);
+        sCb.setTemperature(48, 48, 400.0f);
+        for (int t = 0; t < 6; ++t) sCb.step();
+        int chaffCount = 0;
+        float chaffMass = 0.0f;
+        for (auto h : sCb.particles().activeHandles()) {
+            if (const auto* p = sCb.particles().get(h); p && p->material == Material::Chaff) {
+                ++chaffCount;
+                chaffMass += p->mass;
+            }
+        }
+        const float origChaffBombMass = properties(Material::ChaffBomb).density;
+        CHECK(chaffCount >= 8);
+        CHECK(std::abs(chaffMass - origChaffBombMass) < 0.05f);
+
+        // Hot adjacent Chaff reconsolidates into normal-density Iron!
+        Simulation sCf(64, 64);
+        sCf.clearSpace(); sCf.setSeed(443);
+        sCf.setRadiationEnabled(false);
+        for (int dy = -3; dy <= 2; ++dy)
+            for (int dx = -3; dx <= 2; ++dx) {
+                if (sCf.spawn(Material::Chaff, 32 + dx, 32 + dy)) sCf.setTemperature(32 + dx, 32 + dy, 750.0f);
+            }
+        for (int t = 0; t < 30; ++t) sCf.step();
+        CHECK(countMat(sCf, Material::Iron) >= 1);
+
+        // Chaff reflects/scatters photons!
+        Simulation sCr(64, 64);
+        sCr.clearSpace(); sCr.setSeed(444);
+        sCr.setRadiationEnabled(true);
+        for (int y = 24; y <= 40; ++y) sCr.spawn(Material::Chaff, 36, y);
+        for (int i = 0; i < 12; ++i) sCr.spawnPhoton(24, 32, 6.0, 0.0, 520.0, 10.0);
+        bool sawScattered = false;
+        for (int t = 0; t < 25; ++t) {
+            sCr.step();
+            for (const auto& ph : sCr.photons()) {
+                if (std::abs(ph.vy) > 0.2f || ph.vx < 0.0f) { sawScattered = true; break; }
+            }
+        }
+        CHECK(sawScattered);
+
+        // (d) Cluster rockets skyward before popping into 7 armed mini-bomblets that detonate!
+        Simulation sCl(128, 128);
+        sCl.clearSpace(); sCl.setSeed(445);
+        sCl.setRadiationEnabled(false);
+        sCl.spawn(Material::Cluster, 64, 80);
+        sCl.setTemperature(64, 80, 400.0f);
+        bool sawLaunch = false;
+        bool sawSubmunitions = false;
+        for (int t = 0; t < 140; ++t) {
+            sCl.step();
+            int armed = 0;
+            for (auto h : sCl.particles().activeHandles()) {
+                if (const auto* p = sCl.particles().get(h); p && p->material == Material::Cluster) {
+                    if (p->aux1 == 1 && std::hypot(float(p->x() - 64), float(p->y() - 80)) > 8.0f) sawLaunch = true;
+                    if (p->aux1 == 2) ++armed;
+                }
+            }
+            if (armed >= 4) sawSubmunitions = true;
+        }
+        CHECK(sawLaunch);
+        CHECK(sawSubmunitions);
+        CHECK(countMat(sCl, Material::Cluster) == 0); // all submunitions detonated!
+        // All 5 new explosives are fuseable!
+        CHECK(isFuseable(Material::Dest) && isFuseable(Material::Fireworks) &&
+              isFuseable(Material::ChaffBomb) && isFuseable(Material::Cluster) &&
+              isFuseable(Material::Flashbang));
+
+        // (e) Flashbang emits a blinding burst of visible + UV photons with low pressure!
+        Simulation sFb(96, 96);
+        sFb.clearSpace(); sFb.setSeed(446);
+        sFb.setRadiationEnabled(true);
+        sFb.spawn(Material::Flashbang, 48, 48);
+        sFb.setTemperature(48, 48, 350.0f);
+        int peakPhotons = 0;
+        bool sawFlashRing = false;
+        for (int t = 0; t < 8; ++t) {
+            sFb.step();
+            peakPhotons = std::max(peakPhotons, int(sFb.photons().size()));
+            if (!sFb.explosiveFlashes().empty()) sawFlashRing = true;
+        }
+        CHECK(peakPhotons >= 30);
+        CHECK(sawFlashRing);
+
+        // (f) 0.32.2 Volcanic fertility loop: Lava + Steam -> Soot (mass-conserving), Soot + Water -> Soil!
+        Simulation sAsh(64, 64);
+        sAsh.clearSpace(); sAsh.setSeed(447);
+        sAsh.setRadiationEnabled(false);
+        for (int dy = -3; dy <= 3; ++dy)
+            for (int dx = -3; dx <= 3; ++dx) {
+                if (std::abs(dx) == 3 || std::abs(dy) == 3) {
+                    sAsh.spawn(Material::Adamantite, 32 + dx, 32 + dy);
+                } else {
+                    const bool lava = ((dx + dy) & 1) == 0;
+                    if (sAsh.spawn(lava ? Material::Lava : Material::Steam, 32 + dx, 32 + dy)) {
+                        sAsh.setTemperature(32 + dx, 32 + dy, lava ? 1480.0f : 400.0f);
+                    }
+                }
+            }
+        const int initialAshPixels = int(sAsh.particleCount());
+        int sawSoot = 0;
+        for (int t = 0; t < 160; ++t) {
+            sAsh.step();
+            sawSoot = std::max(sawSoot, countMat(sAsh, Material::Soot));
+        }
+        CHECK(sawSoot >= 1);
+        CHECK(int(sAsh.particleCount()) <= initialAshPixels);
+
+        Simulation sFert(64, 64);
+        sFert.clearSpace(); sFert.setSeed(448);
+        sFert.setRadiationEnabled(false);
+        for (int dy = -2; dy <= 2; ++dy)
+            for (int dx = -2; dx <= 2; ++dx) {
+                const bool soot = ((dx + dy) & 1) == 0;
+                if (sFert.spawn(soot ? Material::Soot : Material::Water, 32 + dx, 32 + dy)) {
+                    sFert.setTemperature(32 + dx, 32 + dy, 25.0f);
+                }
+            }
+        for (int t = 0; t < 200; ++t) sFert.step();
+        CHECK(countMat(sFert, Material::Soil) >= 1);
+    }
+
+    std::cout << "All 44 reaction system checks passed!\n";
     return 0;
 }

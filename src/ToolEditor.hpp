@@ -18,6 +18,7 @@ struct ToolEditor {
     bool photonBeamDraft=false;
     bool photosynthDraft=false;
     bool chroniteGcmDraft=false;
+    bool chroniteRadOnlyDraft=false;
     bool animalAdultDraft=false;
     bool spaghettifyDraft=true;
     bool vacuumUnlimitedDraft=false;
@@ -109,7 +110,7 @@ struct ToolEditor {
     void open(int which,const Palette& palette,const sim::Simulation& world,Vector2 mouse) {
         kind=which; focus=0; selectAll=true; invalid=false; draggingSlider=false;
         const float w = which==19 ? 426.f : 368.f;
-        const float h = which==19 ? 444.f : which==2 ? 236.f : (which==5 || which==6 || which==7 || which==9 || which==13 || which==16) ? 192.f : 142.f;
+        const float h = which==19 ? 444.f : (which==2 || which==13 || which==14) ? 236.f : (which==5 || which==6 || which==7 || which==9 || which==16) ? 192.f : 142.f;
         origin={std::clamp(mouse.x,Sidebar+8.f,GetScreenWidth()-w),
                 std::clamp(mouse.y-h,8.f,GetScreenHeight()-Strip-(h-2.f))};
         if(kind==1) draft[0]=TextFormat("%.2f",palette.targetTemperature());
@@ -136,6 +137,7 @@ struct ToolEditor {
         } else if(kind==13) {
             draft[0]=TextFormat("%.6g",world.chroniteDefaultScale());
             chroniteGcmDraft=world.chroniteDefaultUseGcm();
+            chroniteRadOnlyDraft=world.chroniteDefaultRadiationOnly();
         } else if(kind==16) {
             draft[0]=TextFormat("%.6g",world.defaultBlackHoleMass());
             spaghettifyDraft=world.defaultBlackHoleSpaghettify();
@@ -185,6 +187,8 @@ struct ToolEditor {
             ? world.chroniteScaleOf(hCell) : world.chroniteDefaultScale();
         chroniteGcmDraft = (p && p->material == sim::Material::Chronite)
             ? world.chroniteUseGcmOf(hCell) : world.chroniteDefaultUseGcm();
+        chroniteRadOnlyDraft = (p && p->material == sim::Material::Chronite)
+            ? world.chroniteRadiationOnlyOf(hCell) : world.chroniteDefaultRadiationOnly();
         draft[0]=TextFormat("%.6g",cur);
     }
     bool parse(int i,double& value) const {
@@ -239,8 +243,8 @@ struct ToolEditor {
         else if(kind==3) world.setBremsstrahliteWeight(a);
         else if(kind==4) palette.setMeteorCount(int(a));
         else if(kind==9) { world.setPhosphorWavelength(a); world.setPhosphorWeight(b); }
-        else if(kind==13) { world.setChroniteDefaultScale(float(a)); world.setChroniteDefaultUseGcm(chroniteGcmDraft); }
-        else if(kind==14) { world.setChroniteScaleAt(worldCellX, worldCellY, float(a)); world.setChroniteUseGcmAt(worldCellX, worldCellY, chroniteGcmDraft); }
+        else if(kind==13) { world.setChroniteDefaultScale(float(a)); world.setChroniteDefaultUseGcm(chroniteGcmDraft); world.setChroniteDefaultRadiationOnly(chroniteRadOnlyDraft); }
+        else if(kind==14) { world.setChroniteScaleAt(worldCellX, worldCellY, float(a)); world.setChroniteUseGcmAt(worldCellX, worldCellY, chroniteGcmDraft); world.setChroniteRadiationOnlyAt(worldCellX, worldCellY, chroniteRadOnlyDraft); }
         else if(kind==16) { world.setDefaultBlackHoleMass(float(a)); world.setDefaultBlackHoleSpaghettify(spaghettifyDraft); }
         else if(kind==17) { world.setDefaultWhiteHoleMass(float(std::abs(a))); }
         else if(kind==19) { world.setDefaultVacuumRange(float(a)); world.setDefaultVacuumUnlimited(vacuumUnlimitedDraft); world.setDefaultVacuumLaws(vacuumLawsDraft); }
@@ -290,6 +294,7 @@ struct ToolEditor {
         }
         if(kind==13 || kind==14) {
             if(click && CheckCollisionPointRec(mouse, rect(18, 92, 316, 28))) chroniteGcmDraft = !chroniteGcmDraft;
+            if(click && CheckCollisionPointRec(mouse, rect(18, 126, 316, 28))) chroniteRadOnlyDraft = !chroniteRadOnlyDraft;
         }
         if(kind==16 || (kind==18 && !singularityIsWhite)) {
             if(click && CheckCollisionPointRec(mouse, rect(18, 92, 316, 28))) spaghettifyDraft = !spaghettifyDraft;
@@ -326,14 +331,14 @@ struct ToolEditor {
             else if(!draft[focus].empty()) draft[focus].pop_back();
             selectAll=false; invalid=false;
         }
-        const int buttonY = kind==19 ? 398 : kind==2 ? 195 : (fields()==2 || isShapeTool() || kind==13 || kind==14 || kind==16 || (kind==18 && !singularityIsWhite)) ? 151 : 103;
+        const int buttonY = kind==19 ? 398 : (kind==2 || kind==13 || kind==14) ? 195 : (fields()==2 || isShapeTool() || kind==16 || (kind==18 && !singularityIsWhite)) ? 151 : 103;
         const float applyX = kind==19 ? 310.f : 244.f;
         if(IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER) ||
            (click && CheckCollisionPointRec(mouse,rect(applyX,float(buttonY),90,27)))) apply(palette,world);
     }
     void draw() const {
         const float widthPx = kind==19 ? 418.f : 360.f;
-        const int height = kind==19 ? 436 : kind==2 ? 232 : (fields()==2 || isShapeTool() || isSoapTool() || kind==13 || kind==14 || kind==16 || (kind==18 && !singularityIsWhite)) ? 188 : 140;
+        const int height = kind==19 ? 436 : (kind==2 || kind==13 || kind==14) ? 232 : (fields()==2 || isShapeTool() || isSoapTool() || kind==16 || (kind==18 && !singularityIsWhite)) ? 188 : 140;
         DrawRectangleRec(rect(0,0,widthPx,float(height)),Panel);
         DrawRectangleLinesEx(rect(0,0,widthPx,float(height)),1,Accent);
         const char* title = kind==1?"SET TEMPERATURE":kind==3?"BREMSSTRAHLITE":kind==4?"METEOR SHOWER":kind==5?"BOULDER TOOL":kind==6?"CRYSTAL TOOL":kind==7?"SOAP DISPENSER":kind==8?"SPONGE CAPACITY":kind==9?"PHOSPHOR":kind==10?"GRASS OPTIONS":kind==11?"TREE OPTIONS":kind==12?"MOSS OPTIONS":kind==13?"CHRONITE":kind==14?"CHRONITE FIELD":kind==15?"ANIMAL STAGE":kind==16?"BLACK HOLE":kind==17?"WHITE HOLE":kind==18?(singularityIsWhite?"WHITE HOLE LINK":"BLACK HOLE LINK"):kind==19?"VACUUM DECAY":"PHOTON";
@@ -433,6 +438,14 @@ struct ToolEditor {
                 DrawRectangleLinesEx(box, 1.5f, chroniteGcmDraft ? Accent : TextMuted);
                 if(chroniteGcmDraft) DrawRectangle(int(box.x)+3, int(box.y)+3, 10, 10, Accent);
                 label("Multiply by GCM (global cycle)", int(cb.x)+32, int(cb.y)+5, chroniteGcmDraft ? TextMain : TextMuted, 16);
+
+                const auto cb2 = rect(18, 126, 316, 28);
+                DrawRectangleRec(cb2, PanelEdge);
+                if(chroniteRadOnlyDraft) DrawRectangleLinesEx(cb2, 1.5f, Accent);
+                const auto box2 = rect(26, 132, 16, 16);
+                DrawRectangleLinesEx(box2, 1.5f, chroniteRadOnlyDraft ? Accent : TextMuted);
+                if(chroniteRadOnlyDraft) DrawRectangle(int(box2.x)+3, int(box2.y)+3, 10, 10, Accent);
+                label("Radiation only (normal cond/rx)", int(cb2.x)+32, int(cb2.y)+5, chroniteRadOnlyDraft ? TextMain : TextMuted, 16);
             }
             if(kind==16 || (kind==18 && !singularityIsWhite)) {
                 const auto cb = rect(18, 92, 316, 28);

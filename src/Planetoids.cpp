@@ -3718,4 +3718,139 @@ void Simulation::seedEcosystems(std::uint32_t seed) {
     }
     sprinkleCosmicDustClouds(*this, gen);
 }
+
+void Simulation::seedVolcanicWorld(std::uint32_t seed) {
+    clearSpace();
+    if (!seed) seed = rng_();
+    std::cout << "Volcanic World scenario seed: " << seed << '\n';
+    setSeed(seed);
+    std::mt19937 gen(seed ^ 0x701ca40U);
+    setRadiationEnabled(true);
+
+    const int w = planetoid_.grid.width();
+    const int h = planetoid_.grid.height();
+    const int cx = w / 2, cy = h / 2;
+    const bool wide = std::min(w, h) >= 1200;
+
+    auto buildTemperateVolcanicBody = [&](int bx, int by, int rPlanet, int pocketCount, bool withOceans) {
+        const float fR = float(rPlanet);
+        const float rCore   = fR * 0.30f; // Solid Osmium + Iron core (~80k total mass at r=68)
+        const float rDeep   = fR * 0.68f; // Cool Olivine/Basalt/Granite interior
+        const float rCrust  = fR * 0.93f; // Basalt/Granite/Limestone/Clay/Soil crust
+
+        const float oceanPhase = randRange(gen, 0.f, 6.283185f);
+        const float pocketPhase = randRange(gen, 0.f, 6.283185f);
+
+        for (int dy = -rPlanet; dy <= rPlanet; ++dy) {
+            for (int dx = -rPlanet; dx <= rPlanet; ++dx) {
+                const float r = std::hypot(float(dx), float(dy));
+                if (r > fR) continue;
+                const float ang = std::atan2(float(dy), float(dx));
+                const unsigned hsh = static_cast<unsigned>((dx * 73856093) ^ (dy * 19349663) ^ int(seed));
+
+                Material m = Material::Basalt;
+                if (r <= rCore) {
+                    m = ((hsh % 3U) == 0U) ? Material::Iron : Material::Osmium;
+                } else if (r <= rDeep) {
+                    const unsigned k = hsh % 20U;
+                    m = (k < 10U) ? Material::Basalt : (k < 15U) ? Material::Olivine :
+                        (k < 18U) ? Material::Granite : Material::Limestone;
+                } else if (r <= rCrust) {
+                    const unsigned k = hsh % 20U;
+                    m = (k < 7U) ? Material::Basalt : (k < 11U) ? Material::Granite :
+                        (k < 14U) ? Material::Limestone : (k < 17U) ? Material::Clay : Material::Soil;
+                } else {
+                    const float basin = std::sin(2.0f * ang + oceanPhase) + 0.45f * std::cos(3.0f * ang - oceanPhase);
+                    if (withOceans && basin > 0.15f) {
+                        m = Material::Water;
+                    } else {
+                        const unsigned k = hsh % 10U;
+                        m = (k < 4U) ? Material::Soil : (k < 7U) ? Material::Basalt :
+                            (k < 9U) ? Material::Sand : Material::Limestone;
+                    }
+                }
+                if (spawn(m, bx + dx, by + dy)) setTemperature(bx + dx, by + dy, 20.0f);
+            }
+        }
+
+        // Plant coordinated shallow Brimstone magma pockets (~10 px beneath the surface, ~7 px each),
+        // surrounded by Basalt/Limestone/Clay so each eruption melts a crisp Lava plume + CO2/Steam/Sulfur!
+        const float pocketR = std::max(8.0f, fR - 10.0f);
+        for (int pIdx = 0; pIdx < pocketCount; ++pIdx) {
+            const float ang = pocketPhase + (2.0f * std::numbers::pi_v<float> * float(pIdx)) / float(std::max(1, pocketCount));
+            const int px = bx + int(std::lround(std::cos(ang) * pocketR));
+            const int py = by + int(std::lround(std::sin(ang) * pocketR));
+            // Stagger initial dormancy so the first volcano wakes quickly (~180 ticks)
+            // and subsequent pockets erupt periodically over thousands of ticks!
+            const int wakeDelay = 180 + pIdx * 2400 + int(gen() % 300U);
+            for (int dy = -2; dy <= 2; ++dy) {
+                for (int dx = -2; dx <= 2; ++dx) {
+                    if (dx * dx + dy * dy > 4) continue; // compact 13-px pocket
+                    const int tx = px + dx, ty = py + dy;
+                    if (!planetoid_.grid.inBounds(tx, ty)) continue;
+                    if (std::hypot(float(tx - bx), float(ty - by)) > fR - 6.0f) continue;
+                    eraseAt(tx, ty, false);
+                    if (spawn(Material::Brimstone, tx, ty)) {
+                        setTemperature(tx, ty, 20.0f);
+                        if (auto* tp = particles_.get(planetoid_.grid.at(tx, ty))) {
+                            tp->aux1 = 0; // Dormant
+                            tp->aux0 = wakeDelay + int(gen() % 40U);
+                        }
+                        fuseExisting(tx, ty);
+                    }
+                }
+            }
+        }
+
+        // Temperate atmosphere (N2 + O2 + CO2)
+        if (withOceans) {
+            const int rAtm = rPlanet + 12;
+            for (int dy = -rAtm; dy <= rAtm; ++dy) {
+                for (int dx = -rAtm; dx <= rAtm; ++dx) {
+                    const float r = std::hypot(float(dx), float(dy));
+                    if (r <= fR + 0.5f || r > float(rAtm)) continue;
+                    if (((dx * 31 + dy * 17) & 3) != 0) continue;
+                    const unsigned k = (static_cast<unsigned>(dx * 19 + dy * 37) ^ seed) % 20U;
+                    const Material gm = (k < 11U) ? Material::Nitrogen
+                                      : (k < 16U) ? Material::Oxygen : Material::CO2;
+                    if (spawn(gm, bx + dx, by + dy)) setTemperature(bx + dx, by + dy, 20.0f);
+                }
+            }
+        }
+    };
+
+    // 1. Primary temperate Volcanic World ("Vulcan", ~80k mass on wide maps, NO Chronite needed!)
+    const int rPlanet = wide ? 68 : std::min(50, std::max(30, std::min(w, h) / 6));
+    buildTemperateVolcanicBody(cx, cy, rPlanet, /*pocketCount=*/3, /*withOceans=*/true);
+
+    updateSources();
+    GravityGrid* primary = nullptr;
+    for (auto& g : planetoid_.field.grids) {
+        if (std::hypot(float(g.center.x - cx), float(g.center.y - cy)) < 60.f) {
+            g.name = "Vulcan";
+            g.alternateName = "Vulcan";
+            primary = &g;
+            break;
+        }
+    }
+
+    // 2. On wide maps, add an orbiting Io-like volcanic moon ("Cinder", r=24) with 2 shallow Brimstone pockets!
+    if (wide && primary) {
+        const float rOrbit = std::min(float(std::min(w, h)) * 0.42f, std::max(primary->inner() + 260.0f, 520.0f));
+        const int mx = std::clamp(cx + int(std::lround(rOrbit)), 64, w - 64);
+        const int my = cy;
+        buildTemperateVolcanicBody(mx, my, 24, /*pocketCount=*/2, /*withOceans=*/false);
+        updateSources();
+        GravityGrid *host = nullptr, *sat = nullptr;
+        for (auto& g : planetoid_.field.grids) {
+            if (std::hypot(float(g.center.x - cx), float(g.center.y - cy)) < 60.f) host = &g;
+            else if (std::hypot(float(g.center.x - mx), float(g.center.y - my)) < 60.f) {
+                g.name = "Cinder";
+                g.alternateName = "Cinder";
+                sat = &g;
+            }
+        }
+        if (host && sat && sat->mass() < host->mass()) orbit(*sat, *host);
+    }
+}
 }

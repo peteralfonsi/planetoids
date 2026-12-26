@@ -42,10 +42,16 @@ public:
     static constexpr int Mid = 1088;
     std::unique_ptr<ChunkGrid> local;
     void translate(Cell position) {
-        local->offset.x += position.x-center.x;
-        local->offset.y += position.y-center.y;
+        const int dx = position.x - center.x;
+        const int dy = position.y - center.y;
+        local->offset.x += dx;
+        local->offset.y += dy;
+        pressureCarryX += dx;
+        pressureCarryY += dy;
         center = position;
     }
+    int pressureCarryX = 0;
+    int pressureCarryY = 0;
     ParticleHandle anchor = 0;
     float naturalMass = 0;
     Vec2 framePull{};

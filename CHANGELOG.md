@@ -1,5 +1,39 @@
 # Planetoids changelog
 
+## 0.32 Planetary Geology & Deep Time
+
+### 0.32.2
+- **Volcanic Fertility Loop** (`src/Reactions.hpp`, `src/Reactions.cpp`):
+  - **`Lava` (`>= 1200 °C`) + `Steam` → `Soot`** (`RxVolcanicAsh`, `7‰`): Mass-conserving volcanic ash puffs (transforms the `Lava` pixel into `Soot` with a gentle pressure puff).
+  - **`Soot` + `Water` (`<= 95 °C`) → `Soil`** (`RxSootFertilize`, `40‰`, balanced alongside `RxWaterSootSlurry` at `35‰`): Rain and water weather volcanic ash into fertile `Soil`, closing the loop between volcanism and ecosystems.
+
+### 0.32.1
+- **New Explosives & Reflective Chaff** (`src/Types.hpp`, `src/Simulation.hpp`, `src/Simulation.cpp`, `src/Radiation.cpp`, `src/Palette.hpp`, `src/ChunkRenderer.hpp`, `src/WorldPixels.hpp`, `src/main.cpp`):
+  - **`DEST 88`** (`Explosives`): Powder Toy's iconic hyper-destructive crimson powder; attracted up pressure gradients toward high pressure, tunnels inward along local gravity releasing extreme heat & pressure while eroding matter, and renders with signature 4-pointed red-orange-yellow cross beams.
+  - **`FIREWORKS 89`** (`Explosives`): Orange pyrotechnic powder that rockets skyward against gravity when lit, then bursts into a hot-but-harmless shower of vivid rainbow embers that decay into `Smoke`.
+  - **`CHAFF BOMB 90`** (`Explosives`) & **`CHAFF 91`** (`Powders`): Low-heat, high-pressure burst that scatters 15 mass-conserving ultra-light (`1/15` mass, `density = 0.14`) shimmering metallic foil strips; `Chaff` flutters slowly in atmospheres, scatters/reflects incoming photons (`85%`), and sinters/reconsolidates with neighboring `Chaff` back into normal-density `Iron` at high temperatures (`>= 500 °C`).
+  - **`CLUSTER 92`** (`Explosives`): Pops open on ignition to launch 7 armed mini-bomblets outward in a radial arc that each detonate on impact or fuse expiry.
+  - **`FLASHBANG 93`** (`Explosives`): Low-pressure photobomb that unleashes a blinding 40-photon radial burst of intense visible + UV light with an expanding white-cyan flash ring.
+
+### 0.32.0
+- **Brimstone (`BRIMSTONE 87`, `Radioactive`)** (`src/Types.hpp`, `src/Simulation.hpp`, `src/Simulation.cpp`, `src/Thermal.cpp`, `src/Radiation.cpp`, `src/Palette.hpp`, `src/ElementDescriptions.hpp`):
+  - Subsurface volcanic ore (`density = 1.85`, `stratificationResistance = 100.0`, high fused `fractureStrength = 180.0`, graphite-bronze with pulsing amber veins) that stays where placed in the crust; worldgen pockets spawn fused so eruptions blast out molten lava without ejecting the `Brimstone` vein itself.
+  - Normally dormant (`20 °C`); sporadically wakes in coordinated pockets (synchronizing nearby `Brimstone` within `16 px`) with randomized eruption profiles (target `2400–4160 °C`, `45–88 °C/tick`, `180–330` tick magma buildup, randomized pressure pulse strength/interval), followed by a subtle post-eruption recovery cooling phase (clamped at `>= 450 °C` so it reclaims ~33% of eruption heat without ever looking cold) before returning to dormancy (`~8,500` ticks).
+  - Tuned `Lava` density (`1.35 → 1.65`) and `Olivine` density (`1.80 → 2.20`) so magma rises through dense `Olivine` without passively overturning solid `Basalt`/`Granite` crusts.
+- **Volcanic Outgassing Reactions** (`src/Reactions.hpp`, `src/Reactions.cpp`):
+  - `Lava` (`>= 1250 °C`) + `Limestone` → `CO2` & `Lava` (`>= 1500 °C`) + `Granite` → trace `CO2`.
+  - `Lava` (`>= 1220 °C`) + `Clay` / `Slurry` → `Steam`.
+  - `Lava` (`>= 1400 °C`) + `Basalt` → `GaseousSulfur` (condenses into renewable yellow `Sulfur` deposits on cool volcanic slopes).
+  - `Lava` (`1150–1380 °C`) + `Steam` → frothy buoyant `Pumice`.
+- **Emergent Greenhouse Effect & Chronite `Radiation only` Toggle** (`src/Radiation.cpp`, `src/Simulation.hpp`, `src/Thermal.cpp`, `src/Reactions.cpp`, `src/ToolEditor.hpp`):
+  - `CO2`, `Methane`, and `Steam` selectively absorb outgoing thermal infrared (`>= 2000 nm`) while remaining transparent to visible starlight.
+  - Added `"Radiation only (normal cond/rx)"` toggle to Chronite's Shift-click menu.
+- **Neighborhood Radiative Cooling, Trapped Subsurface Pressure, & Search View (`3`)** (`src/Radiation.cpp`, `src/PressureGrid.cpp`, `src/Views.hpp`, `src/main.cpp`):
+  - Added optional `Surface cool radius` (`0–8`, default `0`) and `Trapped sub-pressure` (default OFF, with rigid moving-planetoid pressure advection) in the `S` settings menu.
+  - Added **Search View (`3` hotkey)** with quick-filter pills (`Fused`, `Living`, `Rad`), live text search for any element name with clickable narrowing chips, live match pixel count, dimmed non-matching background, and pulsing highlight rings for sparse matches.
+- **`VOLCANIC WORLD` Scenario** (`src/Planetoids.cpp`, `src/main.cpp`):
+  - Non-Chronite ~75k-mass temperate ocean world (`Vulcan`) with 3 staggered shallow `Brimstone` magma pockets that erupt episodically while keeping oceans and surface habitable over 20,000+ ticks, plus an orbiting volcanic moon (`Cinder`) on wide maps.
+
 ## 0.31 Whimsical Interplanetary Space
 
 ### 0.31.8

@@ -104,6 +104,15 @@ enum ReactionId : std::int16_t {
     RxBlackPetalAutoIgnite = 83,
     RxWhitePetalFireBurn = 84,
     RxWhitePetalAutoIgnite = 85,
+    // Volcanic outgassing & hydrothermal reactions:
+    RxVolcanicLimestoneCO2 = 86,  // Lava (>=1250 C) + Limestone -> CO2 + pressure
+    RxVolcanicMantleCO2    = 87,  // Lava (>=1500 C) + Granite -> trace CO2 + pressure
+    RxVolcanicClaySteam    = 88,  // Lava (>=1220 C) + Clay -> Steam + pressure
+    RxVolcanicSlurrySteam  = 89,  // Lava (>=1220 C) + Slurry -> Steam + pressure
+    RxVolcanicSulfur       = 90,  // Lava (>=1450 C) + Basalt -> GaseousSulfur (condenses to Sulfur!)
+    RxVolcanicPumice       = 91,  // Lava (1150..1380 C) + Steam -> frothy Pumice
+    RxVolcanicAsh          = 92,  // Lava (>=1200 C) + Steam -> volcanic ash (Soot, mass-conserving)
+    RxSootFertilize        = 93,  // Soot + Water (<95 C) -> fertile Soil
     RxCount
 };
 

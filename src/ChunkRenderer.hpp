@@ -206,6 +206,12 @@ struct ChunkImage {
                                  static_cast<unsigned char>(std::clamp(158 + v / 2, 0, 255)),
                                  static_cast<unsigned char>(std::clamp(58 + v / 2, 0, 255)), 255};
                     }
+                } else if (p->material == sim::Material::Fireworks && p->aux1 == 2) {
+                    color = ColorFromHSV(float((p->aux0 % 360 + 360) % 360), 0.92f, 1.0f);
+                } else if (p->material == sim::Material::Fireworks && p->aux1 == 3) {
+                    color = {255, 248, 195, 255};
+                } else if (p->material == sim::Material::Fireworks && p->aux1 == 1) {
+                    color = {255, 224, 110, 255};
                 }
             }
             if (showLife) {
@@ -245,7 +251,7 @@ struct ChunkImage {
             if(showIncandescent && !temperature && !showLife && p->material!=sim::Material::Fire) color=blackbodyTint(color,p->temperature);
             const int at = (y-r.y+1)*Width + x-r.x+1;
             pixels[at+Side] = color;
-            animated |= p->material == sim::Material::Adamantite || p->material == sim::Material::Quartz || p->material == sim::Material::Glass || p->material == sim::Material::Obsidian || p->material == sim::Material::Iridium || p->material == sim::Material::Osmium || p->material == sim::Material::Fire || p->material == sim::Material::Plasma || p->material == sim::Material::Nova || p->material == sim::Material::Frost || p->material == sim::Material::Gallium || p->material == sim::Material::Calorite || p->material == sim::Material::Chronite || p->material == sim::Material::CosmicDust || p->material == sim::Material::Strangelet || sim::isAntimatter(p->material);
+            animated |= p->material == sim::Material::Adamantite || p->material == sim::Material::Quartz || p->material == sim::Material::Glass || p->material == sim::Material::Obsidian || p->material == sim::Material::Iridium || p->material == sim::Material::Osmium || p->material == sim::Material::Fire || p->material == sim::Material::Plasma || p->material == sim::Material::Nova || p->material == sim::Material::Frost || p->material == sim::Material::Gallium || p->material == sim::Material::Calorite || p->material == sim::Material::Brimstone || p->material == sim::Material::Dest || p->material == sim::Material::ChaffBomb || p->material == sim::Material::Chaff || p->material == sim::Material::Flashbang || p->material == sim::Material::Chronite || p->material == sim::Material::CosmicDust || p->material == sim::Material::Strangelet || sim::isAntimatter(p->material);
             if (!sim::isLiquidLike(*p)) return;
             liquid = true;
             liquidAnimated |= (p->visualSeed%5)==0;

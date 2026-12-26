@@ -102,7 +102,13 @@ inline Color shadeParticlePixel(const sim::Particle* p, unsigned frame, unsigned
         : grain(p->material, p->visualSeed, frame, liquidFrame,
                 p->material == sim::Material::Bremsstrahlite && p->countdown == 0, fireLife);
     if (!temperature && !lifeView) {
-        if (p->material == sim::Material::Leaf && static_cast<sim::SpeciesId>(p->lifeSpecies) == sim::SpeciesId::Kelp) {
+        if (p->material == sim::Material::Fireworks && p->aux1 == 2) {
+            c = ColorFromHSV(float((p->aux0 % 360 + 360) % 360), 0.92f, 1.0f);
+        } else if (p->material == sim::Material::Fireworks && p->aux1 == 3) {
+            c = {255, 248, 195, 255};
+        } else if (p->material == sim::Material::Fireworks && p->aux1 == 1) {
+            c = {255, 224, 110, 255};
+        } else if (p->material == sim::Material::Leaf && static_cast<sim::SpeciesId>(p->lifeSpecies) == sim::SpeciesId::Kelp) {
             static constexpr unsigned char KelpRGB[3][3] = {
                 {154, 192, 44},  // 0: golden-olive kelp
                 {64, 178, 134},  // 1: deep ocean-teal kelp

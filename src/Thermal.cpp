@@ -187,7 +187,7 @@ void Simulation::conductHeat() {
     for(auto h:particles_.activeHandles()) {
         auto* a=particles_.get(h);
         if(!a) continue;
-        const double ts = anyChronite ? double(timeScaleAt(a->x(), a->y())) : 1.0;
+        const double ts = anyChronite ? double(timeScaleAt(a->x(), a->y(), false)) : 1.0;
         for(Cell d : {Cell{1,0},Cell{0,1}}) {
             auto* b=particles_.get(planetoid_.grid.at(a->x()+d.x,a->y()+d.y));
             if(!b || b==a || b->temperature==a->temperature) continue;
@@ -234,6 +234,7 @@ void Simulation::conductHeatScheduled() {
                 const int wx0 = r.x + layer.offset.x, wy0 = r.y + layer.offset.y;
                 const int wx1 = wx0 + ChunkGrid::ChunkSize - 1, wy1 = wy0 + ChunkGrid::ChunkSize - 1;
                 for (const auto& f : chroniteFields_) {
+                    if (f.radiationOnly) continue;
                     const int cx = std::clamp(f.x, wx0, wx1);
                     const int cy = std::clamp(f.y, wy0, wy1);
                     const int dx = f.x - cx, dy = f.y - cy;
@@ -291,7 +292,7 @@ void Simulation::conductHeatScheduled() {
                 const ParticleHandle h = r.cells[row * ChunkGrid::ChunkSize + col];
                 auto* a = particles_.get(h);
                 if (!a) continue;
-                double ts = t.inChronite ? double(timeScaleAt(a->x(), a->y())) : 1.0;
+                double ts = t.inChronite ? double(timeScaleAt(a->x(), a->y(), false)) : 1.0;
                 int diodeDir = -1;
                 if (t.inChronite && !vacuumFields_.empty()) {
                     const VacuumField* vf = nullptr;
@@ -303,6 +304,23 @@ void Simulation::conductHeatScheduled() {
                     a->temperature = std::min(1600.0f, a->temperature + 4.0f * float(t.stepInterval) * float(std::abs(ts)));
                     chunkChanged = true;
                     edges |= 16U;
+                } else if (a->material == Material::Brimstone) {
+                    const int thState = a->aux1 & 3;
+                    if (thState == 1 || thState == 2) {
+                        const int tPct = (a->aux1 >> 2) & 0xFF;
+                        const int rPct = (a->aux1 >> 10) & 0xFF;
+                        const float effTarget = brimstoneTargetTemp_ * (tPct > 0 ? float(tPct) * 0.01f : 1.0f);
+                        const float effRate = brimstoneHeatRate_ * (rPct > 0 ? float(rPct) * 0.01f : 1.0f);
+                        if (a->temperature < effTarget) {
+                            a->temperature = std::min(effTarget, a->temperature + effRate * float(t.stepInterval) * float(std::abs(ts)));
+                            chunkChanged = true;
+                            edges |= 16U;
+                        }
+                    } else if (thState == 3 && a->temperature > 450.0f) {
+                        a->temperature = std::max(450.0f, a->temperature - 26.0f * float(t.stepInterval) * float(std::abs(ts)));
+                        chunkChanged = true;
+                        edges |= 16U;
+                    }
                 }
                 const bool rightInChunk = (col + 1 < ChunkGrid::ChunkSize);
                 ParticleHandle rightH = rightInChunk
@@ -379,7 +397,7 @@ void Simulation::conductHeatScheduled() {
                 const ParticleHandle h = r.cells[row * ChunkGrid::ChunkSize + col];
                 auto* a = particles_.get(h);
                 if (!a) continue;
-                double ts = t.inChronite ? double(timeScaleAt(a->x(), a->y())) : 1.0;
+                double ts = t.inChronite ? double(timeScaleAt(a->x(), a->y(), false)) : 1.0;
                 int diodeDir = -1;
                 if (t.inChronite && !vacuumFields_.empty()) {
                     const VacuumField* vf = nullptr;
@@ -391,6 +409,23 @@ void Simulation::conductHeatScheduled() {
                     a->temperature = std::min(1600.0f, a->temperature + 4.0f * float(t.stepInterval) * float(std::abs(ts)));
                     chunkChanged = true;
                     planetoid_.grid.markThermalDirty(a->x(), a->y(), a->owner);
+                } else if (a->material == Material::Brimstone) {
+                    const int thState = a->aux1 & 3;
+                    if (thState == 1 || thState == 2) {
+                        const int tPct = (a->aux1 >> 2) & 0xFF;
+                        const int rPct = (a->aux1 >> 10) & 0xFF;
+                        const float effTarget = brimstoneTargetTemp_ * (tPct > 0 ? float(tPct) * 0.01f : 1.0f);
+                        const float effRate = brimstoneHeatRate_ * (rPct > 0 ? float(rPct) * 0.01f : 1.0f);
+                        if (a->temperature < effTarget) {
+                            a->temperature = std::min(effTarget, a->temperature + effRate * float(t.stepInterval) * float(std::abs(ts)));
+                            chunkChanged = true;
+                            planetoid_.grid.markThermalDirty(a->x(), a->y(), a->owner);
+                        }
+                    } else if (thState == 3 && a->temperature > 450.0f) {
+                        a->temperature = std::max(450.0f, a->temperature - 26.0f * float(t.stepInterval) * float(std::abs(ts)));
+                        chunkChanged = true;
+                        planetoid_.grid.markThermalDirty(a->x(), a->y(), a->owner);
+                    }
                 }
                 const bool rightInChunk = (col + 1 < ChunkGrid::ChunkSize);
                 ParticleHandle rightH = rightInChunk ? r.cells[row * ChunkGrid::ChunkSize + col + 1] : 0;
@@ -500,10 +535,10 @@ void Simulation::updatePhases() {
                 const float freeze = table[static_cast<std::size_t>(materialId(origin) + ThermalOffset)].heatPoint;
                 if (p.temperature < freeze + 50) p.coolingTicks += coolStep;
                 else p.coolingTicks = 0;
-                if (p.temperature < freeze) result = p.coolingTicks < 90 ? Material::Obsidian : origin;
+                if (p.temperature < freeze) result = p.coolingTicks < 25 ? Material::Obsidian : origin;
             }
         } else if (original == Material::Obsidian && p.temperature > spec.heatPoint) {
-            result = ((rng_() % 100U) < 70U) ? Material::Lava : Material::MoltenGlass;
+            result = ((rng_() % 100U) < 95U) ? Material::Lava : Material::MoltenGlass;
         } else if (original == Material::Brine && p.temperature > spec.heatPoint) {
             // Boiling Brine precipitates Salt crystals (~25% direct Salt, ~75% Steam).
             result = ((rng_() % 100U) < 25U) ? Material::Salt : Material::Steam;

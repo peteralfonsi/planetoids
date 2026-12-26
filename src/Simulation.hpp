@@ -95,6 +95,11 @@ public:
     void setHeatDeadbandMilli(int value) { settings_.heatDeadbandMilli=std::clamp(value,0,1000); }
     void setImpactHeating(int value) { settings_.impactHeating=std::clamp(value,0,50000); }
     void setPressureCoupling(int value) { settings_.pressureCoupling=std::clamp(value,0,500); }
+    void setSurfaceCoolingRadius(int value) { settings_.surfaceCoolingRadius=std::clamp(value,0,8); }
+    void setTrappedSubsurfacePressure(int value) {
+        settings_.trappedSubsurfacePressure = std::clamp(value, 0, 1);
+        pressure_.setTrappedSubsurface(settings_.trappedSubsurfacePressure != 0);
+    }
     void updatePhases();
     std::uint64_t thermalRevision() const { return thermalRevision_; }
     std::uint64_t visualRevision() const { return visualRevision_; }
@@ -142,24 +147,30 @@ public:
         float scale = 50.0f;
         float baseScale = 50.0f;
         bool useGcm = false;
+        bool radiationOnly = false;
         ParticleHandle handle = 0;
     };
     float chroniteDefaultScale() const { return chroniteDefaultScale_; }
     void setChroniteDefaultScale(float s) { chroniteDefaultScale_ = std::clamp(s, 0.01f, 10000.0f); }
     bool chroniteDefaultUseGcm() const { return chroniteDefaultUseGcm_; }
     void setChroniteDefaultUseGcm(bool v) { chroniteDefaultUseGcm_ = v; }
+    bool chroniteDefaultRadiationOnly() const { return chroniteDefaultRadiationOnly_; }
+    void setChroniteDefaultRadiationOnly(bool v) { chroniteDefaultRadiationOnly_ = v; }
     float chroniteScaleOf(ParticleHandle h) const;
     bool chroniteUseGcmOf(ParticleHandle h) const;
+    bool chroniteRadiationOnlyOf(ParticleHandle h) const;
     bool setChroniteScaleAt(int x, int y, float s);
     bool setChroniteUseGcmAt(int x, int y, bool useGcm);
+    bool setChroniteRadiationOnlyAt(int x, int y, bool radOnly);
     float globalChroniteMultiplier() const;
     bool hasChronite() const { return !chroniteFields_.empty(); }
     const std::vector<ChroniteField>& chroniteFields() const { return chroniteFields_; }
-    float timeScaleAt(int x, int y) const {
+    float timeScaleAt(int x, int y, bool forRadiation = true) const {
         if (chroniteFields_.empty() && vacuumFields_.empty()) return 1.0f;
         float best = 1.0f;
         bool hit = false;
         for (const auto& f : chroniteFields_) {
+            if (!forRadiation && f.radiationOnly) continue;
             const int dx = x - f.x, dy = y - f.y;
             if (dx * dx + dy * dy <= f.radius * f.radius) {
                 if (!hit) { best = f.scale; hit = true; }
@@ -309,7 +320,10 @@ public:
     const ParticlePool& particles() const { return particles_; }
     ParticlePool& particles() { return particles_; }
 
-    void restoreDefaults() { settings_ = SimulationSettings{}; }
+    void restoreDefaults() {
+        settings_ = SimulationSettings{};
+        pressure_.setTrappedSubsurface(false);
+    }
     const SimulationSettings& settings() const { return settings_; }
     void setLiquidDelay(int ticks) { settings_.liquidDelay = std::clamp(ticks, 0, MaxDelay); }
     void setPowderSwapInterval(int ticks) { settings_.powderSwapInterval = std::clamp(ticks, 0, MaxDelay); }
@@ -368,6 +382,22 @@ public:
     void seedLivingPlanetoids(std::uint32_t seed=0);
     void seedEden(std::uint32_t seed=0);
     void seedEcosystems(std::uint32_t seed=0);
+    void seedVolcanicWorld(std::uint32_t seed=0);
+    struct ExplosiveFlash {
+        float x = 0.0f, y = 0.0f;
+        int age = 0, maxAge = 12;
+        float radius = 14.0f;
+        std::uint8_t kind = 0; // 0 = DEST 4-pointed beam, 1 = Flashbang burst, 2 = Firework pop halo
+        std::uint16_t hue = 0;
+    };
+    const std::vector<ExplosiveFlash>& explosiveFlashes() const { return explosiveFlashes_; }
+    bool hasActiveFireworks() const { return hasActiveFireworks_; }
+    void setBrimstoneParams(float targetTemp, float heatRate, float pressureStrength, int pressureInterval) {
+        brimstoneTargetTemp_ = targetTemp;
+        brimstoneHeatRate_ = heatRate;
+        brimstonePressureStrength_ = pressureStrength;
+        brimstonePressureInterval_ = std::max(10, pressureInterval);
+    }
     void seedDaisyworld(std::uint32_t seed=0);
     void seedSunChronite(std::uint32_t seed=0);
     void seedGasGiant(std::uint32_t seed=0);
@@ -382,6 +412,12 @@ private:
     std::vector<ParticleHandle> blackHoleHandles_;
     std::vector<ParticleHandle> whiteHoleHandles_;
     std::vector<ParticleHandle> chroniteHandles_;
+    std::vector<ParticleHandle> brimstoneHandles_;
+    float brimstoneTargetTemp_ = 3200.0f;
+    float brimstoneHeatRate_ = 65.0f;
+    float brimstonePressureStrength_ = 11.0f;
+    int brimstonePressureInterval_ = 8500; // mean dormancy ticks between coordinated pocket eruptions
+    void updateBrimstone();
     std::vector<VacuumField> vacuumFields_;
     float defaultVacuumRange_ = 120.0f;
     bool defaultVacuumUnlimited_ = false;
@@ -397,6 +433,7 @@ private:
     std::vector<ChroniteField> chroniteFields_;
     float chroniteDefaultScale_ = 250.0f;
     bool chroniteDefaultUseGcm_ = false;
+    bool chroniteDefaultRadiationOnly_ = false;
     std::uint32_t gcmSeed_ = 1337U;
     void refreshChroniteFields();
     double bremsstrahliteWeight_=1.;
@@ -450,6 +487,14 @@ private:
     bool updateNova(ParticleHandle handle, Particle& particle);
     bool updateQuake(ParticleHandle handle, Particle& particle);
     bool updateFrost(ParticleHandle handle, Particle& particle);
+    bool updateDest(ParticleHandle handle, Particle& particle);
+    bool updateFireworks(ParticleHandle handle, Particle& particle);
+    bool updateChaffBomb(ParticleHandle handle, Particle& particle);
+    bool updateChaff(ParticleHandle handle, Particle& particle);
+    bool updateCluster(ParticleHandle handle, Particle& particle);
+    bool updateFlashbang(ParticleHandle handle, Particle& particle);
+    std::vector<ExplosiveFlash> explosiveFlashes_;
+    bool hasActiveFireworks_ = false;
     bool stepParticleReactions(ParticleHandle handle, Particle& particle);
     bool applyReactionOutcome(ParticleHandle handle, Particle& particle,
                               const ReactionOutcome& out, const ReactionRule* sourceRule);

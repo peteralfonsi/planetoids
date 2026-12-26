@@ -319,6 +319,10 @@ constexpr DebugSetting Controls[] = {
      &sim::SimulationSettings::impactHeating, &sim::Simulation::setImpactHeating},
     {"Pressure coupling", "%", 500,
      &sim::SimulationSettings::pressureCoupling, &sim::Simulation::setPressureCoupling},
+    {"Surface cool radius", "cell", 8,
+     &sim::SimulationSettings::surfaceCoolingRadius, &sim::Simulation::setSurfaceCoolingRadius, 1},
+    {"Trapped sub-pressure", "bool", 1,
+     &sim::SimulationSettings::trappedSubsurfacePressure, &sim::Simulation::setTrappedSubsurfacePressure, 1},
     {"Mass response", "tick", 240,
      &sim::SimulationSettings::massResponse, &sim::Simulation::setMassResponse, 1},
     {"Merger delay", "tick", 240,
@@ -529,7 +533,7 @@ void sidebar(const sim::Simulation& world, int radius, int h, bool paused, int b
     if (pointInRect(GetMousePosition(), controls)) {
         const char* lines[] = {"Left / right: paint / erase", "Shift-click: inspect pixel, life, or gravicenter",
             "Shift + drag / Arrows: pan   Wheel: zoom", "[ ] / Shift + wheel: size   B: shape",
-            "Space: pause    .: single step", "0/1/2/6/7/9: chunks/grav/press/temp/norm/life",
+            "Space: pause    .: single step", "0/1/2/3/6/7/9: chunks/grav/press/solids/temp/norm/life",
             "S: settings   P: timings   C: clear   N: names", "In S: Up/Down select, Left/Right adjust",
             "Shift + right: erase connected   L: rad   E: border",
             "Shift-click tunable tools & elements"};
@@ -547,7 +551,7 @@ void sidebar(const sim::Simulation& world, int radius, int h, bool paused, int b
 struct ScenarioMenu {
     bool open = false;
     int scroll=0;
-    static constexpr const char* names[] = {"PLANETOIDS", "LIVING PLANETOIDS", "EDEN", "ECOSYSTEMS", "DAISYWORLD", "SUN + CHRONITE", "GAS GIANT", "ACCRETION", "ORBIT", "FLYBY", "SAND + WATER", "FOUR MATERIALS"};
+    static constexpr const char* names[] = {"PLANETOIDS", "LIVING PLANETOIDS", "EDEN", "ECOSYSTEMS", "VOLCANIC WORLD", "DAISYWORLD", "SUN + CHRONITE", "GAS GIANT", "ACCRETION", "ORBIT", "FLYBY", "SAND + WATER", "FOUR MATERIALS"};
     Rectangle button(int h) const { return {14,float(h-128),Sidebar-28,30}; }
     void load(int index, sim::Simulation& world, Camera2D& camera, int w, int h) {
         auto makeSeed = []() {
@@ -559,20 +563,21 @@ struct ScenarioMenu {
             case 1: world.seedLivingPlanetoids(makeSeed()); break;
             case 2: world.seedEden(makeSeed()); break;
             case 3: world.seedEcosystems(makeSeed()); break;
-            case 4: world.seedDaisyworld(makeSeed()); break;
-            case 5: world.seedSunChronite(makeSeed()); break;
-            case 6: world.seedGasGiant(makeSeed()); break;
-            case 7: world.seedAccretion(); break;
-            case 8: world.seedOrbit(); break;
-            case 9: world.seedFlyby(); break;
-            case 10: world.seedDemo(false); break;
-            case 11: world.seedDemo(true); break;
+            case 4: world.seedVolcanicWorld(makeSeed()); break;
+            case 5: world.seedDaisyworld(makeSeed()); break;
+            case 6: world.seedSunChronite(makeSeed()); break;
+            case 7: world.seedGasGiant(makeSeed()); break;
+            case 8: world.seedAccretion(); break;
+            case 9: world.seedOrbit(); break;
+            case 10: world.seedFlyby(); break;
+            case 11: world.seedDemo(false); break;
+            case 12: world.seedDemo(true); break;
         }
         camera.target={world.planetoid().grid.width()*.5f,world.planetoid().grid.height()*.5f};
         const float vw=float(w-Sidebar), vh=float(h-Strip);
-        float fitW=(index==0 || index==1 || index==2 || index==3)?5960.f:index==4?3300.f:index==5?920.f:index==6?1600.f:index==9?900.f:520.f;
-        float fitH=(index==0 || index==1 || index==2 || index==3)?3820.f:index==4?760.f:index==5?1200.f:index==8?560.f:520.f;
-        if(index==0 || index==1 || index==2 || index==3 || index==5) for(const auto& g:world.field().grids) {
+        float fitW=(index==0 || index==1 || index==2 || index==3)?5960.f:index==4?960.f:index==5?3300.f:index==6?920.f:index==7?1600.f:index==10?900.f:520.f;
+        float fitH=(index==0 || index==1 || index==2 || index==3)?3820.f:index==4?720.f:index==5?760.f:index==6?1200.f:index==9?560.f:520.f;
+        if(index==0 || index==1 || index==2 || index==3 || index==6) for(const auto& g:world.field().grids) {
             fitW=std::max(fitW,2*(std::abs(g.center.x-camera.target.x)+240));
             fitH=std::max(fitH,2*(std::abs(g.center.y-camera.target.y)+240));
         }
@@ -586,7 +591,7 @@ struct ScenarioMenu {
         if(open && click && Palette::categoryHit(mouse)) { open=false; return false; }
         if(!open || mouse.y<h-Strip || mouse.x<Sidebar) return false;
         const auto wheel=GetMouseWheelMoveV();
-        scroll=std::clamp(scroll-int((wheel.x+wheel.y)*52),0,std::max(0,Sidebar+1600-w));
+        scroll=std::clamp(scroll-int((wheel.x+wheel.y)*52),0,std::max(0,Sidebar+1800-w));
         if(!click) return false;
         const float tileY=float(h-Strip+(Strip-24)/2);
         for(int i=0;i<int(std::size(names));++i) {
@@ -663,7 +668,7 @@ void drawStarfield(Texture2D clouds,const Camera2D& camera,int width,int height)
 int main() {
     SetTraceLogLevel(LOG_WARNING);
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
-    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.31.8");
+    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.32.2");
     SetExitKey(KEY_NULL);
     SetWindowMinSize(670, 604);
     SetTargetFPS(60);
@@ -715,6 +720,7 @@ int main() {
 
     sim::Simulation simulation(WorldSide, WorldSide);
     ViewSelector views;
+    SearchFilter searchFilter;
     const auto& grid = simulation.planetoid().grid;
     bool paused = false;
     bool debugMenuOpen = false;
@@ -821,7 +827,14 @@ int main() {
             }
         }
         const bool editing = wasEditing || editor.target || bodyEditor.target || toolEditor.kind;
-        if (editing) {
+        bool searchConsumed = false;
+        if (!editing && !debugMenuOpen && views.current == View::Search) {
+            searchConsumed = searchFilter.input(mouse, leftPress, screenWidth);
+        } else if (views.current != View::Search) {
+            searchFilter.focused = false;
+        }
+        const bool typingSearch = searchFilter.focused;
+        if (editing || typingSearch) {
             painting = erasing = draggingCamera = false;
         } else {
             // The debug panel is modal and always pauses simulation. Closing it
@@ -881,9 +894,11 @@ int main() {
             }
 
         }
-        const bool modal = debugMenuOpen || editing;
+        const bool modal = debugMenuOpen || editing || typingSearch;
+        const bool overSearchBar = (views.current == View::Search) &&
+            CheckCollisionPointRec(mouse, searchFilter.barRect(screenWidth));
         // Shift + left-button drag pans; an ordinary left drag paints.
-        if (!modal && overWorld) {
+        if (!modal && overWorld && !searchConsumed && !overSearchBar) {
             if (leftPress) {
                 draggingCamera = shift;
                 painting = !shift;
@@ -1132,7 +1147,8 @@ int main() {
         if(debugPanel.stars && views.current==View::Normal) drawStarfield(clouds,camera,screenWidth,screenHeight);
 
         BeginMode2D(camera);
-        const Color tint = views.current == View::Gravity ? Color{178,185,200,200} : WHITE;
+        const Color tint = (views.current == View::Search) ? Color{72,78,88,200}
+                         : (views.current == View::Gravity) ? Color{155,165,180,195} : WHITE;
         if(incandescentView) drawBlackbodyAuras(simulation,window,camera.zoom,interpolate,blackbodyAura);
         if(views.current==View::Normal) drawGasAuras(simulation,window,camera.zoom,interpolate,sparkle,blackbodyAura);
         if (window.stride == 1) renderer.draw(tint);
@@ -1458,10 +1474,91 @@ int main() {
                          Fade(Color{255, 86, 108, 255}, wallAlpha));
             }
         }
+        if (!simulation.explosiveFlashes().empty() && views.current != View::Temperature) {
+            BeginBlendMode(BLEND_ADDITIVE);
+            for (const auto& ef : simulation.explosiveFlashes()) {
+                const float frac = std::clamp(float(ef.age) / float(std::max(1, ef.maxAge)), 0.0f, 1.0f);
+                const float alpha = (1.0f - frac) * (1.0f - 0.35f * frac);
+                const Vector2 c{ef.x, ef.y};
+                if (ef.kind == 0) {
+                    // Signature DEST 4-pointed red-orange-yellow cross beams!
+                    const float len = ef.radius * (0.75f + 0.65f * frac);
+                    const float wOuter = std::max(1.4f, 3.8f * (1.0f - 0.45f * frac));
+                    const float wMid   = std::max(0.9f, 2.2f * (1.0f - 0.45f * frac));
+                    const float wCore  = std::max(0.6f, 1.1f * (1.0f - 0.35f * frac));
+                    const Color cRed   = Fade(Color{255, 36, 18, 255}, alpha * 0.88f);
+                    const Color cOrg   = Fade(Color{255, 148, 26, 255}, alpha * 0.94f);
+                    const Color cYel   = Fade(Color{255, 248, 155, 255}, alpha);
+                    // Horizontal & vertical outer red beams
+                    DrawLineEx({c.x - len, c.y}, {c.x + len, c.y}, wOuter, cRed);
+                    DrawLineEx({c.x, c.y - len}, {c.x, c.y + len}, wOuter, cRed);
+                    // Mid orange beams
+                    DrawLineEx({c.x - len * 0.74f, c.y}, {c.x + len * 0.74f, c.y}, wMid, cOrg);
+                    DrawLineEx({c.x, c.y - len * 0.74f}, {c.x, c.y + len * 0.74f}, wMid, cOrg);
+                    // Inner bright yellow-white beams & star core
+                    DrawLineEx({c.x - len * 0.45f, c.y}, {c.x + len * 0.45f, c.y}, wCore, cYel);
+                    DrawLineEx({c.x, c.y - len * 0.45f}, {c.x, c.y + len * 0.45f}, wCore, cYel);
+                    DrawCircleV(c, std::max(1.5f, 3.2f * (1.0f - 0.4f * frac)), cYel);
+                } else if (ef.kind == 1) {
+                    // Flashbang blinding white-cyan photon burst!
+                    const float r = ef.radius * (0.20f + 0.85f * frac);
+                    DrawCircleV(c, std::max(2.0f, ef.radius * 0.45f * (1.0f - frac)),
+                                Fade(Color{235, 252, 255, 255}, alpha * 0.95f));
+                    DrawRing(c, std::max(0.0f, r - 2.2f), r, 0.0f, 360.0f, 48,
+                             Fade(Color{165, 245, 255, 255}, alpha * 0.85f));
+                } else {
+                    // Subtle firework burst pop halo in the firework's rainbow hue!
+                    const Color popCol = ColorFromHSV(float(ef.hue % 360U), 0.78f, 1.0f);
+                    const float r = ef.radius * (0.25f + 0.75f * frac);
+                    const float coreR = ef.radius * 0.30f * (1.0f - frac);
+                    DrawTexturePro(blackbodyAura, {0, 0, float(blackbodyAura.width), float(blackbodyAura.height)},
+                                   {c.x - coreR, c.y - coreR, coreR * 2.0f, coreR * 2.0f}, {0, 0}, 0.0f,
+                                   Fade(popCol, alpha * 0.45f));
+                    DrawRing(c, std::max(0.0f, r - 1.0f), r, 0.0f, 360.0f, 36,
+                             Fade(popCol, alpha * 0.35f));
+                }
+            }
+            EndBlendMode();
+        }
+        if (simulation.hasActiveFireworks() && views.current != View::Temperature) {
+            const float vLeft = float(window.left) - 10.0f;
+            const float vTop = float(window.top) - 10.0f;
+            const float vRight = float(window.left + window.width * window.stride) + 10.0f;
+            const float vBottom = float(window.top + window.height * window.stride) + 10.0f;
+            const auto& fGrids = simulation.field().grids;
+            const Rectangle auraSrc{0, 0, float(blackbodyAura.width), float(blackbodyAura.height)};
+            BeginBlendMode(BLEND_ADDITIVE);
+            for (const auto& fp : simulation.particles().slots()) {
+                if (!fp.alive || fp.material != sim::Material::Fireworks || fp.aux1 == 0) continue;
+                float fx = float(fp.x()) + 0.5f, fy = float(fp.y()) + 0.5f;
+                if (interpolate && fp.owner >= 0 && fp.owner < int(fGrids.size())) {
+                    const auto off = fGrids[fp.owner].displayOffset();
+                    fx += off.x; fy += off.y;
+                }
+                if (fx < vLeft || fx > vRight || fy < vTop || fy > vBottom) continue;
+                Color glow;
+                float rad;
+                if (fp.aux1 == 2) {
+                    const float life = std::clamp(float(fp.countdown) / 30.0f, 0.25f, 1.0f);
+                    glow = Fade(ColorFromHSV(float((fp.aux0 % 360 + 360) % 360), 0.88f, 1.0f), 0.34f * life);
+                    rad = 2.6f + 1.0f * life;
+                } else if (fp.aux1 == 3) {
+                    glow = Color{255, 245, 190, 110};
+                    rad = 3.5f;
+                } else {
+                    glow = Color{255, 200, 95, 85};
+                    rad = 2.4f;
+                }
+                DrawTexturePro(blackbodyAura, auraSrc,
+                               {fx - rad, fy - rad, rad * 2.0f, rad * 2.0f}, {0, 0}, 0.0f, glow);
+            }
+            EndBlendMode();
+        }
         animalSprites.drawAll(simulation, views.current == View::Life, views.current == View::Temperature, interpolate);
         if (views.current == View::Chunks) drawChunks(simulation, window, camera.zoom);
         if (views.current == View::Gravity) drawGravity(simulation, window, camera.zoom, interpolate, debugPanel.trails);
         if (views.current == View::Pressure) drawPressure(simulation, window, camera.zoom);
+        if (views.current == View::Search) drawSearch(simulation, window, interpolate, camera.zoom, searchFilter);
         EndMode2D();
         if (debugPanel.border) {
             BeginScissorMode(Sidebar, 0, screenWidth - Sidebar, screenHeight - Strip);
@@ -2168,6 +2265,7 @@ int main() {
             DrawCircle(int(dotX), int(barY) + 2, 3.5f, Color{182, 166, 255, 255});
         }
         // Show Migrations checkbox (visible in Life View) right above Show Isotherms
+        if (views.current == View::Search) searchFilter.drawBar(screenWidth);
         if (views.current == View::Life) {
             const Rectangle migRect{14.f, float(screenHeight - 186), float(Sidebar - 28), 24.f};
             const bool migHover = pointInRect(mouse, migRect);

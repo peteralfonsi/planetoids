@@ -90,6 +90,54 @@ inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsign
                        std::clamp(68 + v / 2 + ember / 2, 0, 255),
                        std::clamp(34 + v / 2, 0, 255));
         }
+        case sim::Material::Brimstone: {
+            // Deep graphite-bronze actinide with pulsing incandescent amber-gold veins.
+            const float wave = 0.5f + 0.5f * std::sin(float(frame) * 0.16f + float(x % 29U) * 0.5f);
+            const bool vein = ((x + frame * 3U) % 23U) < 3U;
+            if (vein) return rgb(255, int(std::lround(210.f + 35.f * wave)), int(std::lround(96.f + 48.f * wave)));
+            return rgb(std::clamp(112 + v + int(std::lround(42.f * wave)), 0, 255),
+                       std::clamp(88 + v / 2 + int(std::lround(32.f * wave)), 0, 255),
+                       std::clamp(58 + v / 2, 0, 255));
+        }
+        case sim::Material::Dest: {
+            // Iconic deep crimson Powder Toy DEST with angry scarlet-gold shimmer.
+            const bool spark = ((x + frame * 7U) % 19U) < 2U;
+            if (spark) return rgb(255, 130, 48);
+            return rgb(std::clamp(205 + v, 0, 255), std::clamp(22 + v / 3, 0, 255), std::clamp(26 + v / 3, 0, 255));
+        }
+        case sim::Material::Fireworks: {
+            // Bright tangerine-orange pyrotechnic powder (embers override color with rainbow HSV!).
+            return rgb(std::clamp(245 + v / 2, 0, 255), std::clamp(124 + v, 0, 255), std::clamp(28 + v / 2, 0, 255));
+        }
+        case sim::Material::ChaffBomb: {
+            // Metallic olive-steel canister powder with subtle silver flecks.
+            const bool fleck = ((x + frame * 3U) % 17U) == 0U;
+            if (fleck) return rgb(225, 232, 240);
+            return rgb(std::clamp(126 + v, 0, 255), std::clamp(138 + v, 0, 255), std::clamp(112 + v, 0, 255));
+        }
+        case sim::Material::Chaff: {
+            // Shimmering iridescent metallic foil strips!
+            const int glint = ((x + frame * 9U) % 11U) < 3U ? 65 : 0;
+            const int hue = int((x * 19U + frame * 13U) % 3U);
+            const int rTint = hue == 0 ? 18 : 0;
+            const int gTint = hue == 1 ? 18 : 0;
+            const int bTint = hue == 2 ? 22 : 0;
+            return rgb(std::clamp(178 + v + glint + rTint, 0, 255),
+                       std::clamp(186 + v + glint + gTint, 0, 255),
+                       std::clamp(198 + v + glint + bTint, 0, 255));
+        }
+        case sim::Material::Cluster: {
+            // Hazard amber-gold & charcoal submunition powder.
+            const bool band = ((x / 3U) & 1U) == 0U;
+            return band ? rgb(std::clamp(224 + v, 0, 255), std::clamp(162 + v, 0, 255), std::clamp(32 + v / 2, 0, 255))
+                        : rgb(std::clamp(88 + v, 0, 255), std::clamp(76 + v, 0, 255), std::clamp(58 + v / 2, 0, 255));
+        }
+        case sim::Material::Flashbang: {
+            // Crisp chalk-white / electric-cyan photobomb powder.
+            const bool pulse = ((x + frame * 5U) % 19U) < 3U;
+            if (pulse) return rgb(155, 248, 255);
+            return rgb(std::clamp(228 + v / 2, 0, 255), std::clamp(238 + v / 2, 0, 255), std::clamp(245 + v / 2, 0, 255));
+        }
         // Gases render as low-opacity core pixels paired with soft radial auras.
         case sim::Material::Steam: return rgba(156+v/2,204+v/2,245+v/3,78);
         case sim::Material::Oxygen: return rgba(96+v/2,210+v/2,228+v/3,64);
@@ -665,6 +713,13 @@ constexpr Element Elements[] = {
     {sim::Material::Antiwater, Radioactive, "ANTIWATER"},     // 84
     {sim::Material::Antihydrogen, Radioactive, "ANTI-H2"},    // 85
     {sim::Material::VacuumSeed, Special, "VACUUM SEED"},      // 86
+    {sim::Material::Brimstone, Radioactive, "BRIMSTONE"},     // 87
+    {sim::Material::Dest, Explosives, "DEST"},                // 88
+    {sim::Material::Fireworks, Explosives, "FIREWORKS"},      // 89
+    {sim::Material::ChaffBomb, Explosives, "CHAFF BOMB"},     // 90
+    {sim::Material::Chaff, Powders, "CHAFF"},                 // 91
+    {sim::Material::Cluster, Explosives, "CLUSTER"},          // 92
+    {sim::Material::Flashbang, Explosives, "FLASHBANG"},      // 93
     // Seeds & Spores (negative IDs — numbers hidden in dispenser UI)
     {sim::Material::GrassSeed, Seeds, "GRASS SEED"},
     {sim::Material::TreeSeed, Seeds, "TREE SEED"},
@@ -1055,7 +1110,7 @@ public:
         DrawLine(Sidebar - 1, 0, Sidebar - 1, h, PanelEdge);
         DrawLine(Sidebar, h - Strip, w, h - Strip, PanelEdge);
         label("PLANETOIDS", 16, 14, TextMain, 26);
-        label("0.31.8", 148, 19, Accent, 18);
+        label("0.32.2", 148, 19, Accent, 18);
         label("PALETTE", 16, 51, TextMuted);
         for (int i = 0; i < int(selected.size()); ++i) {
             auto rect = tab(i);
@@ -1133,7 +1188,7 @@ public:
             const auto& e = Elements[i];
             if (e.category != category) continue;
             if (category == Radioactive && (slot == 1 || slot == 6)) ++slot;
-            if ((e.material == sim::Material::Adamantite || e.material == sim::Material::Quartz || e.material == sim::Material::Glass || e.material == sim::Material::Obsidian || e.material == sim::Material::Iridium || e.material == sim::Material::Osmium || e.material == sim::Material::Nova || e.material == sim::Material::Quake || e.material == sim::Material::Thermite || e.material == sim::Material::Frost || e.material == sim::Material::Gallium || e.material == sim::Material::Calorite || e.material == sim::Material::Phosphor || e.material == sim::Material::Mirror || e.material == sim::Material::Soap || e.material == sim::Material::Chronite || e.material == sim::Material::CosmicDust || e.material == sim::Material::Strangelet || sim::isAntimatter(e.material) || e.material == sim::Material::VacuumSeed) && frame != lastFrame) refresh(i, frame);
+            if ((e.material == sim::Material::Adamantite || e.material == sim::Material::Quartz || e.material == sim::Material::Glass || e.material == sim::Material::Obsidian || e.material == sim::Material::Iridium || e.material == sim::Material::Osmium || e.material == sim::Material::Nova || e.material == sim::Material::Quake || e.material == sim::Material::Thermite || e.material == sim::Material::Frost || e.material == sim::Material::Gallium || e.material == sim::Material::Calorite || e.material == sim::Material::Brimstone || e.material == sim::Material::Dest || e.material == sim::Material::ChaffBomb || e.material == sim::Material::Chaff || e.material == sim::Material::Flashbang || e.material == sim::Material::Phosphor || e.material == sim::Material::Mirror || e.material == sim::Material::Soap || e.material == sim::Material::Chronite || e.material == sim::Material::CosmicDust || e.material == sim::Material::Strangelet || sim::isAntimatter(e.material) || e.material == sim::Material::VacuumSeed) && frame != lastFrame) refresh(i, frame);
             const Rectangle r = tile(slot++, h);
             const int x = int(r.x), y = int(r.y);
             DrawTextureEx(tiles[i], {r.x, r.y}, 0, 2, WHITE);
