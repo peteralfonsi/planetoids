@@ -91,12 +91,12 @@ inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsign
                        std::clamp(34 + v / 2, 0, 255));
         }
         case sim::Material::Brimstone: {
-            // Deep graphite-bronze actinide with pulsing incandescent amber-gold veins.
-            const float wave = 0.5f + 0.5f * std::sin(float(frame) * 0.16f + float(x % 29U) * 0.5f);
-            const bool vein = ((x + frame * 3U) % 23U) < 3U;
-            if (vein) return rgb(255, int(std::lround(210.f + 35.f * wave)), int(std::lround(96.f + 48.f * wave)));
-            return rgb(std::clamp(112 + v + int(std::lround(42.f * wave)), 0, 255),
-                       std::clamp(88 + v / 2 + int(std::lround(32.f * wave)), 0, 255),
+            // Deep graphite-bronze volcanic ore with occasional subtle amber veins (toned-down sparkle).
+            const float wave = 0.5f + 0.5f * std::sin(float(frame) * 0.08f + float(x % 29U) * 0.5f);
+            const bool vein = ((x + frame) % 79U) == 0U;
+            if (vein) return rgb(245, int(std::lround(188.f + 26.f * wave)), int(std::lround(84.f + 32.f * wave)));
+            return rgb(std::clamp(112 + v + int(std::lround(20.f * wave)), 0, 255),
+                       std::clamp(86 + v / 2 + int(std::lround(14.f * wave)), 0, 255),
                        std::clamp(58 + v / 2, 0, 255));
         }
         case sim::Material::Dest: {
@@ -127,10 +127,10 @@ inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsign
                        std::clamp(198 + v + glint + bTint, 0, 255));
         }
         case sim::Material::Cluster: {
-            // Hazard amber-gold & charcoal submunition powder.
-            const bool band = ((x / 3U) & 1U) == 0U;
-            return band ? rgb(std::clamp(224 + v, 0, 255), std::clamp(162 + v, 0, 255), std::clamp(32 + v / 2, 0, 255))
-                        : rgb(std::clamp(88 + v, 0, 255), std::clamp(76 + v, 0, 255), std::clamp(58 + v / 2, 0, 255));
+            // Majority vibrant orange with occasional crimson-red flecks.
+            const bool redFleck = ((x % 9U) < 2U);
+            return redFleck ? rgb(std::clamp(218 + v / 2, 0, 255), std::clamp(44 + v / 3, 0, 255), std::clamp(34 + v / 3, 0, 255))
+                            : rgb(std::clamp(236 + v / 2, 0, 255), std::clamp(124 + v, 0, 255), std::clamp(26 + v / 2, 0, 255));
         }
         case sim::Material::Flashbang: {
             // Crisp chalk-white / electric-cyan photobomb powder.
@@ -138,8 +138,30 @@ inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsign
             if (pulse) return rgb(155, 248, 255);
             return rgb(std::clamp(228 + v / 2, 0, 255), std::clamp(238 + v / 2, 0, 255), std::clamp(245 + v / 2, 0, 255));
         }
+        case sim::Material::Plutonium: {
+            // Fissile blue-green radioactive powder with a subtle eerie teal-mint shimmer.
+            const float wave = 0.5f + 0.5f * std::sin(float(frame) * 0.09f + float(x % 31U) * 0.45f);
+            const bool glint = ((x + frame) % 67U) == 0U;
+            if (glint) return rgb(118, 244, 214);
+            return rgb(std::clamp(34 + v / 2 + int(std::lround(14.f * wave)), 0, 255),
+                       std::clamp(152 + v + int(std::lround(26.f * wave)), 0, 255),
+                       std::clamp(142 + v + int(std::lround(22.f * wave)), 0, 255));
+        }
+        case sim::Material::Neutronium: {
+            // Ultra-dense degenerate matter: pulsing electric blue-white shimmer!
+            const float pulse = 0.5f + 0.5f * std::sin(float(frame) * 0.14f + float(x % 23U) * 0.35f);
+            return rgb(std::clamp(115 + v / 2 + int(std::lround(115.f * pulse)), 0, 255),
+                       std::clamp(185 + v / 2 + int(std::lround(65.f * pulse)), 0, 255),
+                       std::clamp(242 + v / 3 + int(std::lround(13.f * pulse)), 0, 255));
+        }
+        case sim::Material::Lightning: {
+            // Blinding electric white-blue arc with rapid crackle flicker!
+            const bool crackle = ((x + frame * 13U) % 5U) < 3U;
+            return crackle ? rgb(252, 254, 255) : rgb(175, 228, 255);
+        }
         // Gases render as low-opacity core pixels paired with soft radial auras.
         case sim::Material::Steam: return rgba(156+v/2,204+v/2,245+v/3,78);
+        case sim::Material::Fog:   return rgba(226+v/3,234+v/3,246+v/4,132);
         case sim::Material::Oxygen: return rgba(96+v/2,210+v/2,228+v/3,64);
         case sim::Material::Nitrogen: return rgba(154+v/2,166+v/2,214+v/2,64);
         case sim::Material::Hydrogen: return rgba(236+v/3,160+v/2,224+v/2,64);
@@ -435,6 +457,11 @@ inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsign
         case sim::Material::PodSeed:          return rgb(238 + v / 3, 78 + v / 3, 174 + v / 3);
         case sim::Material::FleshSeed:        return rgb(196 + v / 3, 62 + v / 3, 78 + v / 3);
         case sim::Material::CosmicDust: {
+            // Deep slate-blue-gray base (reminiscent of deep-space background, grayer for visibility)
+            // with occasional slow rainbow sparkles.
+            const float brR = 52.0f + float(v) * 0.5f;
+            const float brG = 66.0f + float(v) * 0.5f;
+            const float brB = 92.0f + float(v) * 0.5f;
             const int ph = int((frame + unsigned(seed) * 37U) % 240U);
             if (ph < 26) {
                 const float g = std::sin(float(ph) / 26.0f * 3.14159265f);
@@ -449,12 +476,11 @@ inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsign
                 else if (hi == 3) { r = 0.25f; gr = q; b = 1; }
                 else if (hi == 4) { r = f; gr = 0.25f; b = 1; }
                 else { r = 1; gr = 0.25f; b = q; }
-                const float br = 136.0f + float(v);
-                return rgb(int(br + (r * 255.0f - br) * g * 0.85f),
-                           int(br + (gr * 255.0f - br) * g * 0.85f),
-                           int(br + 6.0f + (b * 255.0f - br - 6.0f) * g * 0.85f));
+                return rgb(int(brR + (r * 255.0f - brR) * g * 0.85f),
+                           int(brG + (gr * 255.0f - brG) * g * 0.85f),
+                           int(brB + (b * 255.0f - brB) * g * 0.85f));
             }
-            return rgb(136 + v, 138 + v, 146 + v);
+            return rgb(int(brR), int(brG), int(brB));
         }
         case sim::Material::Strangelet: {
             const int ph = int((frame * 2U + unsigned(seed) * 19U) % 90U);
@@ -711,7 +737,7 @@ constexpr Element Elements[] = {
     {sim::Material::WhiteHole, Special, "WHITE HOLE"},        // 82
     {sim::Material::Antisand, Radioactive, "ANTISAND"},       // 83
     {sim::Material::Antiwater, Radioactive, "ANTIWATER"},     // 84
-    {sim::Material::Antihydrogen, Radioactive, "ANTI-H2"},    // 85
+    {sim::Material::Antihydrogen, Radioactive, "ANTIHYDROGEN"}, // 85
     {sim::Material::VacuumSeed, Special, "VACUUM SEED"},      // 86
     {sim::Material::Brimstone, Radioactive, "BRIMSTONE"},     // 87
     {sim::Material::Dest, Explosives, "DEST"},                // 88
@@ -720,6 +746,10 @@ constexpr Element Elements[] = {
     {sim::Material::Chaff, Powders, "CHAFF"},                 // 91
     {sim::Material::Cluster, Explosives, "CLUSTER"},          // 92
     {sim::Material::Flashbang, Explosives, "FLASHBANG"},      // 93
+    {sim::Material::Plutonium, Radioactive, "PLUTONIUM"},     // 94
+    {sim::Material::Neutronium, Radioactive, "NEUTRONIUM"},   // 95
+    {sim::Material::Lightning, Explosives, "LIGHTNING"},      // 96
+    {sim::Material::Fog, Gases, "FOG"},                       // 97
     // Seeds & Spores (negative IDs — numbers hidden in dispenser UI)
     {sim::Material::GrassSeed, Seeds, "GRASS SEED"},
     {sim::Material::TreeSeed, Seeds, "TREE SEED"},
@@ -746,7 +776,7 @@ constexpr Element Elements[] = {
     {sim::Material::PurpleFlowerSeed, Seeds, "PRP FLW SD"},
     {sim::Material::PodSeed, Seeds, "POD SEED"},
     {sim::Material::FleshSeed, Seeds, "FLSH SEED"},
-    {sim::Material::BalloonSpore, Seeds, "BLN SPORE"},
+    {sim::Material::BalloonSpore, Seeds, "BALLOON SPORE"},
     {sim::Material::PlastSpore,   Seeds, "PLST SPORE"},
 };
 
@@ -891,9 +921,40 @@ class Palette {
     }
     void refresh(int i, unsigned frame) {
         if (!tiles[i].id) return;
-        std::array<Color, Tile / 2 * (TileHeight / 2)> data;
+        const sim::Material mat = variant(Elements[i].material);
+        constexpr int tw = Tile / 2, th = TileHeight / 2;
+        std::array<Color, tw * th> data;
+        // Larger sub-rectangles for Glitter & Balloon Spore so their multicolored tiles read cleanly!
+        if (mat == sim::Material::Glitter || mat == sim::Material::BalloonSpore) {
+            constexpr int cellW = 7, cellH = 4;
+            for (int y = 0; y < th; ++y) {
+                for (int x = 0; x < tw; ++x) {
+                    const unsigned bx = unsigned(x / cellW);
+                    const unsigned by = unsigned(y / cellH);
+                    const unsigned bseed = bx * 7U + by * 13U + 1U;
+                    Color c = grain(mat, bseed, 0);
+                    c.a = 255;
+                    data[std::size_t(y * tw + x)] = c;
+                }
+            }
+            UpdateTexture(tiles[i], data.data());
+            return;
+        }
+        // Calm swatch rendering for materials that otherwise sparkle aggressively in small sidebar rectangles.
+        const bool calmSwatch =
+            mat == sim::Material::Nova || mat == sim::Material::Quake ||
+            mat == sim::Material::Thermite || mat == sim::Material::ChaffBomb ||
+            mat == sim::Material::Antiwater || mat == sim::Material::Antihydrogen ||
+            mat == sim::Material::Chaff || mat == sim::Material::Brimstone || mat == sim::Material::Plutonium || mat == sim::Material::Neutronium;
+        const unsigned effFrame = calmSwatch ? (frame / 12U) : frame;
         for (unsigned j = 0; j < data.size(); ++j) {
-            Color c = grain(variant(Elements[i].material), j + 1, frame);
+            Color c = grain(mat, calmSwatch ? ((j & ~1U) + 1U) : (j + 1U), effFrame);
+            if (calmSwatch) {
+                const Color base = grain(mat, 1U, 0U);
+                c.r = static_cast<unsigned char>((int(c.r) * 4 + int(base.r) * 6) / 10);
+                c.g = static_cast<unsigned char>((int(c.g) * 4 + int(base.g) * 6) / 10);
+                c.b = static_cast<unsigned char>((int(c.b) * 4 + int(base.b) * 6) / 10);
+            }
             c.a = 255;
             data[j] = c;
         }
@@ -954,12 +1015,15 @@ public:
         if(category==Tools && CheckCollisionPointRec(mouse,tile(15,h))) return 6;
         if(category==Radioactive && CheckCollisionPointRec(mouse,tile(0,h))) return 3;
         if(category==Radioactive && CheckCollisionPointRec(mouse,tile(1,h))) return 2;
+        if(category==Radioactive && CheckCollisionPointRec(mouse,tile(6,h))) return 20;
         if(category==Radioactive) {
             int idx=0;
             for(const auto& e:Elements) {
                 if(e.category!=Radioactive) continue;
                 if(idx==1) ++idx; // slot 1 is reserved for Photon
+                if(idx==6) ++idx; // slot 6 is reserved for Neutron
                 if(e.material==sim::Material::Phosphor && CheckCollisionPointRec(mouse,tile(idx,h))) return 9;
+                if(e.material==sim::Material::Neutronium && CheckCollisionPointRec(mouse,tile(idx,h))) return 21;
                 ++idx;
             }
         }
@@ -1110,7 +1174,7 @@ public:
         DrawLine(Sidebar - 1, 0, Sidebar - 1, h, PanelEdge);
         DrawLine(Sidebar, h - Strip, w, h - Strip, PanelEdge);
         label("PLANETOIDS", 16, 14, TextMain, 26);
-        label("0.32.2", 148, 19, Accent, 18);
+        label("0.35.2", 148, 19, Accent, 18);
         label("PALETTE", 16, 51, TextMuted);
         for (int i = 0; i < int(selected.size()); ++i) {
             auto rect = tab(i);
@@ -1179,7 +1243,7 @@ public:
             const int nfs = fitFont(nCaption, Tile - 4);
             label(nCaption, int(nr.x) + (Tile - width(nCaption, nfs)) / 2, int(nr.y) + (TileHeight - nfs) / 2, Color{210, 254, 255, 255}, nfs);
             const bool nhov = inTileStrip && CheckCollisionPointRec(mouse, nr);
-            if (nhov) hoveredDesc = "Cyan radiation particle carrying a fixed +-1..+-5 element shift and 5-20 charges; transmutes matter without changing temperature.";
+            if (nhov) hoveredDesc = neutronDescription();
             if (neutronSelected_) DrawRectangleLinesEx({nr.x - 2, nr.y - 2, Tile + 4, TileHeight + 4}, 2, Accent);
             else if (nhov) DrawRectangleLinesEx(nr, 1, Accent);
         }
@@ -1188,7 +1252,7 @@ public:
             const auto& e = Elements[i];
             if (e.category != category) continue;
             if (category == Radioactive && (slot == 1 || slot == 6)) ++slot;
-            if ((e.material == sim::Material::Adamantite || e.material == sim::Material::Quartz || e.material == sim::Material::Glass || e.material == sim::Material::Obsidian || e.material == sim::Material::Iridium || e.material == sim::Material::Osmium || e.material == sim::Material::Nova || e.material == sim::Material::Quake || e.material == sim::Material::Thermite || e.material == sim::Material::Frost || e.material == sim::Material::Gallium || e.material == sim::Material::Calorite || e.material == sim::Material::Brimstone || e.material == sim::Material::Dest || e.material == sim::Material::ChaffBomb || e.material == sim::Material::Chaff || e.material == sim::Material::Flashbang || e.material == sim::Material::Phosphor || e.material == sim::Material::Mirror || e.material == sim::Material::Soap || e.material == sim::Material::Chronite || e.material == sim::Material::CosmicDust || e.material == sim::Material::Strangelet || sim::isAntimatter(e.material) || e.material == sim::Material::VacuumSeed) && frame != lastFrame) refresh(i, frame);
+            if ((e.material == sim::Material::Adamantite || e.material == sim::Material::Quartz || e.material == sim::Material::Glass || e.material == sim::Material::Obsidian || e.material == sim::Material::Iridium || e.material == sim::Material::Osmium || e.material == sim::Material::Nova || e.material == sim::Material::Quake || e.material == sim::Material::Thermite || e.material == sim::Material::Frost || e.material == sim::Material::Gallium || e.material == sim::Material::Calorite || e.material == sim::Material::Brimstone || e.material == sim::Material::Dest || e.material == sim::Material::ChaffBomb || e.material == sim::Material::Chaff || e.material == sim::Material::Flashbang || e.material == sim::Material::Plutonium || e.material == sim::Material::Neutronium || e.material == sim::Material::Lightning || e.material == sim::Material::Phosphor || e.material == sim::Material::Mirror || e.material == sim::Material::Soap || e.material == sim::Material::Chronite || e.material == sim::Material::CosmicDust || e.material == sim::Material::Strangelet || sim::isAntimatter(e.material) || e.material == sim::Material::VacuumSeed) && frame != lastFrame) refresh(i, frame);
             const Rectangle r = tile(slot++, h);
             const int x = int(r.x), y = int(r.y);
             DrawTextureEx(tiles[i], {r.x, r.y}, 0, 2, WHITE);

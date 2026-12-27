@@ -338,6 +338,61 @@ bool Simulation::tryTangentialSearch(ParticleHandle handle, Particle& particle, 
         }
     }
     if (!best.chainSize) {
+        // 0.33.2 Plant Percolation: liquids trapped behind living plant stems (Grass, Flowers,
+        // Trees, Mushrooms, Moss) occasionally percolate across 1-3 plant pixels when an open
+        // cell on the other side lies downhill or joins a pool of the same liquid!
+        if (!powder && !sorting && !organisms_.empty() &&
+            ((tickCount_ + static_cast<std::uint64_t>(handle)) % 12U) == 0U) {
+            const int px = particle.x(), py = particle.y();
+            const FieldSample gNow = gravityAt(float(px) + 0.5f, float(py) + 0.5f);
+            if (gNow.strength > 0.01f) {
+                const int gx = (std::abs(gNow.x) > 0.35f) ? (gNow.x > 0.0f ? 1 : -1) : 0;
+                const int gy = (std::abs(gNow.y) > 0.35f) ? (gNow.y > 0.0f ? 1 : -1) : 0;
+                const int tx1 = -gy, ty1 = gx;
+                const Cell dirs[3] = {{gx, gy}, {tx1, ty1}, {-tx1, -ty1}};
+                const float herePot = materialPotential(px, py, planetoid_, particle.material);
+                for (Cell d : dirs) {
+                    if (d.x == 0 && d.y == 0) continue;
+                    const int ax = px + d.x, ay = py + d.y;
+                    if (!grid.inBounds(ax, ay)) continue;
+                    const auto* aq = particles_.get(grid.at(ax, ay));
+                    if (!aq || aq->lifeId == 0) continue;
+                    const auto sp = static_cast<SpeciesId>(aq->lifeSpecies);
+                    if (sp == SpeciesId::Balloon || sp == SpeciesId::Kelp) continue;
+                    for (int step = 2; step <= 4; ++step) {
+                        const int ex = px + d.x * step, ey = py + d.y * step;
+                        if (!grid.inBounds(ex, ey)) break;
+                        const ParticleHandle eh = grid.at(ex, ey);
+                        const auto* eq = eh ? particles_.get(eh) : nullptr;
+                        if (eq && eq->lifeId != 0) continue; // still inside plant body
+                        if (eq && !isFreeGas(*eq)) break;    // hit solid terrain/other liquid
+                        const float destPot = materialPotential(ex, ey, planetoid_, particle.material);
+                        bool touchesPool = false;
+                        for (Cell nd : {Cell{1,0}, Cell{-1,0}, Cell{0,1}, Cell{0,-1}}) {
+                            const int qx = ex + nd.x, qy = ey + nd.y;
+                            if (!grid.inBounds(qx, qy)) continue;
+                            if (const auto* nq = particles_.get(grid.at(qx, qy));
+                                nq && nq->material == particle.material && nq != &particle) {
+                                touchesPool = true;
+                                break;
+                            }
+                        }
+                        if (destPot < herePot - 0.15f || (touchesPool && destPot <= herePot + 0.5f)) {
+                            if (eh) {
+                                if (swapParticles(handle, eh)) {
+                                    particle.motionX = particle.motionY = 0.0f;
+                                    return true;
+                                }
+                            } else if (planetoid_.grid.move(particle, handle, ex, ey)) {
+                                particle.motionX = particle.motionY = 0.0f;
+                                return true;
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        }
         if (cacheable) {
             failed = grid.revision();
             if (!sorting) particle.vacancyOnly = !materialBoundary;

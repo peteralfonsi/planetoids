@@ -5,6 +5,7 @@
 #include "BodyEditor.hpp"
 #include "ToolEditor.hpp"
 #include "Views.hpp"
+#include "ChroniclePanel.hpp"
 
 #include "raylib.h"
 #include "rlgl.h"
@@ -668,7 +669,7 @@ void drawStarfield(Texture2D clouds,const Camera2D& camera,int width,int height)
 int main() {
     SetTraceLogLevel(LOG_WARNING);
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
-    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.32.2");
+    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.35.2");
     SetExitKey(KEY_NULL);
     SetWindowMinSize(670, 604);
     SetTargetFPS(60);
@@ -721,6 +722,7 @@ int main() {
     sim::Simulation simulation(WorldSide, WorldSide);
     ViewSelector views;
     SearchFilter searchFilter;
+    ChroniclePanel chronicle;
     const auto& grid = simulation.planetoid().grid;
     bool paused = false;
     bool debugMenuOpen = false;
@@ -827,13 +829,18 @@ int main() {
             }
         }
         const bool editing = wasEditing || editor.target || bodyEditor.target || toolEditor.kind;
+        const float wheel = GetMouseWheelMove();
         bool searchConsumed = false;
         if (!editing && !debugMenuOpen && views.current == View::Search) {
             searchConsumed = searchFilter.input(mouse, leftPress, screenWidth);
         } else if (views.current != View::Search) {
             searchFilter.focused = false;
         }
-        const bool typingSearch = searchFilter.focused;
+        bool chronicleConsumed = false;
+        if (!editing && !debugMenuOpen && chronicle.open) {
+            chronicleConsumed = chronicle.input(simulation, camera, mouse, leftPress, wheel, screenWidth, screenHeight);
+        }
+        const bool typingSearch = searchFilter.focused || chronicle.searchFocused;
         if (editing || typingSearch) {
             painting = erasing = draggingCamera = false;
         } else {
@@ -854,14 +861,18 @@ int main() {
 
             if (!debugMenuOpen) {
                 views.input();
+                if(IsKeyPressed(KEY_H)) chronicle.open = !chronicle.open;
                 if(IsKeyPressed(KEY_N)) debugPanel.names=!debugPanel.names;
                 if(IsKeyPressed(KEY_E)) debugPanel.border=!debugPanel.border;
                 const Rectangle isoRect{14.f, float(screenHeight - 158), float(Sidebar - 28), 24.f};
                 const Rectangle migRect{14.f, float(screenHeight - 186), float(Sidebar - 28), 24.f};
+                const Rectangle chronRect{14.f, float(screenHeight - (views.current == View::Life ? 214 : 186)), float(Sidebar - 28), 24.f};
                 if(leftPress && pointInRect(mouse, isoRect)) {
                     showIsotherms = !showIsotherms;
                 } else if(views.current == View::Life && leftPress && pointInRect(mouse, migRect)) {
                     showMigrations = !showMigrations;
+                } else if(leftPress && pointInRect(mouse, chronRect)) {
+                    chronicle.open = !chronicle.open;
                 } else if(scenarios.input(mouse,leftPress,simulation,camera,screenWidth,screenHeight)) {
                     painting=erasing=draggingCamera=false;
                     brush.reset();
@@ -897,8 +908,10 @@ int main() {
         const bool modal = debugMenuOpen || editing || typingSearch;
         const bool overSearchBar = (views.current == View::Search) &&
             CheckCollisionPointRec(mouse, searchFilter.barRect(screenWidth));
+        const bool overChronicle = chronicle.open &&
+            CheckCollisionPointRec(mouse, chronicle.panelRect(screenWidth, screenHeight));
         // Shift + left-button drag pans; an ordinary left drag paints.
-        if (!modal && overWorld && !searchConsumed && !overSearchBar) {
+        if (!modal && overWorld && !searchConsumed && !overSearchBar && !chronicleConsumed && !overChronicle) {
             if (leftPress) {
                 draggingCamera = shift;
                 painting = !shift;
@@ -925,13 +938,12 @@ int main() {
             if (IsKeyDown(KEY_DOWN)) camera.target.y += pan;
         }
 
-        const float wheel = GetMouseWheelMove();
-        if (!modal && overWorld && shift && wheel != 0) {
+        if (!modal && overWorld && !overChronicle && shift && wheel != 0) {
             wheelRemainder -= wheel;
             const int delta = int(wheelRemainder);
             wheelRemainder -= delta;
             brushRadius = std::clamp(brushRadius + delta, 1, 100);
-        } else if (!modal && overWorld && wheel != 0) {
+        } else if (!modal && overWorld && !overChronicle && wheel != 0) {
             const Vector2 worldBeforeZoom = GetScreenToWorld2D(mouse, camera);
             camera.zoom = std::clamp(camera.zoom * std::pow(1.12f, wheel), 0.035f, 12.0f);
             const Vector2 worldAfterZoom = GetScreenToWorld2D(mouse, camera);
@@ -1250,41 +1262,63 @@ int main() {
                 }
             }
 
-            // 2. Photon pixels + fast textured aura glows.
+            // 2. Photon pixels + fast textured aura glows, split into two texture-batched passes
+            // so GPU never flushes/rebinds textures per photon (turns up to 8,000 draw calls into 2!).
             auto photonHash16 = [](std::uint32_t id) -> std::uint32_t {
                 return (id * 2654435761U) >> 16;
             };
             const Rectangle auraSrc{0.f, 0.f, float(blackbodyAura.width), float(blackbodyAura.height)};
             const std::size_t totalOnScreen = uvOnScreen.size() + visOnScreen.size() + irOnScreen.size();
-            const bool softGlow = (camera.zoom >= 1.f && totalOnScreen <= 4000U);
+            const bool showRadGlow = (views.current == View::Normal || views.current == View::Temperature);
+            const bool softGlow = showRadGlow && (camera.zoom >= 1.f && totalOnScreen <= 2500U);
+            const int maxUvGlows = (totalOnScreen > 25000U) ? 128 : (totalOnScreen > 5000U ? 256 : 512);
             const float pixSize = ultraFarOut ? std::max(1.f, 1.f / camera.zoom) : 1.f;
 
-            // When zoomed far out (<0.5x), cap total pixel quads at 12k, prioritizing UV+ -> visible -> IR.
-            // At normal/close zoom (>=0.5x), draw 100% of every on-screen photon pixel without thinning!
-            std::size_t budget = zoomedFarOut ? 12000U : std::numeric_limits<std::size_t>::max();
-            auto drawTier = [&](const std::vector<std::uint32_t>& tier, bool isUV) {
+            // Pass A: Draw ALL photon aura glows consecutively (single blackbodyAura texture batch!).
+            if (showRadGlow && !ultraFarOut) {
+                if (!uvOnScreen.empty()) {
+                    const std::uint32_t uvGlowThresh = (int(uvOnScreen.size()) > maxUvGlows)
+                        ? static_cast<std::uint32_t>(std::max<std::size_t>(1U, (std::size_t(maxUvGlows) * 65536U) / uvOnScreen.size()))
+                        : 65536U;
+                    int uvGlows = 0;
+                    for (std::uint32_t idx : uvOnScreen) {
+                        if (uvGlows >= maxUvGlows) break;
+                        const auto& photon = photons[idx];
+                        if (uvGlowThresh < 65536U && photonHash16(photon.id ^ 0x9e3779b9U) >= uvGlowThresh) continue;
+                        const auto color = photon.isNeutron ? Color{36, 244, 255, 255} : photonColor(photon.wavelength);
+                        DrawTexturePro(blackbodyAura, auraSrc,
+                                       {photon.x - 8.f, photon.y - 8.f, 16.f, 16.f}, {0, 0}, 0, Fade(color, .80f));
+                        ++uvGlows;
+                    }
+                }
+                if (softGlow) {
+                    auto drawSoftTier = [&](const std::vector<std::uint32_t>& tier) {
+                        for (std::uint32_t idx : tier) {
+                            const auto& photon = photons[idx];
+                            const auto color = photon.isNeutron ? Color{36, 244, 255, 255} : photonColor(photon.wavelength);
+                            DrawTexturePro(blackbodyAura, auraSrc,
+                                           {photon.x - 3.f, photon.y - 3.f, 6.f, 6.f}, {0, 0}, 0, Fade(color, .42f));
+                        }
+                    };
+                    if (!skipNonUV) {
+                        drawSoftTier(visOnScreen);
+                        if (showingIR) drawSoftTier(irOnScreen);
+                    }
+                }
+            }
+
+            // Pass B: Draw ALL photon core pixels consecutively (single white-texture batch, capped at 24k on screen!).
+            std::size_t budget = zoomedFarOut ? 12000U : 24000U;
+            auto drawCoreTier = [&](const std::vector<std::uint32_t>& tier) {
                 if (tier.empty() || budget == 0) return;
                 const std::uint32_t thresh = (tier.size() <= budget)
                     ? 65536U
                     : static_cast<std::uint32_t>(std::max<std::size_t>(1U, (budget * 65536U) / tier.size()));
-                int uvGlows = 0;
-                const std::uint32_t uvGlowThresh = (isUV && tier.size() > 512U)
-                    ? static_cast<std::uint32_t>(std::max<std::size_t>(1U, (512U * 65536U) / tier.size()))
-                    : 65536U;
                 std::size_t drawn = 0;
                 for (std::uint32_t idx : tier) {
                     const auto& photon = photons[idx];
                     if (thresh < 65536U && photonHash16(photon.id) >= thresh) continue;
                     const auto color = photon.isNeutron ? Color{36, 244, 255, 255} : photonColor(photon.wavelength);
-                    if (isUV && !ultraFarOut && uvGlows < 512 &&
-                        (uvGlowThresh >= 65536U || photonHash16(photon.id ^ 0x9e3779b9U) < uvGlowThresh)) {
-                        DrawTexturePro(blackbodyAura, auraSrc,
-                                       {photon.x - 8.f, photon.y - 8.f, 16.f, 16.f}, {0, 0}, 0, Fade(color, .82f));
-                        ++uvGlows;
-                    } else if (softGlow) {
-                        DrawTexturePro(blackbodyAura, auraSrc,
-                                       {photon.x - 3.f, photon.y - 3.f, 6.f, 6.f}, {0, 0}, 0, Fade(color, .45f));
-                    }
                     if (ultraFarOut) {
                         DrawRectangleV({photon.x, photon.y}, {pixSize, pixSize}, Fade(color, .88f));
                     } else {
@@ -1292,12 +1326,12 @@ int main() {
                     }
                     ++drawn;
                 }
-                if (zoomedFarOut) budget = (drawn >= budget) ? 0U : (budget - drawn);
+                budget = (drawn >= budget) ? 0U : (budget - drawn);
             };
-            drawTier(uvOnScreen, true);
+            drawCoreTier(uvOnScreen);
             if (!skipNonUV) {
-                drawTier(visOnScreen, false);
-                if (showingIR) drawTier(irOnScreen, false);
+                drawCoreTier(visOnScreen);
+                if (showingIR) drawCoreTier(irOnScreen);
             }
         }
         // Permanent soft neon-green glowing aura around Strangelet pixels
@@ -1516,6 +1550,46 @@ int main() {
                                    Fade(popCol, alpha * 0.45f));
                     DrawRing(c, std::max(0.0f, r - 1.0f), r, 0.0f, 360.0f, 36,
                              Fade(popCol, alpha * 0.35f));
+                }
+            }
+            EndBlendMode();
+        }
+        // Electric Lightning bolts: 3-layer additive glow (wide blue-violet halo, cyan inner bloom,
+        // dazzling pure-white stepped-leader core + return-stroke surge + impact flare)!
+        if (!simulation.lightningBolts().empty() && views.current != View::Temperature) {
+            BeginBlendMode(BLEND_ADDITIVE);
+            for (const auto& bolt : simulation.lightningBolts()) {
+                const bool mini = (bolt.leaderSteps <= 2);
+                const float afterLeader = float(std::max(0, bolt.age - bolt.leaderSteps));
+                const float fadeSpan = float(std::max(1, bolt.maxAge - bolt.leaderSteps));
+                const float fade = std::clamp(1.0f - afterLeader / fadeSpan, 0.0f, 1.0f);
+                // Return-stroke flash peak right when the leader completes, then crackling fade!
+                const float returnSurge = (bolt.age == bolt.leaderSteps || bolt.age == bolt.leaderSteps + 1) ? 1.25f : 1.0f;
+                const float flicker = ((bolt.age & 1) == 0) ? 1.0f : 0.84f;
+                const float baseAlpha = std::min(1.0f, fade * fade * returnSurge * flicker);
+                if (baseAlpha <= 0.01f) continue;
+
+                const float invZ = 1.0f / std::max(0.5f, camera.zoom);
+                for (const auto& seg : bolt.segments) {
+                    if (!seg.active || int(seg.step) > bolt.age) continue;
+                    // Forks/twigs fade slightly faster than the hot main return-stroke channel
+                    const float dMul = (seg.depth == 0) ? 1.0f : (seg.depth == 1 ? 0.68f : 0.42f);
+                    const float a = baseAlpha * dMul;
+                    const float sScale = mini ? 0.55f : 1.0f;
+                    const float wHalo = std::max(invZ * 2.0f, ((seg.depth == 0) ? 5.6f : (seg.depth == 1 ? 3.2f : 1.8f)) * sScale);
+                    const float wMid  = std::max(invZ * 1.2f, ((seg.depth == 0) ? 2.5f : (seg.depth == 1 ? 1.5f : 0.9f)) * sScale);
+                    const float wCore = std::max(invZ * 0.7f, ((seg.depth == 0) ? 1.15f : (seg.depth == 1 ? 0.8f : 0.55f)) * sScale);
+                    const Vector2 p0{seg.x0, seg.y0}, p1{seg.x1, seg.y1};
+                    DrawLineEx(p0, p1, wHalo, Fade(Color{65, 145, 255, 255}, a * 0.28f));
+                    DrawLineEx(p0, p1, wMid,  Fade(Color{155, 232, 255, 255}, a * 0.62f));
+                    DrawLineEx(p0, p1, wCore, Fade(Color{255, 255, 255, 255}, a * 0.96f));
+                }
+                if (bolt.hasImpact) {
+                    const float impR = (mini ? 4.5f : 11.0f) * (0.45f + 0.55f * fade);
+                    const Vector2 ic{bolt.impactX, bolt.impactY};
+                    DrawCircleV(ic, impR, Fade(Color{95, 185, 255, 255}, baseAlpha * 0.35f));
+                    DrawCircleV(ic, impR * 0.48f, Fade(Color{215, 248, 255, 255}, baseAlpha * 0.78f));
+                    DrawCircleV(ic, std::max(1.0f, impR * 0.22f), Fade(WHITE, baseAlpha));
                 }
             }
             EndBlendMode();
@@ -2142,13 +2216,24 @@ int main() {
                     label(hint,hx,hy,TextMuted,17);
                 }
                 if (allowed && (erasing || (!sign && !palette.pushing() && !palette.stopping() && !palette.planetTool() && !palette.meteorTool() && !palette.cometTool() && !palette.boulderTool() && !palette.crystalTool() && !palette.linkTool() && !palette.soapBubbleActive() && !palette.isLifeCategory() && !palette.thermalSign() && !palette.pressureSign() && !palette.windTool() && !shift && painting))) {
-                    brush.stroke(simulation, palette.paintMaterial(), erasing, cellX, cellY, brushRadius, palette.mixing(),palette.paintOrigin(),palette.photonTool(),
-                                 palette.setTemperatureTool(),palette.targetTemperature(),palette.photonWeight(),palette.fusedSelected(),palette.photonBeam(),palette.neutronTool());
-                    if (!erasing && !palette.mixing() && !palette.photonTool() && !palette.neutronTool() && !palette.setTemperatureTool() &&
-                        sim::isSeedMaterial(palette.paintMaterial())) {
-                        simulation.recordPlayerDispense(cellX, cellY, palette.paintMaterial());
+                    const bool isLightningBrush = !erasing && !palette.mixing() && !palette.photonTool() &&
+                                                  !palette.neutronTool() && !palette.setTemperatureTool() &&
+                                                  palette.paintMaterial() == sim::Material::Lightning;
+                    if (isLightningBrush) {
+                        static int lightningHoldCd = 0;
+                        if (leftPress || --lightningHoldCd <= 0) {
+                            simulation.spawnLightningBolt(cellX, cellY, brushRadius);
+                            lightningHoldCd = 7;
+                        }
+                    } else {
+                        brush.stroke(simulation, palette.paintMaterial(), erasing, cellX, cellY, brushRadius, palette.mixing(),palette.paintOrigin(),palette.photonTool(),
+                                     palette.setTemperatureTool(),palette.targetTemperature(),palette.photonWeight(),palette.fusedSelected(),palette.photonBeam(),palette.neutronTool());
+                        if (!erasing && !palette.mixing() && !palette.photonTool() && !palette.neutronTool() && !palette.setTemperatureTool() &&
+                            sim::isSeedMaterial(palette.paintMaterial())) {
+                            simulation.recordPlayerDispense(cellX, cellY, palette.paintMaterial());
+                        }
+                        if(!erasing && paused && palette.setTemperatureTool()) simulation.updatePhases();
                     }
-                    if(!erasing && paused && palette.setTemperatureTool()) simulation.updatePhases();
                     stroked = true;
                 }
             }
@@ -2250,7 +2335,7 @@ int main() {
         // Global Chronite Multiplier (GCM) readout above sidebar checkboxes when Chronite exists in the world
         if (simulation.hasChronite()) {
             const float gcmNow = simulation.globalChroniteMultiplier();
-            const float gcmY = (views.current == View::Life) ? float(screenHeight - 224) : float(screenHeight - 196);
+            const float gcmY = (views.current == View::Life) ? float(screenHeight - 252) : float(screenHeight - 224);
             const Rectangle gcmRect{14.f, gcmY, float(Sidebar - 28), 32.f};
             DrawRectangleRec(gcmRect, Color{16, 22, 38, 240});
             DrawRectangleLinesEx(gcmRect, 1.f, Color{96, 86, 168, 200});
@@ -2266,6 +2351,14 @@ int main() {
         }
         // Show Migrations checkbox (visible in Life View) right above Show Isotherms
         if (views.current == View::Search) searchFilter.drawBar(screenWidth);
+        if (chronicle.open) chronicle.draw(simulation, screenWidth, screenHeight);
+        {
+            const Rectangle chronRect{14.f, float(screenHeight - (views.current == View::Life ? 214 : 186)), float(Sidebar - 28), 24.f};
+            const bool chHover = pointInRect(mouse, chronRect);
+            DrawRectangleRec(chronRect, (chronicle.open || chHover) ? Color{32, 54, 78, 255} : PanelEdge);
+            label(TextFormat("H   CHRONICLE (%d)", int(simulation.history().size())),
+                  int(chronRect.x) + 8, int(chronRect.y) + 4, (chronicle.open || chHover) ? Accent : TextMuted, 14);
+        }
         if (views.current == View::Life) {
             const Rectangle migRect{14.f, float(screenHeight - 186), float(Sidebar - 28), 24.f};
             const bool migHover = pointInRect(mouse, migRect);

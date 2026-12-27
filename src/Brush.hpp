@@ -51,7 +51,7 @@ public:
             } else if(neutron) {
                 const double angle = double(noise() % 62832U) / 10000.0;
                 const double nSpeed = double(world.settings().photonSpeed) * 0.62;
-                world.spawnNeutron(px, py, std::cos(angle) * nSpeed, std::sin(angle) * nSpeed);
+                world.spawnConfiguredNeutron(px, py, std::cos(angle) * nSpeed, std::sin(angle) * nSpeed);
             } else if(photon) {
                 double angle = double(noise() % 62832U) / 10000.0;
                 if (photonBeam) {
@@ -72,7 +72,7 @@ public:
                 }
                 const int speed=world.settings().photonSpeed;
                 world.spawnPhoton(px,py,std::cos(angle)*speed,std::sin(angle)*speed,world.settings().photonWavelength,photonWeight);
-            } else if(fused) world.spawnFused(material,px,py,0,origin);
+            } else if(fused || material == sim::Material::Neutronium) world.spawnFused(material,px,py,0,origin);
             else { world.displaceFreeGasAt(px,py,material); world.spawn(material,px,py,0,origin); }
           }
         lastX=x;lastY=y;active=true;wasErasing=erase;

@@ -63,7 +63,8 @@ void Simulation::popMembrane(Membrane& m) {
             p->membraneShell = false;
             p->blockedTicks = 0;
             if (isShell) {
-                if (m.ephemeral && (rng_() % 100U) < 95U) {
+                if ((m.ephemeral && (rng_() % 100U) < 95U) ||
+                    (!m.ephemeral && m.popKeepPct < 100U && (rng_() % 100U) >= m.popKeepPct)) {
                     eraseAt(p->x(), p->y());
                     continue;
                 }
@@ -673,11 +674,18 @@ void Simulation::tryNucleateMembranes() {
         int r = std::clamp(minR + int(std::lround(float(depthCapR - minR) * u * u)), minR, depthCapR);
         auto ring = makeRingOffsets(r);
 
-        // Gather nearby free Soap pixels within radius 14 to conserve soap mass!
+        // Thin-film abiotic bubbles need only 10% of their ring perimeter in Soap pixels
+        // (~90% fewer pixels than a full solid ring), and 90% of the shell evaporates on pop.
+        auto neededForRing = [](std::size_t ringSz) -> std::size_t {
+            return std::max<std::size_t>(1, (ringSz + 5U) / 10U);
+        };
+        std::size_t needSoap = neededForRing(ring.size());
+
+        // Gather nearby free Soap pixels within radius 14!
         std::vector<ParticleHandle> poolSoap;
-        poolSoap.reserve(ring.size() + 8);
-        for (int dy = -14; dy <= 14 && poolSoap.size() < ring.size(); ++dy) {
-            for (int dx = -14; dx <= 14 && poolSoap.size() < ring.size(); ++dx) {
+        poolSoap.reserve(needSoap + 4);
+        for (int dy = -14; dy <= 14 && poolSoap.size() < needSoap; ++dy) {
+            for (int dx = -14; dx <= 14 && poolSoap.size() < needSoap; ++dx) {
                 if (dx * dx + dy * dy > 196) continue;
                 const int wx = px + dx, wy = py + dy;
                 if (!grid.inBounds(wx, wy)) continue;
@@ -688,13 +696,14 @@ void Simulation::tryNucleateMembranes() {
                     poolSoap.push_back(sh);
             }
         }
-        // If the local soap puddle is thin, downsize the bubble to fit the available soap!
-        while (r > 4 && poolSoap.size() < ring.size()) {
+        // If the local soap puddle is tiny, downsize the bubble to fit the available soap!
+        while (r > 4 && poolSoap.size() < needSoap) {
             --r;
             ring = makeRingOffsets(r);
+            needSoap = neededForRing(ring.size());
         }
-        if (poolSoap.size() < ring.size()) continue;
-        poolSoap.resize(ring.size());
+        if (poolSoap.size() < needSoap) continue;
+        poolSoap.resize(needSoap);
 
         // Place bubble center cleanly off the surface (r + 3) so it doesn't scoop up its own soap pool!
         const int cx = px + int(std::lround(dirX * float(r + 3)));
@@ -711,7 +720,8 @@ void Simulation::tryNucleateMembranes() {
         }
         if (!clear) continue;
 
-        // Pull the gathered Soap pixels into the closed ring (mass-conserving!).
+        // Pull the gathered Soap pixels into the closed ring and fill the remaining 90% thin film!
+        const float srcTemp = p->temperature;
         Membrane m;
         m.id = nextMembraneId_++;
         if (nextMembraneId_ == 0) nextMembraneId_ = 1;
@@ -719,6 +729,7 @@ void Simulation::tryNucleateMembranes() {
         m.cx = float(cx);
         m.cy = float(cy);
         m.radius = r;
+        m.popKeepPct = 10; // 90% of thin-film shell evaporates on pop, matching the 10% consumed at formation
         m.wanderAngle = float(rng_() % 360U) * (std::numbers::pi_v<float> / 180.0f);
         {
             int o = field().owner(px, py);
@@ -745,10 +756,16 @@ void Simulation::tryNucleateMembranes() {
         }
         std::size_t idx = 0;
         for (Cell d : ring) {
-            if (idx >= poolSoap.size()) break;
             const int wx = cx + d.x, wy = cy + d.y;
             displaceFreeGasAt(wx, wy, m.material);
-            const ParticleHandle sh = poolSoap[idx++];
+            ParticleHandle sh = 0;
+            if (idx < poolSoap.size()) {
+                sh = poolSoap[idx++];
+            } else {
+                const std::uint32_t seed = rng_();
+                sh = particles_.create(m.material, wx, wy, seed);
+                if (auto* np = particles_.get(sh)) np->temperature = srcTemp;
+            }
             auto* sp = particles_.get(sh);
             if (!sp) continue;
             sp->place(wx, wy, -1, nullptr);
@@ -757,9 +774,12 @@ void Simulation::tryNucleateMembranes() {
                 sp->membraneShell = true;
                 m.shell.push_back(sh);
             } else {
-                // Re-insert near original spot if blocked
-                sp->place(px, py, -1, nullptr);
-                if (!grid.insert(*sp, sh, -1)) particles_.destroy(sh);
+                if (idx <= poolSoap.size()) {
+                    sp->place(px, py, -1, nullptr);
+                    if (!grid.insert(*sp, sh, -1)) particles_.destroy(sh);
+                } else {
+                    particles_.destroy(sh);
+                }
             }
         }
         if (m.shell.size() < 8) {

@@ -122,31 +122,31 @@ inline const char* elementDescription(sim::Material m) {
         case sim::Material::FleshSeed:
             return "Flesh Seed: sprouts into a drooping Fleshflower that breathes O2 -> CO2 and draws nearby metals/rust to drop Meat onto the ground.";
         case sim::Material::CosmicDust:
-            return "Cosmic Dust: ethereal light interplanetary powder; gray with slow rainbow sparkles at rest, glowing in directional rainbow hues when in motion.";
+            return "Cosmic Dust: ethereal light interplanetary powder; forms the basis of the interplanetary ecosystem and emits occasional radiation.";
         case sim::Material::Strangelet:
-            return "Strangelet: contagious neon-green strange matter (target density 1000/px); converts contacted matter into strangelets (releasing green-UV photons) and coalesces without creating mass.";
+            return "Strangelet: contagious, incredibly dense neon-green strange matter.";
         case sim::Material::Spaghetti:
-            return "Spaghetti: golden organic pasta formed by spaghettification; herbivores can eat it, chars into Carbon at high heat, and eventually rots.";
+            return "Spaghetti: golden organic pasta formed by spaghettification.";
         case sim::Material::BlackHole:
-            return "Black Hole: singularity with unbounded density that always forms a gravicenter, bends light, consumes matter at its event horizon, and can spaghettify or wormhole-link to a White Hole (Shift-click to configure).";
+            return "Black Hole: a light-bending, matter-consuming singularity. Can be linked to a white hole (Shift-click to configure).";
         case sim::Material::WhiteHole:
-            return "White Hole: negative-mass singularity that repels matter and light, blocks placement inside its event horizon, and ejects matter arriving from a linked Black Hole (Shift-click to configure).";
+            return "White Hole: negative-mass singularity that repels matter and light. Can be the exit to a black hole (Shift-click to configure).";
         case sim::Material::Antisand:
-            return "Antisand: antimatter sand; obeys normal gravity and fuses into anti-rock, annihilating any normal matter on contact into 2 opposite low-energy gamma rays.";
+            return "Antisand: antimatter powder; annihilates with normal matter.";
         case sim::Material::Antiwater:
-            return "Antiwater: antimatter liquid; flows into shimmering inverted seas and annihilates any normal matter on contact into 2 opposite low-energy gamma rays.";
+            return "Antiwater: antimatter liquid; annihilates with normal matter.";
         case sim::Material::Antihydrogen:
-            return "Antihydrogen: buoyant antimatter gas; forms glowing inverted atmospheres and annihilates any normal matter on contact into 2 opposite low-energy gamma rays.";
+            return "Antihydrogen: antimatter gas; annihilates with normal matter.";
         case sim::Material::VacuumSeed:
-            return "False Vacuum Seed: rapidly expands a shimmery red vacuum-decay bubble that rewrites local laws of physics inside its range (Shift-click to set range or Unlimited; erase seed to restore).";
+            return "False Vacuum Seed: causes the false vacuum to decay; creates a bubble of true vacuum that rewrites the laws of physics in its range (Shift-click to tune).";
         case sim::Material::Plastic:
             return "Plastic: glossy bluish-white powder; high-energy photons can convert it into Balloon Spores.";
         case sim::Material::Glitter:
-            return "Glitter: sparkling multicolored powder released when a red balloon pops.";
+            return "Glitter: sparkling mutagenic multicolored powder released when a red balloon pops.";
         case sim::Material::BalloonSpore:
             return "Balloon Spore: sprouts into a tethered buoyant Balloon that sails between worlds carrying helium and seeds.";
         case sim::Material::PlastSpore:
-            return "Plastivore Spore: wakes up near Plastic or Soap into a phototrophic microbe that breaks down Plastic/Soap + light (IR+) into Soil and O2/CO2/Methane.";
+            return "Plastivore Spore: wakes up near Plastic or Soap into a phototrophic microbe that breaks down plastic or soap.";
         case sim::Material::Meat:
             return "Meat: organic animal tissue dropped on death; chars into Carbon at high temperature.";
         case sim::Material::Bone:
@@ -205,6 +205,8 @@ inline const char* elementDescription(sim::Material m) {
             return "Smoke: the residue of fire";
         case sim::Material::Plasma:
             return "Plasma: ultra-hot purple gas.";
+        case sim::Material::Fog: 
+            return "Fog: Cloud-forming phase of water; may cause rain or lightning";
 
         // --- Explosives ---
         case sim::Material::Bomb:
@@ -233,6 +235,8 @@ inline const char* elementDescription(sim::Material m) {
             return "Cluster: pops open on ignition to fling 7 armed mini-bomblets outward in a radial arc.";
         case sim::Material::Flashbang:
             return "Flashbang: low-blast photobomb that unleashes a blinding radial burst of visible and UV photons.";
+        case sim::Material::Lightning:
+            return "Lightning: branching electrical discharge; heats, blasts, and ignites flammable matter.";
 
         // --- Radioactive ---
         case sim::Material::Bremsstrahlite:
@@ -242,9 +246,13 @@ inline const char* elementDescription(sim::Material m) {
         case sim::Material::Calorite:
             return "Calorite: exothermic crystal that continuously heats nearby matter.";
         case sim::Material::Brimstone:
-            return "Brimstone: subsurface volcanic ore; normally dormant, sporadically wakes in coordinated pockets to melt lava and erupt.";
+            return "Brimstone: subsurface volcanic ore; normally dormant, sporadically wakes and causes eruptions.";
         case sim::Material::Phosphor:
             return "Phosphor: absorbs lower-energy photons & re-emits as green light (Shift-click to tune).";
+        case sim::Material::Plutonium: 
+            return "Plutonium: a fissile metal which explodes in the presence of neutrons.";
+        case sim::Material::Neutronium: 
+            return "Neutronium: dense, unstable nuclar matter which decays back into high-intensity neutrons when unfused.";
 
         // --- Special ---
         case sim::Material::Adamantite:
@@ -263,6 +271,10 @@ inline const char* elementDescription(sim::Material m) {
 
 inline const char* photonDescription() {
     return "Photon: light/radiation packet; Shift-click to configure wavelength, packet weight & 10-deg beam mode.";
+}
+
+inline const char* neutronDescription() {
+    return "Neutron: cyan transmuting particle; shifts hit elements by its offset without changing temp (Shift-click to tune).";
 }
 
 inline const char* toolDescription(int toolIndex) {

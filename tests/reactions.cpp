@@ -1651,7 +1651,7 @@ int main() {
     //     physics, Anti-Grav / Vortex-Grav / Phase-Scramble / Light-Shift laws work inside bubble only!
     {
         CHECK(materialId(Material::VacuumSeed) == 86);
-        CHECK(MaterialCount == 94);
+        CHECK(MaterialCount >= 94);
 
         // (a) Fast expansion to maxRadius, InvertedGravity flips gravity inside bubble only,
         //     erasing seed immediately removes bubble and restores normal gravity!
@@ -2194,6 +2194,474 @@ int main() {
         CHECK(countMat(sFert, Material::Soil) >= 1);
     }
 
-    std::cout << "All 44 reaction system checks passed!\n";
+    // 45. 0.33.0 Planetary History Ledger: temp swings, bundled explosives, bundled gamma rays, hazardous elements, vacuum decay!
+    {
+        Simulation sH(128, 128);
+        sH.clearSpace(); sH.setSeed(450);
+        sH.setRadiationEnabled(true);
+        // Build a cool temperate Basalt planetoid at (64, 64) above formationMass (1000)
+        for (int dy = -16; dy <= 16; ++dy)
+            for (int dx = -16; dx <= 16; ++dx)
+                if (dx * dx + dy * dy <= 256) {
+                    if (sH.spawn(Material::Basalt, 64 + dx, 64 + dy)) sH.setTemperature(64 + dx, 64 + dy, 20.0f);
+                }
+        for (int t = 0; t < 65; ++t) sH.step(); // initialize BodyHistoryState baseline at Temperate (20 C)
+        CHECK(!sH.field().grids.empty());
+        const std::uint64_t bid = sH.field().grids[0].body;
+
+        // 1. Introduce hazardous element (Calorite) -> bundled hazard event!
+        for (int i = 0; i < 4; ++i) sH.spawn(Material::Calorite, 64 + i, 44);
+
+        // 2. Absorb several high-energy gamma photons (wavelength <= 1.0 nm) -> bundled gamma event!
+        for (int i = 0; i < 6; ++i) sH.spawnPhoton(35, 64, 6.0, 0.0, 0.05, 4.0);
+
+        // 3. Detonate several Bombs -> bundled explosive event!
+        for (int i = 0; i < 4; ++i) {
+            if (sH.spawn(Material::Bomb, 60 + i * 2, 42)) sH.setTemperature(60 + i * 2, 42, 400.0f);
+        }
+
+        // 4. Heat the planetoid into Molten (>1200 C) and run 130 ticks -> temp regime swing logged!
+        for (auto h : sH.particles().activeHandles()) {
+            if (auto* p = sH.particles().get(h); p && p->material == Material::Basalt) p->temperature = 1450.0f;
+        }
+        for (int t = 0; t < 130; ++t) sH.step();
+        // 5. Spawn a VacuumSeed nearby and run 70 ticks -> false vacuum interaction logged!
+        sH.spawn(Material::VacuumSeed, 64, 40);
+        for (int t = 0; t < 70; ++t) sH.step();
+
+        bool sawHazard = false, sawGamma = false, sawExplosive = false, sawTemp = false, sawVacuum = false;
+        int gammaEvents = 0, expEvents = 0;
+        for (const auto& ev : sH.history()) {
+            if (ev.bodyId == bid && ev.tag.rfind("hazard:", 0) == 0) sawHazard = true;
+            if (ev.bodyId == bid && ev.tag == "gamma") { sawGamma = true; ++gammaEvents; }
+            if (ev.bodyId == bid && ev.tag == "explosive") { sawExplosive = true; ++expEvents; }
+            if (ev.bodyId == bid && ev.tag == "temp") sawTemp = true;
+            if (ev.bodyId == bid && ev.tag == "vacuum") sawVacuum = true;
+        }
+        CHECK(sawHazard);
+        CHECK(sawGamma && gammaEvents == 1);     // bundled into 1 event!
+        CHECK(sawExplosive && expEvents == 1);   // bundled into 1 event!
+        CHECK(sawTemp);
+        CHECK(sawVacuum);
+    }
+
+    // 46. 0.34.0: Plutonium (ID 94) properties, neutron-induced fission (2-4 neutrons, heat, pressure,
+    //     80% Lead / 20% 2-daughter split summing to 94 with strict mass conservation and no excluded elements),
+    //     and high-pressure spontaneous fission!
+    {
+        CHECK(materialId(Material::Plutonium) == 94);
+        CHECK(properties(Material::Plutonium).density == properties(Material::Iron).density);
+        CHECK(properties(Material::Plutonium).stratificationResistance >= 90.0f);
+
+        // A. Run 60 isolated single-pixel neutron-induced fissions and check mass conservation,
+        //    2-4 emitted neutrons, heat + pressure spike, Lead vs 2-daughter a+b==94 split, and exclusions!
+        int leadOutcomes = 0, splitOutcomes = 0, verifiedSum94 = 0;
+        auto isExcluded = [](Material m) {
+            const int id = materialId(m);
+            return id <= 0 || id >= 94 || id == PhotonElementId || id == NeutronElementId ||
+                   m == Material::Bremsstrahlite || m == Material::Adamantite ||
+                   m == Material::Grail || m == Material::Chronite || m == Material::Strangelet ||
+                   m == Material::BlackHole || m == Material::WhiteHole ||
+                   m == Material::VacuumSeed || isAntimatter(m);
+        };
+        for (int trial = 0; trial < 60; ++trial) {
+            Simulation sp(96, 96);
+            sp.clearSpace();
+            sp.setSeed(9400 + trial);
+            sp.setRadiationEnabled(true);
+            sp.setHeatConductivityScale(0.0);
+            CHECK(sp.spawn(Material::Plutonium, 48, 48));
+            const float initMass = properties(Material::Plutonium).density;
+            // Fire a neutron directly into (48, 48)
+            int extraFired = 0;
+            for (int retry = 0; retry < 4; ++retry) {
+                sp.spawnNeutron(45, 48, 3.0, 0.0, 1, 10);
+                sp.step();
+                const auto* center = sp.particles().get(sp.planetoid().grid.at(48, 48));
+                if (!center || center->material != Material::Plutonium) break;
+                ++extraFired;
+            }
+            // Collect all resulting particles (excluding any still-Plutonium)
+            std::vector<const Particle*> prods;
+            double totalMass = 0.0;
+            float maxT = 0.0f;
+            for (auto h : sp.particles().activeHandles()) {
+                if (const auto* q = sp.particles().get(h)) {
+                    prods.push_back(q);
+                    totalMass += double(q->mass);
+                    maxT = std::max(maxT, q->temperature);
+                }
+            }
+            CHECK(!prods.empty());
+            CHECK(prods[0]->material != Material::Plutonium);
+            CHECK(maxT > 500.0f);
+            // Count emitted neutrons (2..4, plus any earlier missed probe neutron still in flight)
+            int nCnt = 0;
+            for (const auto& ph : sp.photons()) if (ph.isNeutron) ++nCnt;
+            CHECK(nCnt >= 2 && nCnt <= 4 + extraFired);
+            // Note: Lead at 1420 C immediately melts into MoltenLead on the same step (preserving mass);
+            // if a 20% split happens to pick an explosive (e.g. Bomb/Flashbang), it may detonate at 1420 C.
+            if (prods.size() == 1 && (prods[0]->material == Material::Iron || prods[0]->material == Material::MoltenIron)) {
+                CHECK(std::abs(totalMass - double(initMass)) < 1e-2);
+                ++leadOutcomes;
+            } else if (prods.size() == 2) {
+                CHECK(std::abs(totalMass - double(initMass)) < 1e-2);
+                const Material m0 = prods[0]->material, m1 = prods[1]->material;
+                if (materialId(m0) > 0 && materialId(m1) > 0) {
+                    CHECK(!isExcluded(m0));
+                    CHECK(!isExcluded(m1));
+                    // Exclude hot-phase products that changed phase at 1420 C on the same step (e.g. Water->Steam, Rock->Lava, Wood->Carbon).
+                    auto isHotPhaseProduct = [](Material m) {
+                        return m == Material::Steam || m == Material::Lava || m == Material::Carbon ||
+                               m == Material::Smoke || m == Material::Fire || m == Material::Plasma;
+                    };
+                    if (!isHotPhaseProduct(m0) && !isHotPhaseProduct(m1)) {
+                        CHECK(materialId(m0) + materialId(m1) == 94);
+                        ++verifiedSum94;
+                    }
+                }
+                ++splitOutcomes;
+            }
+        }
+        CHECK(leadOutcomes >= 24);
+        CHECK(splitOutcomes >= 8);
+        CHECK(verifiedSum94 >= 3);
+
+        // B. High-pressure spontaneous fission without any initial neutron!
+        Simulation spP(96, 96);
+        spP.clearSpace();
+        spP.setSeed(9499);
+        spP.setRadiationEnabled(true);
+        for (int dy = -2; dy <= 2; ++dy)
+            for (int dx = -2; dx <= 2; ++dx)
+                spP.spawn(Material::Plutonium, 48 + dx, 48 + dy);
+        bool sawFission = false;
+        for (int t = 0; t < 120 && !sawFission; ++t) {
+            spP.addPressure(48, 48, 45.0f);
+            spP.step();
+            for (const auto& ph : spP.photons()) {
+                if (ph.isNeutron) { sawFission = true; break; }
+            }
+        }
+        CHECK(sawFission);
+    }
+
+    // 47. 0.34.1: Lead neutron/gamma shielding (no transmutation), Carbon neutron reflection & moderation,
+    //     Limestone thermal calcination (>=825 C) & SulfuricAcid fizz, and Quartz piezoelectric Fire sparking!
+    {
+        // A. Lead 100% absorbs neutrons without transmuting, and cleanly absorbs gamma rays!
+        {
+            Simulation sL(96, 96);
+            sL.clearSpace(); sL.setSeed(9410); sL.setRadiationEnabled(true); sL.setHeatConductivityScale(0.0);
+            for (int y = 40; y <= 56; ++y) sL.spawnFused(Material::Lead, 48, y);
+            for (int i = 0; i < 12; ++i) {
+                sL.spawnNeutron(40, 44 + (i % 9), 3.0, 0.0, 1, 15);
+                sL.spawnPhoton(40, 44 + (i % 9), 5.0, 0.0, 0.05, 4.0);
+            }
+            for (int t = 0; t < 15; ++t) sL.step();
+            int leadCount = 0;
+            for (auto h : sL.particles().activeHandles()) {
+                if (const auto* q = sL.particles().get(h)) {
+                    CHECK(q->material == Material::Lead || q->material == Material::MoltenLead || q->material == Material::GaseousLead);
+                    ++leadCount;
+                }
+            }
+            CHECK(leadCount == 17);
+            for (const auto& ph : sL.photons()) {
+                CHECK(!ph.isNeutron && ph.wavelength > 10.0f); // All neutrons & X-ray/gamma rays absorbed!
+            }
+        }
+
+        // B. Carbon reflects neutrons back (vx flips negative) and slows them without transmuting!
+        {
+            Simulation sC(96, 96);
+            sC.clearSpace(); sC.setSeed(9411); sC.setRadiationEnabled(true); sC.setHeatConductivityScale(0.0);
+            for (int y = 36; y <= 60; ++y)
+                for (int x = 50; x <= 53; ++x)
+                    sC.spawnFused(Material::Carbon, x, y);
+            for (int i = 0; i < 20; ++i) sC.spawnNeutron(44, 42 + (i % 12), 4.0, 0.0, 1, 12);
+            int reflected = 0;
+            for (int t = 0; t < 6; ++t) {
+                sC.step();
+                for (const auto& ph : sC.photons()) {
+                    if (ph.isNeutron && ph.vx < -0.5f) ++reflected;
+                }
+            }
+            CHECK(reflected >= 8);
+            for (auto h : sC.particles().activeHandles()) {
+                if (const auto* q = sC.particles().get(h)) CHECK(q->material == Material::Carbon);
+            }
+        }
+
+        // C. Limestone thermal calcination (>=825 C -> CO2/Sand) & SulfuricAcid fizz (-> CO2/Water)
+        {
+            Simulation sCalc(96, 96);
+            sCalc.clearSpace(); sCalc.setSeed(9412); sCalc.setRadiationEnabled(false); sCalc.setHeatConductivityScale(0.0);
+            for (int dx = -4; dx <= 4; ++dx) {
+                if (sCalc.spawn(Material::Limestone, 48 + dx, 48)) sCalc.setTemperature(48 + dx, 48, 900.0f);
+            }
+            for (int t = 0; t < 160; ++t) sCalc.step();
+            int co2Cnt = 0, sandCnt = 0, limeLeft = 0;
+            for (auto h : sCalc.particles().activeHandles()) {
+                if (const auto* q = sCalc.particles().get(h)) {
+                    if (q->material == Material::CO2) ++co2Cnt;
+                    else if (q->material == Material::Sand) ++sandCnt;
+                    else if (q->material == Material::Limestone) ++limeLeft;
+                }
+            }
+            CHECK(limeLeft < 9 && (co2Cnt + sandCnt) >= 3 && co2Cnt >= 1);
+
+            Simulation sAcid(96, 96);
+            sAcid.clearSpace(); sAcid.setSeed(9413); sAcid.setRadiationEnabled(false); sAcid.setHeatConductivityScale(0.0);
+            for (int dx = -3; dx <= 3; ++dx) {
+                sAcid.spawn(Material::Limestone, 48 + dx, 50);
+                sAcid.spawn(Material::SulfuricAcid, 48 + dx, 49);
+            }
+            for (int t = 0; t < 100; ++t) sAcid.step();
+            int fizzProducts = 0;
+            for (auto h : sAcid.particles().activeHandles()) {
+                if (const auto* q = sAcid.particles().get(h); q && (q->material == Material::CO2 || q->material == Material::Water))
+                    ++fizzProducts;
+            }
+            CHECK(fizzProducts >= 2);
+        }
+
+        // D. Quartz piezoelectric mini-Lightning spark under high pressure!
+        {
+            Simulation sQ(96, 96);
+            sQ.clearSpace(); sQ.setSeed(9414); sQ.setRadiationEnabled(false); sQ.setHeatConductivityScale(0.0);
+            for (int dx = -2; dx <= 2; ++dx) sQ.spawnFused(Material::Quartz, 48 + dx, 48);
+            bool sawArc = false;
+            for (int t = 0; t < 60 && !sawArc; ++t) {
+                sQ.addPressure(48, 48, 60.0f);
+                sQ.step();
+                if (!sQ.lightningBolts().empty()) sawArc = true;
+            }
+            CHECK(sawArc);
+        }
+    }
+
+    // 48. 0.34.2: Neutronium (ID 95, density > Osmium, high strat resistance), stable when fused,
+    //     unfused powder decays into 8-12 high-charge neutrons with zero heat/pressure,
+    //     Platinum catalytic destabilization, neutron-overload chain trigger (absorbs without transmuting),
+    //     and tunable fixed-offset / wide-range (-10..+10) Neutron & Neutronium configs!
+    {
+        CHECK(materialId(Material::Neutronium) == 95);
+        CHECK(properties(Material::Neutronium).density > properties(Material::Osmium).density);
+        CHECK(properties(Material::Neutronium).stratificationResistance >= 90.0f);
+
+        // A. Fused Neutronium stays completely stable over 100 ticks with 0 neutrons emitted!
+        {
+            Simulation sF(96, 96);
+            sF.clearSpace(); sF.setSeed(9501); sF.setRadiationEnabled(true); sF.setHeatConductivityScale(0.0);
+            for (int dy = -1; dy <= 1; ++dy)
+                for (int dx = -1; dx <= 1; ++dx)
+                    CHECK(sF.spawnFused(Material::Neutronium, 48 + dx, 48 + dy));
+            for (int t = 0; t < 100; ++t) sF.step();
+            int nRem = 0;
+            for (auto h : sF.particles().activeHandles()) {
+                if (const auto* q = sF.particles().get(h); q && q->material == Material::Neutronium) ++nRem;
+            }
+            CHECK(nRem == 9);
+            CHECK(sF.photons().empty());
+        }
+
+        // B. Unfused Neutronium decays into 15-25 neutrons with configured charges & fixed/random offsets,
+        //    releasing ZERO heat and ZERO pressure!
+        {
+            Simulation sD(96, 96);
+            sD.clearSpace(); sD.setSeed(9502); sD.setRadiationEnabled(true); sD.setHeatConductivityScale(0.0);
+            sD.setNeutroniumConfig(0, true, -35); // 0 = random 20-50 charges, fixed offset -35
+            CHECK(sD.spawn(Material::Neutronium, 48, 48));
+            CHECK(sD.spawnFused(Material::Adamantite, 48, 46));
+            const float tempBefore = sD.particles().get(sD.planetoid().grid.at(48, 46))->temperature;
+            for (int t = 0; t < 10; ++t) sD.step();
+            CHECK(sD.planetoid().grid.at(48, 48) == 0);
+            int nCnt = 0;
+            for (const auto& ph : sD.photons()) {
+                if (ph.isNeutron) {
+                    ++nCnt;
+                    CHECK(ph.neutronDelta == -35);
+                    CHECK(ph.neutronCharges >= 20 && ph.neutronCharges <= 50);
+                }
+            }
+            CHECK(nCnt >= 15 && nCnt <= 25);
+            const float tempAfter = sD.particles().get(sD.planetoid().grid.at(48, 46))->temperature;
+            CHECK(std::abs(tempAfter - tempBefore) < 0.01f);
+            CHECK(std::abs(sD.pressure().sample(48, 48).p) < 0.01f);
+        }
+
+        // C. Nearby Platinum gently catalyzes fused Neutronium into powder -> neutron burst!
+        {
+            Simulation sPt(96, 96);
+            sPt.clearSpace(); sPt.setSeed(9503); sPt.setRadiationEnabled(true); sPt.setHeatConductivityScale(0.0);
+            sPt.setNeutroniumConfig(20, false, 10);
+            for (int dy = 0; dy <= 1; ++dy)
+                for (int dx = 0; dx <= 1; ++dx)
+                    CHECK(sPt.spawnFused(Material::Neutronium, 48 + dx, 48 + dy));
+            CHECK(sPt.spawnFused(Material::Platinum, 50, 48));
+            bool sawNeutrons = false;
+            for (int t = 0; t < 25; ++t) {
+                sPt.step();
+                for (const auto& ph : sPt.photons()) if (ph.isNeutron) { sawNeutrons = true; break; }
+            }
+            CHECK(sawNeutrons);
+            CHECK(sPt.planetoid().grid.at(49, 48) == 0);
+        }
+
+        // D. Neutron absorption without transmutation, and overload (>=5 neutrons) triggers decay!
+        {
+            Simulation sOver(96, 96);
+            sOver.clearSpace(); sOver.setSeed(9504); sOver.setRadiationEnabled(true); sOver.setHeatConductivityScale(0.0);
+            for (int dy = 0; dy <= 1; ++dy)
+                for (int dx = 0; dx <= 1; ++dx)
+                    CHECK(sOver.spawnFused(Material::Neutronium, 48 + dx, 48 + dy));
+            sOver.spawnNeutron(45, 48, 3.0, 0.0, 3, 15);
+            sOver.spawnNeutron(45, 48, 3.0, 0.0, -3, 15);
+            for (int t = 0; t < 5; ++t) sOver.step();
+            const auto* q2 = sOver.particles().get(sOver.planetoid().grid.at(48, 48));
+            CHECK(q2 && q2->material == Material::Neutronium && q2->solidGroup != 0);
+            for (int i = 0; i < 4; ++i) sOver.spawnNeutron(45, 48, 3.0, 0.0, 2, 15);
+            int maxNeutrons = 0;
+            for (int t = 0; t < 15; ++t) {
+                sOver.step();
+                int nc = 0;
+                for (const auto& ph : sOver.photons()) if (ph.isNeutron) ++nc;
+                maxNeutrons = std::max(maxNeutrons, nc);
+            }
+            CHECK(maxNeutrons >= 15);
+        }
+    }
+
+    // 49. 0.35.0: Lightning (ID 96) stepped-leader bolt propagation (source -> tips over multiple ticks),
+    //     matter impact heat + pressure, atmosphere-checked Wood ignition, and clean decay into nothing!
+    {
+        CHECK(materialId(Material::Lightning) == 96);
+        CHECK(!isFuseable(Material::Lightning));
+
+        // A. Stepped-leader growth from source -> tips over multiple ticks, then decays cleanly to 0 pixels!
+        {
+            Simulation sB(128, 128);
+            sB.clearSpace(); sB.setSeed(9601); sB.setRadiationEnabled(false); sB.setHeatConductivityScale(0.0);
+            CHECK(sB.spawnLightningBolt(64, 24, 12, 64.0f, 100.0f));
+            sB.step();
+            int count1 = 0, maxY1 = 0;
+            for (auto h : sB.particles().activeHandles()) {
+                if (const auto* q = sB.particles().get(h); q && q->material == Material::Lightning) {
+                    ++count1; maxY1 = std::max(maxY1, q->y());
+                }
+            }
+            sB.step(); sB.step(); sB.step();
+            int count4 = 0, maxY4 = 0;
+            for (auto h : sB.particles().activeHandles()) {
+                if (const auto* q = sB.particles().get(h); q && q->material == Material::Lightning) {
+                    ++count4; maxY4 = std::max(maxY4, q->y());
+                }
+            }
+            CHECK(count1 >= 4);
+            CHECK(maxY4 > maxY1 + 10); // Progressed from source toward tips over ticks!
+            CHECK(count4 > count1);
+            for (int t = 0; t < 25; ++t) sB.step();
+            int remaining = 0;
+            for (auto h : sB.particles().activeHandles()) {
+                if (const auto* q = sB.particles().get(h); q && q->material == Material::Lightning) ++remaining;
+            }
+            CHECK(remaining == 0); // Decayed cleanly into nothing!
+            CHECK(sB.lightningBolts().empty());
+        }
+
+        // B. Matter strike delivers heat + pressure and ignites Wood in Oxygen!
+        {
+            Simulation sHit(128, 128);
+            sHit.clearSpace(); sHit.setSeed(9602); sHit.setRadiationEnabled(false); sHit.setHeatConductivityScale(0.0);
+            for (int x = 50; x <= 78; ++x) sHit.spawnFused(Material::Wood, x, 72);
+            for (int y = 60; y <= 71; ++y)
+                for (int x = 54; x <= 74; ++x)
+                    sHit.spawn(Material::Oxygen, x, y);
+            CHECK(sHit.spawnLightningBolt(64, 36, 12, 64.0f, 74.0f));
+            bool sawHeat = false, sawPressure = false, sawFire = false;
+            for (int t = 0; t < 35; ++t) {
+                sHit.step();
+                if (std::abs(sHit.pressure().sample(64, 72).p) >= 5.0f) sawPressure = true;
+                for (auto h : sHit.particles().activeHandles()) {
+                    const auto* q = sHit.particles().get(h);
+                    if (!q) continue;
+                    if (q->material == Material::Wood && q->temperature > 300.0f) sawHeat = true;
+                    if (q->material == Material::Fire) sawFire = true;
+                }
+            }
+            CHECK(sawHeat);
+            CHECK(sawPressure);
+            CHECK(sawFire);
+        }
+    }
+
+    // 50. 0.35.1: Fog (ID 97, Gas) phase transitions (0 C -> Ice, 100 C -> Steam), cloudlike clumping,
+    //     cascading rain condensation (Fog -> Water), and thick-cloud mini-lightning!
+    {
+        CHECK(materialId(Material::Fog) == 97);
+        CHECK(isGas(Material::Fog));
+
+        // A. Phase transitions: Fog freezes into Ice below 0 C and boils into Steam above 100 C!
+        {
+            Simulation sP(64, 64);
+            sP.clearSpace(); sP.setSeed(9701); sP.setRadiationEnabled(false); sP.setHeatConductivityScale(0.0);
+            CHECK(sP.spawn(Material::Fog, 24, 32)); sP.setTemperature(24, 32, -5.0f);
+            CHECK(sP.spawn(Material::Fog, 40, 32)); sP.setTemperature(40, 32, 110.0f);
+            sP.step();
+            int iceCnt = 0, steamCnt = 0;
+            for (auto h : sP.particles().activeHandles()) {
+                if (const auto* q = sP.particles().get(h)) {
+                    if (q->material == Material::Ice) ++iceCnt;
+                    else if (q->material == Material::Steam) ++steamCnt;
+                }
+            }
+            CHECK(iceCnt == 1);
+            CHECK(steamCnt == 1);
+        }
+
+        // B. Cloud clumping, cascading rain (Fog -> Water), and thick-cloud lightning!
+        {
+            Simulation sC(160, 160);
+            sC.clearSpace(); sC.setSeed(9702); sC.setRadiationEnabled(false); sC.setHeatConductivityScale(0.0);
+            const int cx = 80, cy = 80;
+            for (int dy = -24; dy <= 24; ++dy)
+                for (int dx = -24; dx <= 24; ++dx)
+                    if (dx * dx + dy * dy <= 24 * 24) sC.spawn(Material::Basalt, cx + dx, cy + dy);
+            // Sprinkle diffuse Fog in sky around planetoid
+            for (int dy = -42; dy <= 42; ++dy)
+                for (int dx = -42; dx <= 42; ++dx) {
+                    const int d2 = dx * dx + dy * dy;
+                    if (d2 >= 30 * 30 && d2 <= 42 * 42 && ((dx * 5 + dy * 7) % 11 == 0))
+                        if (!sC.planetoid().grid.at(cx + dx, cy + dy)) sC.spawn(Material::Fog, cx + dx, cy + dy);
+                }
+            bool sawCloudBolt = false;
+            int waterMade = 0;
+            for (int t = 0; t < 600; ++t) {
+                sC.step();
+                if (!sC.lightningBolts().empty()) sawCloudBolt = true;
+            }
+            int fogLeft = 0, adjSum = 0;
+            for (auto h : sC.particles().activeHandles()) {
+                const auto* q = sC.particles().get(h);
+                if (!q) continue;
+                if (q->material == Material::Water) ++waterMade;
+                else if (q->material == Material::Fog) {
+                    ++fogLeft;
+                    for (int dy = -1; dy <= 1; ++dy)
+                        for (int dx = -1; dx <= 1; ++dx)
+                            if ((dx || dy) && sC.planetoid().grid.inBounds(q->x() + dx, q->y() + dy))
+                                if (const auto* nq = sC.particles().get(sC.planetoid().grid.at(q->x() + dx, q->y() + dy));
+                                    nq && nq->material == Material::Fog) ++adjSum;
+                }
+            }
+            const float avgAdj = fogLeft > 0 ? float(adjSum) / float(fogLeft) : 0.0f;
+            CHECK(avgAdj >= 1.8f);   // Clumped into clouds (not diffuse haze)!
+            CHECK(waterMade >= 8);   // Rain shower condensed into Water!
+            CHECK(sawCloudBolt);     // Thick cloud emitted small lightning!
+        }
+    }
+
+    std::cout << "All 50 reaction system checks passed!\n";
     return 0;
 }

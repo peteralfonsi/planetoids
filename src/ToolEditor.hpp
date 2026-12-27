@@ -22,6 +22,7 @@ struct ToolEditor {
     bool animalAdultDraft=false;
     bool spaghettifyDraft=true;
     bool vacuumUnlimitedDraft=false;
+    bool neutronFixedDraft=false;
     std::uint32_t vacuumLawsDraft=0;
     bool singularityIsWhite=false;
 
@@ -78,7 +79,7 @@ struct ToolEditor {
     sim::SpeciesId plantSpecies() const {
         return kind==10 ? sim::SpeciesId::Grass : (kind==11 ? sim::SpeciesId::Tree : sim::SpeciesId::Moss);
     }
-    int fields() const { return (kind==2 || kind==9) ? 2 : 1; }
+    int fields() const { return (kind==2 || kind==9 || kind==20 || kind==21) ? 2 : 1; }
     int minSize() const { return kind==5 ? 2 : (kind==7 ? 4 : (kind==8 ? 1 : 6)); }
     int maxSize() const { return kind==5 ? 8 : (kind==7 ? 16 : (kind==8 ? 40 : 22)); }
 
@@ -110,7 +111,7 @@ struct ToolEditor {
     void open(int which,const Palette& palette,const sim::Simulation& world,Vector2 mouse) {
         kind=which; focus=0; selectAll=true; invalid=false; draggingSlider=false;
         const float w = which==19 ? 426.f : 368.f;
-        const float h = which==19 ? 444.f : (which==2 || which==13 || which==14) ? 236.f : (which==5 || which==6 || which==7 || which==9 || which==16) ? 192.f : 142.f;
+        const float h = which==19 ? 444.f : (which==2 || which==13 || which==14 || which==20 || which==21) ? 236.f : (which==5 || which==6 || which==7 || which==9 || which==16) ? 192.f : 142.f;
         origin={std::clamp(mouse.x,Sidebar+8.f,GetScreenWidth()-w),
                 std::clamp(mouse.y-h,8.f,GetScreenHeight()-Strip-(h-2.f))};
         if(kind==1) draft[0]=TextFormat("%.2f",palette.targetTemperature());
@@ -147,6 +148,14 @@ struct ToolEditor {
             draft[0]=TextFormat("%.0f",world.defaultVacuumRange());
             vacuumUnlimitedDraft=world.defaultVacuumUnlimited();
             vacuumLawsDraft=world.defaultVacuumLaws();
+        } else if(kind==20) {
+            draft[0]=TextFormat("%d",world.neutronDispenserCharges());
+            draft[1]=TextFormat("%d",world.neutronDispenserValue());
+            neutronFixedDraft=world.neutronDispenserFixed();
+        } else if(kind==21) {
+            draft[0]=TextFormat("%d",world.neutroniumCharges());
+            draft[1]=TextFormat("%d",world.neutroniumValue());
+            neutronFixedDraft=world.neutroniumFixed();
         } else {
             draft[0]=TextFormat("%.12g",world.settings().photonWavelength);
             draft[1]=TextFormat("%.6g",palette.photonWeight());
@@ -236,7 +245,11 @@ struct ToolEditor {
            ((kind==13 || kind==14) && (a<0.01 || a>10000.0)) ||
            (kind==16 && (a<100.0 || a>1e7)) ||
            (kind==17 && (std::abs(a)<100.0 || std::abs(a)>1e7)) ||
-           (kind==19 && !vacuumUnlimitedDraft && (a<20.0 || a>4000.0))) {
+           (kind==19 && !vacuumUnlimitedDraft && (a<20.0 || a>4000.0)) ||
+           (kind==20 && (a<1 || a>100 || std::floor(a)!=a || !parse(1,b) || std::floor(b)!=b ||
+                         (neutronFixedDraft ? (b==0 || b<-50 || b>50) : (b<1 || b>50)))) ||
+           (kind==21 && (a<0 || a>100 || std::floor(a)!=a || !parse(1,b) || std::floor(b)!=b ||
+                         (neutronFixedDraft ? (b==0 || b<-50 || b>50) : (b<1 || b>50))))) {
             invalid=true; return false;
         }
         if(kind==1) palette.setTargetTemperature(float(a));
@@ -248,6 +261,8 @@ struct ToolEditor {
         else if(kind==16) { world.setDefaultBlackHoleMass(float(a)); world.setDefaultBlackHoleSpaghettify(spaghettifyDraft); }
         else if(kind==17) { world.setDefaultWhiteHoleMass(float(std::abs(a))); }
         else if(kind==19) { world.setDefaultVacuumRange(float(a)); world.setDefaultVacuumUnlimited(vacuumUnlimitedDraft); world.setDefaultVacuumLaws(vacuumLawsDraft); }
+        else if(kind==20) { world.setNeutronDispenserConfig(int(a), neutronFixedDraft, int(b)); }
+        else if(kind==21) { world.setNeutroniumConfig(int(a), neutronFixedDraft, int(b)); }
         else { world.setPhotonWavelength(a); palette.setPhotonWeight(b); palette.setPhotonBeam(photonBeamDraft); }
         kind=0; return true;
     }
@@ -292,6 +307,10 @@ struct ToolEditor {
             if(click && CheckCollisionPointRec(mouse, rect(18, 144, 152, 28))) photonBeamDraft = false;
             if(click && CheckCollisionPointRec(mouse, rect(182, 144, 152, 28))) photonBeamDraft = true;
         }
+        if(kind==20 || kind==21) {
+            if(click && CheckCollisionPointRec(mouse, rect(18, 144, 152, 28))) neutronFixedDraft = false;
+            if(click && CheckCollisionPointRec(mouse, rect(182, 144, 152, 28))) neutronFixedDraft = true;
+        }
         if(kind==13 || kind==14) {
             if(click && CheckCollisionPointRec(mouse, rect(18, 92, 316, 28))) chroniteGcmDraft = !chroniteGcmDraft;
             if(click && CheckCollisionPointRec(mouse, rect(18, 126, 316, 28))) chroniteRadOnlyDraft = !chroniteRadOnlyDraft;
@@ -331,17 +350,17 @@ struct ToolEditor {
             else if(!draft[focus].empty()) draft[focus].pop_back();
             selectAll=false; invalid=false;
         }
-        const int buttonY = kind==19 ? 398 : (kind==2 || kind==13 || kind==14) ? 195 : (fields()==2 || isShapeTool() || kind==16 || (kind==18 && !singularityIsWhite)) ? 151 : 103;
+        const int buttonY = kind==19 ? 398 : (kind==2 || kind==13 || kind==14 || kind==20 || kind==21) ? 195 : (fields()==2 || isShapeTool() || kind==16 || (kind==18 && !singularityIsWhite)) ? 151 : 103;
         const float applyX = kind==19 ? 310.f : 244.f;
         if(IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER) ||
            (click && CheckCollisionPointRec(mouse,rect(applyX,float(buttonY),90,27)))) apply(palette,world);
     }
     void draw() const {
         const float widthPx = kind==19 ? 418.f : 360.f;
-        const int height = kind==19 ? 436 : (kind==2 || kind==13 || kind==14) ? 232 : (fields()==2 || isShapeTool() || isSoapTool() || kind==16 || (kind==18 && !singularityIsWhite)) ? 188 : 140;
+        const int height = kind==19 ? 436 : (kind==2 || kind==13 || kind==14 || kind==20 || kind==21) ? 232 : (fields()==2 || isShapeTool() || isSoapTool() || kind==16 || (kind==18 && !singularityIsWhite)) ? 188 : 140;
         DrawRectangleRec(rect(0,0,widthPx,float(height)),Panel);
         DrawRectangleLinesEx(rect(0,0,widthPx,float(height)),1,Accent);
-        const char* title = kind==1?"SET TEMPERATURE":kind==3?"BREMSSTRAHLITE":kind==4?"METEOR SHOWER":kind==5?"BOULDER TOOL":kind==6?"CRYSTAL TOOL":kind==7?"SOAP DISPENSER":kind==8?"SPONGE CAPACITY":kind==9?"PHOSPHOR":kind==10?"GRASS OPTIONS":kind==11?"TREE OPTIONS":kind==12?"MOSS OPTIONS":kind==13?"CHRONITE":kind==14?"CHRONITE FIELD":kind==15?"ANIMAL STAGE":kind==16?"BLACK HOLE":kind==17?"WHITE HOLE":kind==18?(singularityIsWhite?"WHITE HOLE LINK":"BLACK HOLE LINK"):kind==19?"VACUUM DECAY":"PHOTON";
+        const char* title = kind==1?"SET TEMPERATURE":kind==3?"BREMSSTRAHLITE":kind==4?"METEOR SHOWER":kind==5?"BOULDER TOOL":kind==6?"CRYSTAL TOOL":kind==7?"SOAP DISPENSER":kind==8?"SPONGE CAPACITY":kind==9?"PHOSPHOR":kind==10?"GRASS OPTIONS":kind==11?"TREE OPTIONS":kind==12?"MOSS OPTIONS":kind==13?"CHRONITE":kind==14?"CHRONITE FIELD":kind==15?"ANIMAL STAGE":kind==16?"BLACK HOLE":kind==17?"WHITE HOLE":kind==18?(singularityIsWhite?"WHITE HOLE LINK":"BLACK HOLE LINK"):kind==19?"VACUUM DECAY":kind==20?"NEUTRON":kind==21?"NEUTRONIUM":"PHOTON";
         label(title,int(origin.x)+18,int(origin.y)+10,Accent,21);
         const float closeX = kind==19 ? 380.f : 322.f;
         DrawRectangleRec(rect(closeX,8,28,26),PanelEdge);
@@ -412,7 +431,7 @@ struct ToolEditor {
             DrawCircle(int(track.x + track.width * frac), int(track.y + track.height * 0.5f), 7.f, TextMain);
         } else {
             for(int i=0;i<fields();++i) {
-                const char* caption=kind==1?"Temperature C":kind==3?"Base packets (UV x8)":kind==4?"Number of meteors (1-30)":kind==9?(i==0?"Emit wavelength (nm, 530=green)":"Packets per emission"):(kind==13||kind==14)?"Time multiplier (0.01x - 10000x)":kind==16?"Initial mass (default 1000)":kind==17?"Initial mass (negative, e.g. -1000)":kind==18?(singularityIsWhite?"Linked Black Hole name (blank=unlink)":"Linked White Hole name (blank=unlink)"):kind==19?"Max bubble radius (20-4000 px)":i==0?"Wavelength (nm)":"Packets per photon";
+                const char* caption=kind==1?"Temperature C":kind==3?"Base packets (UV x8)":kind==4?"Number of meteors (1-30)":kind==9?(i==0?"Emit wavelength (nm, 530=green)":"Packets per emission"):(kind==13||kind==14)?"Time multiplier (0.01x - 10000x)":kind==16?"Initial mass (default 1000)":kind==17?"Initial mass (negative, e.g. -1000)":kind==18?(singularityIsWhite?"Linked Black Hole name (blank=unlink)":"Linked White Hole name (blank=unlink)"):kind==19?"Max bubble radius (20-4000 px)":(kind==20||kind==21)?(i==0?(kind==21?"Charges (0=20-50, or 1-100)":"Neutron charges (1-100)"):(neutronFixedDraft?"Fixed ID offset (-50..50, !=0)":"Random range +-R (1-50)")):i==0?"Wavelength (nm)":"Packets per photon";
                 label(caption,int(origin.x)+18,int(origin.y)+31+i*48,TextMuted,15);
                 const auto box=rect(18,48+i*48,316,28);
                 DrawRectangleRec(box,PanelEdge);
@@ -429,6 +448,17 @@ struct ToolEditor {
                 else DrawRectangleLinesEx(beamBtn, 1.5f, Accent);
                 label("ISOTROPIC", int(isoBtn.x)+28, int(isoBtn.y)+4, !photonBeamDraft ? Accent : TextMuted, 18);
                 label("BEAM 10 deg", int(beamBtn.x)+22, int(beamBtn.y)+4, photonBeamDraft ? Accent : TextMuted, 18);
+            }
+            if(kind==20 || kind==21) {
+                label("Offset mode", int(origin.x)+18, int(origin.y)+127, TextMuted, 15);
+                const auto randBtn = rect(18, 144, 152, 28);
+                const auto fixBtn = rect(182, 144, 152, 28);
+                DrawRectangleRec(randBtn, PanelEdge);
+                DrawRectangleRec(fixBtn, PanelEdge);
+                if(!neutronFixedDraft) DrawRectangleLinesEx(randBtn, 1.5f, Accent);
+                else DrawRectangleLinesEx(fixBtn, 1.5f, Accent);
+                label("RANDOM +-R", int(randBtn.x)+20, int(randBtn.y)+4, !neutronFixedDraft ? Accent : TextMuted, 17);
+                label("FIXED OFFSET", int(fixBtn.x)+14, int(fixBtn.y)+4, neutronFixedDraft ? Accent : TextMuted, 17);
             }
             if(kind==13 || kind==14) {
                 const auto cb = rect(18, 92, 316, 28);
@@ -484,7 +514,7 @@ struct ToolEditor {
                 }
             }
         }
-        const int buttonY = kind==19 ? 398 : kind==2 ? 195 : (fields()==2 || isShapeTool() || isSoapTool() || kind==13 || kind==14 || kind==16 || (kind==18 && !singularityIsWhite)) ? 151 : 103;
+        const int buttonY = kind==19 ? 398 : (kind==2 || kind==20 || kind==21) ? 195 : (fields()==2 || isShapeTool() || isSoapTool() || kind==13 || kind==14 || kind==16 || (kind==18 && !singularityIsWhite)) ? 151 : 103;
         const float applyX = kind==19 ? 310.f : 244.f;
         DrawRectangleRec(rect(applyX,float(buttonY),90,27),PanelEdge);
         label("APPLY",int(origin.x)+int(applyX)+11,int(origin.y)+buttonY+4,Accent,18);

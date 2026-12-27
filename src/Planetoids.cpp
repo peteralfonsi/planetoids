@@ -333,11 +333,11 @@ PlanetRecipe makePlanetRecipe(std::mt19937& rng, bool isMoon, float maxMass = 10
 
     // 7. Rock material choices (with 5% long tail of random crap for base & stripes).
     constexpr Material baseRocks[] = {
-        Material::Basalt, Material::Granite, Material::Olivine, Material::Sandstone
+        Material::Basalt, Material::Granite, Material::Olivine, Material::Sandstone, Material::Limestone
     };
     constexpr Material stripeRocks[] = {
         Material::Basalt, Material::Granite, Material::Olivine,
-        Material::Sandstone, Material::Quartz
+        Material::Sandstone, Material::Quartz, Material::Limestone
     };
     constexpr Material randomCrap[] = {
         Material::Clay, Material::Sand, Material::Soil, Material::Slurry,
@@ -347,7 +347,7 @@ PlanetRecipe makePlanetRecipe(std::mt19937& rng, bool isMoon, float maxMass = 10
     };
     constexpr Material fleckRockMetal[] = {
         Material::Quartz, Material::Olivine, Material::Basalt, Material::Granite,
-        Material::Sandstone, Material::Iron, Material::Gold, Material::Lead,
+        Material::Sandstone, Material::Limestone, Material::Iron, Material::Gold, Material::Lead,
         Material::Gallium, Material::Iridium, Material::Osmium
     };
     constexpr Material fleckCrap[] = {
@@ -956,7 +956,7 @@ void buildPlanetInto(Simulation& world, const PlanetRecipe& rec, Cell c, std::mt
         const int boulderCount = std::clamp(int(std::lround(float(baseCount) * freqScale)), baseCount, 54);
         constexpr Material boulderMats[] = {
             Material::Basalt, Material::Granite, Material::Olivine,
-            Material::Sandstone, Material::Iron, Material::Obsidian, Material::Salt
+            Material::Sandstone, Material::Limestone, Material::Iron, Material::Obsidian, Material::Salt
         };
         std::vector<Cell> boulderCenters;
         for (int bi = 0; bi < boulderCount; ++bi) {
@@ -1062,27 +1062,43 @@ void buildPlanetInto(Simulation& world, const PlanetRecipe& rec, Cell c, std::mt
         }
     }
 
-    // 3b. Soap Lakes (~32% of temperate worlds): shallow surface basins filled with Soap liquid.
+    // 3b. Soap Lakes (~32% of temperate worlds): sunken dry-land basins with rim freeboard so Soap stays pooled.
     if (rec.features.soapLakes && radius >= 18) {
         const int lakeCount = 2 + int(rng() % 3U); // 2..4 soap lakes
         for (int li = 0; li < lakeCount; ++li) {
-            const float ang0 = randRange(rng, 0.f, 2.f * std::numbers::pi_v<float>);
-            const float arcHalf = randRange(rng, 0.16f, 0.30f);
-            const float depth = randRange(rng, 4.5f, 7.0f);
-            for (int dy = -radius - 4; dy <= radius + 4; ++dy) {
-                for (int dx = -radius - 4; dx <= radius + 4; ++dx) {
+            float ang0 = randRange(rng, 0.f, 2.f * std::numbers::pi_v<float>);
+            const float arcHalf = randRange(rng, 0.14f, 0.24f);
+            // Prefer dry land above sea level so Soap doesn't spill into an ocean.
+            if (rec.ocean.enabled) {
+                for (int tries = 0; tries < 8; ++tries) {
+                    const float candR = rockRadius * (1.0f + evalRelief(ang0));
+                    if (candR > sea + 2.0f) break;
+                    ang0 = randRange(rng, 0.f, 2.f * std::numbers::pi_v<float>);
+                }
+            }
+            const float landL = rockRadius * (1.0f + evalRelief(ang0 - arcHalf));
+            const float landM = rockRadius * (1.0f + evalRelief(ang0));
+            const float landR = rockRadius * (1.0f + evalRelief(ang0 + arcHalf));
+            const float rimR = std::min({landL, landM, landR});
+            if (rec.ocean.enabled && rimR < sea + 1.0f) continue;
+            const float depth = randRange(rng, 5.5f, 8.5f);
+            const float fillR = rimR - 1.6f; // 1.6 px dry freeboard below the lowest rim!
+            if (fillR <= coreOuter + 4.0f) continue;
+            for (int dy = -radius - 6; dy <= radius + 6; ++dy) {
+                for (int dx = -radius - 6; dx <= radius + 6; ++dx) {
                     const float dist = std::hypot(float(dx), float(dy));
                     if (dist < coreOuter + 3.0f) continue;
                     const float a = std::atan2(float(dy), float(dx));
                     float da = std::fmod(a - ang0 + 3.f * std::numbers::pi_v<float>, 2.f * std::numbers::pi_v<float>) - std::numbers::pi_v<float>;
                     if (std::abs(da) > arcHalf) continue;
-                    const float landR = rockRadius * (1.0f + evalRelief(a));
+                    const float localLandR = rockRadius * (1.0f + evalRelief(a));
                     const float profile = std::cos((da / arcHalf) * (std::numbers::pi_v<float> * 0.5f));
-                    const float floorR = landR - depth * profile;
-                    if (dist >= floorR && dist <= landR + 0.5f) {
-                        const int wx = c.x + dx, wy = c.y + dy;
-                        if (!grid.inBounds(wx, wy)) continue;
-                        world.eraseAt(wx, wy);
+                    const float floorR = rimR - depth * profile;
+                    if (dist < floorR || dist > localLandR + 2.0f) continue;
+                    const int wx = c.x + dx, wy = c.y + dy;
+                    if (!grid.inBounds(wx, wy)) continue;
+                    world.eraseAt(wx, wy);
+                    if (dist <= fillR) {
                         if (world.spawn(Material::Soap, wx, wy)) {
                             if (std::abs(rec.temperature - AmbientTemperature) > 0.5f)
                                 world.setTemperature(wx, wy, rec.temperature);
@@ -1094,27 +1110,42 @@ void buildPlanetInto(Simulation& world, const PlanetRecipe& rec, Cell c, std::mt
     }
 
     // 3b2. Ethanol Pools (~14% of temperate rocky worlds, rarer than Soap Lakes):
-    //      compact shallow surface basins filled with Ethanol liquid.
+    //      sunken dry-land basins with rim freeboard so Ethanol stays cleanly pooled.
     if (rec.features.ethanolPools && radius >= 18) {
         const int poolCount = 1 + int(rng() % 2U); // 1..2 ethanol pools
         for (int li = 0; li < poolCount; ++li) {
-            const float ang0 = randRange(rng, 0.f, 2.f * std::numbers::pi_v<float>);
-            const float arcHalf = randRange(rng, 0.11f, 0.20f);
-            const float depth = randRange(rng, 3.2f, 5.2f);
-            for (int dy = -radius - 4; dy <= radius + 4; ++dy) {
-                for (int dx = -radius - 4; dx <= radius + 4; ++dx) {
+            float ang0 = randRange(rng, 0.f, 2.f * std::numbers::pi_v<float>);
+            const float arcHalf = randRange(rng, 0.11f, 0.19f);
+            if (rec.ocean.enabled) {
+                for (int tries = 0; tries < 8; ++tries) {
+                    const float candR = rockRadius * (1.0f + evalRelief(ang0));
+                    if (candR > sea + 2.0f) break;
+                    ang0 = randRange(rng, 0.f, 2.f * std::numbers::pi_v<float>);
+                }
+            }
+            const float landL = rockRadius * (1.0f + evalRelief(ang0 - arcHalf));
+            const float landM = rockRadius * (1.0f + evalRelief(ang0));
+            const float landR = rockRadius * (1.0f + evalRelief(ang0 + arcHalf));
+            const float rimR = std::min({landL, landM, landR});
+            if (rec.ocean.enabled && rimR < sea + 1.0f) continue;
+            const float depth = randRange(rng, 4.5f, 7.0f);
+            const float fillR = rimR - 1.6f; // 1.6 px dry freeboard below the lowest rim!
+            if (fillR <= coreOuter + 4.0f) continue;
+            for (int dy = -radius - 6; dy <= radius + 6; ++dy) {
+                for (int dx = -radius - 6; dx <= radius + 6; ++dx) {
                     const float dist = std::hypot(float(dx), float(dy));
                     if (dist < coreOuter + 3.0f) continue;
                     const float a = std::atan2(float(dy), float(dx));
                     float da = std::fmod(a - ang0 + 3.f * std::numbers::pi_v<float>, 2.f * std::numbers::pi_v<float>) - std::numbers::pi_v<float>;
                     if (std::abs(da) > arcHalf) continue;
-                    const float landR = rockRadius * (1.0f + evalRelief(a));
+                    const float localLandR = rockRadius * (1.0f + evalRelief(a));
                     const float profile = std::cos((da / arcHalf) * (std::numbers::pi_v<float> * 0.5f));
-                    const float floorR = landR - depth * profile;
-                    if (dist >= floorR && dist <= landR + 0.3f) {
-                        const int wx = c.x + dx, wy = c.y + dy;
-                        if (!grid.inBounds(wx, wy)) continue;
-                        world.eraseAt(wx, wy);
+                    const float floorR = rimR - depth * profile;
+                    if (dist < floorR || dist > localLandR + 2.0f) continue;
+                    const int wx = c.x + dx, wy = c.y + dy;
+                    if (!grid.inBounds(wx, wy)) continue;
+                    world.eraseAt(wx, wy);
+                    if (dist <= fillR) {
                         if (world.spawn(Material::Ethanol, wx, wy)) {
                             if (std::abs(rec.temperature - AmbientTemperature) > 0.5f)
                                 world.setTemperature(wx, wy, rec.temperature);
@@ -2340,23 +2371,24 @@ void Simulation::seedLivingPlanetoids(std::uint32_t seed) {
                 if (q && !isFreeGas(*q) && !isLiquid(q->material)) { surfR = r; break; }
             }
             if (surfR < 8) continue;
-            const float arcHalf = std::clamp(3.8f / float(surfR), 0.08f, 0.22f);
-            const float depth = 3.5f;
-            for (int dy = -surfR - 2; dy <= surfR + 2; ++dy) {
-                for (int dx = -surfR - 2; dx <= surfR + 2; ++dx) {
+            const float arcHalf = std::clamp(4.4f / float(surfR), 0.09f, 0.22f);
+            const float depth = 5.2f;
+            const float fillR = float(surfR) - 1.5f;
+            for (int dy = -surfR - 3; dy <= surfR + 3; ++dy) {
+                for (int dx = -surfR - 3; dx <= surfR + 3; ++dx) {
                     const float dist = std::hypot(float(dx), float(dy));
-                    if (dist < float(surfR) - depth - 1.f || dist > float(surfR) + 0.5f) continue;
+                    if (dist < float(surfR) - depth - 1.f || dist > float(surfR) + 1.5f) continue;
                     const float a = std::atan2(float(dy), float(dx));
                     float da = std::fmod(a - ang0 + 3.f * std::numbers::pi_v<float>, 2.f * std::numbers::pi_v<float>) - std::numbers::pi_v<float>;
                     if (std::abs(da) > arcHalf) continue;
                     const float profile = std::cos((da / arcHalf) * (std::numbers::pi_v<float> * 0.5f));
-                    if (dist >= float(surfR) - depth * profile && dist <= float(surfR) + 0.2f) {
+                    if (dist >= float(surfR) - depth * profile && dist <= float(surfR) + 1.2f) {
                         const int wx = center.x + dx, wy = center.y + dy;
                         if (!planetoid_.grid.inBounds(wx, wy)) continue;
                         const auto* sq = particles_.get(planetoid_.grid.at(wx, wy));
                         if (sq && !isFreeGas(*sq) && !isLiquid(sq->material)) {
                             eraseAt(wx, wy);
-                            if (spawn(mat, wx, wy)) setTemperature(wx, wy, temp);
+                            if (dist <= fillR && spawn(mat, wx, wy)) setTemperature(wx, wy, temp);
                         }
                     }
                 }
@@ -2494,13 +2526,30 @@ void Simulation::seedEden(std::uint32_t seed) {
     recipes.reserve(static_cast<std::size_t>(count));
     for (int i = 0; i < count; ++i) {
         const FrontierKind fk = kinds[i];
-        PlanetRecipe rec = makePlanetRecipe(gen, false, wide ? (fk == FrontierKind::Eden ? 38000.f : 22000.f) : 4500.f, false);
+        const float targetMass = wide
+            ? (fk == FrontierKind::Eden ? randRange(gen, 54000.f, 74000.f) : 22000.f)
+            : 4500.f;
+        PlanetRecipe rec = makePlanetRecipe(gen, false, targetMass, false);
         rec.isGasGiant = false;
         rec.moonCount = (fk == FrontierKind::Eden && wide) ? 1 : ((wide && i > 0 && (gen() % 100U) < 18U) ? 1 : 0);
         if (!wide) {
-            rec.radius = std::min(rec.radius, fk == FrontierKind::Eden ? 26 : 20);
+            rec.radius = std::min(rec.radius, fk == FrontierKind::Eden ? 28 : 20);
         } else if (fk == FrontierKind::Eden) {
-            rec.radius = std::clamp(rec.radius, 52, 60);
+            if (rec.core.style == CoreSpec::Style::HollowAnar) {
+                rec.core.style = CoreSpec::Style::Metallic;
+                rec.core.outer = Material::Iron;
+                rec.core.inner = Material::Gold;
+                rec.core.outerRadiusFrac = 0.18f;
+                rec.core.innerRadiusFrac = 0.08f;
+            }
+            // Compute Eden's radius directly from the 54k-74k target mass using its actual
+            // soil/rock/cave bulk density (instead of makePlanetRecipe's random tier roll!).
+            rec.tier = MassTier::Giant40to100k;
+            rec.targetMass = targetMass;
+            const float rockD = std::clamp(properties(rec.baseRock).density, 1.8f, 3.4f);
+            const float effDensity = 0.72f * rockD + 0.18f * properties(Material::Soil).density + 0.15f;
+            const float desiredR = std::sqrt(targetMass / (std::numbers::pi_v<float> * effDensity));
+            rec.radius = std::clamp(int(std::lround(desiredR)), 78, 102);
         } else {
             rec.radius = std::clamp(rec.radius, 24, 38);
         }
@@ -2509,19 +2558,26 @@ void Simulation::seedEden(std::uint32_t seed) {
             rec.terrain = TerrainType::TerrestrialDry;
             rec.tempRegime = TempRegime::Standard;
             rec.temperature = randRange(gen, 18.f, 23.f);
+            rec.relief.amps[0] = std::max(rec.relief.amps[0], randRange(gen, 0.080f, 0.115f));
+            rec.relief.amps[1] = std::max(rec.relief.amps[1], randRange(gen, 0.052f, 0.082f));
+            rec.relief.amps[2] = std::max(rec.relief.amps[2], randRange(gen, 0.032f, 0.052f));
             rec.crust.enabled = true;
             rec.crust.land = Material::Soil;
-            rec.crust.thickness = std::max(rec.crust.thickness, 0.12f);
+            rec.crust.thickness = std::max(rec.crust.thickness, 0.11f);
             rec.ocean.enabled = true;
             rec.ocean.deep = false;
             rec.ocean.material = Material::Water;
             rec.ocean.rockRadiusFraction = 1.0f;
-            rec.ocean.seaFraction = randRange(gen, 0.86f, 0.91f); // Small scenic oceans, large terrestrial continents!
+            rec.ocean.seaFraction = randRange(gen, 0.87f, 0.92f); // Scenic recessed oceans + broad varied continents
             rec.atmo.enabled = true;
             rec.atmo.primaries = {Material::Oxygen, Material::CO2, Material::Nitrogen};
             rec.atmo.weights = {0.42f, 0.33f, 0.25f};
+            rec.features.boulders = true;
+            rec.features.caves = true;
+            rec.features.quartzCrystals = (gen() % 100U) < 25U;
+            rec.features.tufaTowers = (gen() % 100U) < 35U;
             rec.features.soapLakes = false;
-            rec.features.ethanolPools = (gen() % 100U) < 90U; // ~90% starter Ethanol pool for Eden's Blue Flowers!
+            rec.features.ethanolPools = (gen() % 100U) < 90U; // ~90% starter Ethanol basin for Eden's Blue Flowers!
             rec.features.sulfurDeposits = false;
             rec.features.caloriteDeposits = false;
             rec.features.cryoliteDeposits = false;
@@ -2533,6 +2589,12 @@ void Simulation::seedEden(std::uint32_t seed) {
             if (isThermalHazard(rec.core.inner)) rec.core.inner = Material::Gold;
             if (isThermalHazard(rec.core.nestedMaterial)) rec.core.nestedMaterial = Material::Iron;
             std::erase_if(rec.flecks, [&](const FleckRule& f) { return isThermalHazard(f.material); });
+            // Ensure rich interior geology (quartz, ore, and clay seams) across the larger 50-75k body.
+            if (rec.flecks.size() < 4) {
+                rec.flecks.push_back({Material::Quartz, 12, 1, 3, 0.20f, 0.88f});
+                rec.flecks.push_back({Material::Iron,    9, 1, 3, 0.18f, 0.72f});
+                rec.flecks.push_back({Material::Clay,   11, 2, 3, 0.62f, 0.94f});
+            }
         } else if (fk == FrontierKind::Temperate) {
             rec.tempRegime = TempRegime::Standard;
             rec.temperature = randRange(gen, 12.f, 26.f);
@@ -2617,7 +2679,7 @@ void Simulation::seedEden(std::uint32_t seed) {
                 // (4 * inner() = 3 * rail.range, ~750-1050 px, plus moon orbit clearance) so they
                 // never drift together and collide into molten debris over long runs!
                 const int gap = wide
-                    ? ((j == 0) ? 1920 : (host || recipes[j].moonCount > 0 ? 1760 : 1480))
+                    ? ((j == 0) ? 2040 : (host || recipes[j].moonCount > 0 ? 1760 : 1480))
                     : std::clamp(std::min(w, h) / 3, 180, 560);
                 if (std::hypot(float(c.x - candidate[j].x), float(c.y - candidate[j].y)) < float(gap)) {
                     clear = false;
@@ -2743,7 +2805,7 @@ void Simulation::seedEden(std::uint32_t seed) {
         const int er = recipes[0].radius;
         const float et = recipes[0].temperature;
         // Top up Eden's lush O2/CO2/N2 atmosphere so photosynthesis + yeast + flowers stay rock-solid.
-        const int gasTopUp = std::clamp(er * 6, 160, 340);
+        const int gasTopUp = std::clamp(er * 6, 200, 480);
         for (int i = 0; i < gasTopUp; ++i) {
             const float ang = (2.f * std::numbers::pi_v<float> * float(i)) / float(gasTopUp);
             const int ring = er + 4 + (i % 6) * 3;
@@ -3540,7 +3602,7 @@ void Simulation::spawnEcosystemPlanetoid(EcosystemArchetype kind, Cell center, s
 }
 
 void Simulation::seedEcosystems(std::uint32_t seed) {
-    clear();
+    clearSpace();
     if (!seed) seed = 293U;
     std::cout << "Ecosystems scenario seed: " << seed << '\n';
     rng_.seed(seed);

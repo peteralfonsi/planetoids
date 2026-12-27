@@ -48,7 +48,7 @@ static_assert(sizeof(Photon) == 48, "Photon must remain a compact 48-byte struct
 class Simulation {
 public:
     // Each simulated photon is one drawable pixel carrying a bundle of photons.
-    static constexpr std::size_t MaxPhotonPixels = 500000;
+    static constexpr std::size_t MaxPhotonPixels = 1000000;
     static constexpr int WorldWidth = 512;
     static constexpr int WorldHeight = 512;
 
@@ -57,6 +57,27 @@ public:
     void step();
     bool spawnPhoton(int x,int y,double vx,double vy,double wavelength,double weight=1);
     bool spawnNeutron(int x,int y,double vx,double vy,int delta=0,int charges=0);
+    bool spawnConfiguredNeutron(int x,int y,double vx,double vy);
+    int  neutronDispenserCharges() const { return neutronDispenserCharges_; }
+    bool neutronDispenserFixed() const { return neutronDispenserFixed_; }
+    int  neutronDispenserValue() const { return neutronDispenserValue_; }
+    void setNeutronDispenserConfig(int charges, bool fixed, int value) {
+        neutronDispenserCharges_ = std::clamp(charges, 1, 100);
+        neutronDispenserFixed_ = fixed;
+        neutronDispenserValue_ = fixed
+            ? (value == 0 ? 1 : std::clamp(value, -50, 50))
+            : std::clamp(std::abs(value), 1, 50);
+    }
+    int  neutroniumCharges() const { return neutroniumCharges_; }
+    bool neutroniumFixed() const { return neutroniumFixed_; }
+    int  neutroniumValue() const { return neutroniumValue_; }
+    void setNeutroniumConfig(int charges, bool fixed, int value) {
+        neutroniumCharges_ = std::clamp(charges, 0, 100); // 0 = random 20-50 default
+        neutroniumFixed_ = fixed;
+        neutroniumValue_ = fixed
+            ? (value == 0 ? 1 : std::clamp(value, -50, 50))
+            : std::clamp(std::abs(value), 1, 50);
+    }
     const std::vector<Photon>& photons() const { return photons_; }
     const std::vector<PhotonTrailPoint>* photonTrail(std::uint32_t id) const {
         const auto it = photonTrails_.find(id);
@@ -298,6 +319,32 @@ public:
     }
     const std::vector<MigrationEvent>& migrations() const { return migrations_; }
     const std::vector<EvolutionEvent>& evolutionEvents() const { return evolutionEvents_; }
+
+    enum class HistoryCategory : std::uint8_t {
+        Life = 0,     // Germination, migration arrival, extinction, mass extinction, evolution
+        Climate = 1,  // Temp swings, ocean transitions, atmosphere shifts, volcanic eruptions
+        Cosmic = 2,   // Formation, impacts, mergers, orbital capture/escape
+        Hazard = 3,   // Hazardous elements, explosives, gamma/X-ray bursts, BH, vacuum decay, strangelets, antimatter
+    };
+    struct HistoryEvent {
+        std::uint64_t tick = 0;
+        std::uint64_t lastTick = 0;
+        std::uint64_t bodyId = 0; // 0 = Deep Space / global
+        std::string bodyName;
+        HistoryCategory category = HistoryCategory::Cosmic;
+        std::string tag;
+        std::string headline;
+        int count = 1;
+        float worldX = 0.0f, worldY = 0.0f;
+        std::unordered_map<std::string, int> subCounts;
+    };
+    const std::vector<HistoryEvent>& history() const { return history_; }
+    std::string bodyNameForId(std::uint64_t bodyId) const;
+    void recordHistory(std::uint64_t bodyId, HistoryCategory category, const std::string& tag,
+                       const std::string& headline, float wx, float wy,
+                       int bundleWindow = 0, const std::string& bundlePrefix = {},
+                       const std::string& subLabel = {});
+    void recordBodyDeath(std::uint64_t bodyId, SpeciesId species, const std::string& cause);
     void recordPlayerDispense(int wx, int wy, Material mat, SpeciesId directSpecies = SpeciesId::None);
     std::uint64_t exclusiveBodyAt(int x, int y) const;
     struct MembraneRenderInfo {
@@ -391,6 +438,26 @@ public:
         std::uint16_t hue = 0;
     };
     const std::vector<ExplosiveFlash>& explosiveFlashes() const { return explosiveFlashes_; }
+
+    struct LightningSegment {
+        float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;
+        std::uint8_t depth = 0;  // 0 = main channel, 1 = primary fork, 2 = fine twig
+        std::uint8_t step = 0;   // stepped-leader reveal tick (0..leaderSteps-1)
+        bool active = true;      // false if trimmed when main trunk struck solid matter
+    };
+    struct LightningBolt {
+        std::vector<LightningSegment> segments;
+        int age = 0;
+        int leaderSteps = 4;     // ticks to grow from source -> tips
+        int maxAge = 15;         // total visual flash lifetime
+        float intensity = 1.0f;  // 1.0 = full bolt, ~0.35 = gentle cloud lightning
+        float impactX = 0.0f, impactY = 0.0f;
+        bool hasImpact = false;
+    };
+    bool spawnLightningBolt(int x, int y, int brushRadius = 10,
+                            float targetX = -1.0f, float targetY = -1.0f,
+                            float intensity = 1.0f);
+    const std::vector<LightningBolt>& lightningBolts() const { return lightningBolts_; }
     bool hasActiveFireworks() const { return hasActiveFireworks_; }
     void setBrimstoneParams(float targetTemp, float heatRate, float pressureStrength, int pressureInterval) {
         brimstoneTargetTemp_ = targetTemp;
@@ -413,11 +480,28 @@ private:
     std::vector<ParticleHandle> whiteHoleHandles_;
     std::vector<ParticleHandle> chroniteHandles_;
     std::vector<ParticleHandle> brimstoneHandles_;
+    std::vector<ParticleHandle> plutoniumHandles_;
+    std::vector<ParticleHandle> neutroniumHandles_;
+    std::vector<ParticleHandle> lightningHandles_;
+    std::vector<LightningBolt>  lightningBolts_;
+    std::uint64_t lastCloudLightningTick_ = 0;
+    int  neutronDispenserCharges_ = 12;
+    bool neutronDispenserFixed_ = false;
+    int  neutronDispenserValue_ = 5;
+    int  neutroniumCharges_ = 0; // 0 = random 20-50 charges per emitted neutron
+    bool neutroniumFixed_ = false;
+    int  neutroniumValue_ = 15;
     float brimstoneTargetTemp_ = 3200.0f;
     float brimstoneHeatRate_ = 65.0f;
     float brimstonePressureStrength_ = 11.0f;
     int brimstonePressureInterval_ = 8500; // mean dormancy ticks between coordinated pocket eruptions
     void updateBrimstone();
+    bool fissionPlutonium(ParticleHandle h);
+    void updatePlutonium();
+    int  sampleWeightedNeutronDelta(int maxRange);
+    bool decayNeutronium(ParticleHandle h);
+    void updateNeutronium();
+    void updateLightning();
     std::vector<VacuumField> vacuumFields_;
     float defaultVacuumRange_ = 120.0f;
     bool defaultVacuumUnlimited_ = false;
@@ -535,6 +619,7 @@ private:
         std::size_t conservedShellMass = 0;
         int age = 0;
         bool ephemeral = false; // Bio-launched Pitcher-Pod bubbles mostly evaporate on pop (no soap flood!)
+        std::uint8_t popKeepPct = 100; // % of shell pixels surviving pop (10% for thin-film abiotic bubbles)
     };
     std::vector<Membrane> membranes_;
     std::vector<ParticleHandle> membraneLiquidPool_;
@@ -665,6 +750,26 @@ private:
         std::string cause;
     };
     std::unordered_map<std::uint64_t, LastDeathInfo> lastDeaths_; // key = (body << 8) | species
+    struct BodyHistoryState {
+        bool initialized = false;
+        bool strangeletConsumed = false;
+        int tempBucket = -1;
+        int pendingTempBucket = -1;
+        int pendingTempCount = 0;
+        int oceanState = 0; // 0=dry, 1=liquid, 2=frozen
+        Material dominantAtmo = Material{};
+        int atmoCount = 0;
+        std::uint64_t lastOrbitPrimary = 0;
+        std::uint64_t lastEruptionTick = 0;
+        std::uint64_t lastMassExtinctionTick = 0;
+        std::array<bool, static_cast<std::size_t>(SpeciesId::Count)> speciesPresent{};
+        std::array<int, static_cast<std::size_t>(SpeciesId::Count)> speciesZeroTicks{};
+        std::vector<std::uint64_t> recentExtinctionTicks;
+    };
+    std::vector<HistoryEvent> history_;
+    std::unordered_map<std::uint64_t, BodyHistoryState> bodyHistoryState_;
+    std::unordered_map<std::uint64_t, std::string> bodyNameCache_;
+    void updatePlanetaryHistory();
     int recordEvolutionEvent(EvolutionEventKind kind, int wx, int wy, SpeciesId fromSp, SpeciesId toSp, bool alreadyGerminated = false);
     bool tryConsumeNearbyGlitter(Organism& org, int radius = 7);
     void creditOrganismPhoton(int wx, int wy, float energy, bool reflected = false);

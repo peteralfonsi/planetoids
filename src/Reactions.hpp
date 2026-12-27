@@ -113,6 +113,8 @@ enum ReactionId : std::int16_t {
     RxVolcanicPumice       = 91,  // Lava (1150..1380 C) + Steam -> frothy Pumice
     RxVolcanicAsh          = 92,  // Lava (>=1200 C) + Steam -> volcanic ash (Soot, mass-conserving)
     RxSootFertilize        = 93,  // Soot + Water (<95 C) -> fertile Soil
+    RxLimestoneCalcine     = 94,  // Limestone (>=825 C) -> CO2 (65%) / Sand (35%) thermal calcination
+    RxAcidLimestone        = 95,  // SulfuricAcid + Limestone -> vigorous CO2/Water fizz
     RxCount
 };
 

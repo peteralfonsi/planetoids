@@ -289,6 +289,8 @@ void Simulation::updateSources() {
         std::uint64_t id;
         float inherited = 0;
     };
+    struct PendingAbsorb { std::uint64_t receiver, consumed; std::string name; float x, y; };
+    std::vector<PendingAbsorb> pendingAbsorbs;
     std::vector<Target> targets;
     std::map<std::uint64_t,GravityGrid*> old;
     for (auto& g : grids) if (g.natural()) old[g.body] = &g;
@@ -393,6 +395,11 @@ void Simulation::updateSources() {
                 receiver.kills.insert(receiver.kills.end(),consumed.kills.begin(),consumed.kills.end());
                 receiver.kills.push_back({consumed.name,consumed.orbitPrimary==receiver.body || receiver.orbitPrimary==consumed.body});
                 if(receiver.orbitPrimary==consumed.body) receiver.orbitPrimary=0;
+                if (tickCount_ > 10ULL) {
+                    pendingAbsorbs.push_back({receiver.body, consumed.body,
+                                              consumed.name.empty() ? bodyNameForId(consumed.body) : consumed.name,
+                                              float(receiver.center.x), float(receiver.center.y)});
+                }
                 if(pushedBody_==consumed.body) pushedBody_=receiver.body;
                 parts.at(host->first).add(it->second);
                 it=parts.erase(it);
@@ -550,6 +557,15 @@ void Simulation::updateSources() {
                 g.contactGroup = id;
                 g.contactStart = field().tick;
                 world.invalidateSearches();
+                if (tickCount_ > 10ULL && g.body == id && group.size() >= 2) {
+                    std::string otherName = "impactor";
+                    for (auto* ot : group) {
+                        if (ot->id != id) { otherName = bodyNameForId(ot->id); break; }
+                    }
+                    recordHistory(id, HistoryCategory::Cosmic, "impact",
+                                  "Impact with " + otherName,
+                                  float(g.center.x), float(g.center.y), 180, "Impacts");
+                }
             }
             start = std::max(start,g.contactStart);
         }
@@ -611,6 +627,12 @@ void Simulation::updateSources() {
         merged.impulse = impulse;
         for (auto* t : group) {
             if (t==survivor) continue;
+            if (tickCount_ > 10ULL) {
+                const auto& vic = *old.at(t->id);
+                pendingAbsorbs.push_back({id, vic.body,
+                                          vic.name.empty() ? bodyNameForId(vic.body) : vic.name,
+                                          float(merged.center.x), float(merged.center.y)});
+            }
             survivor->inherited += old.at(t->id)->rail.strength;
             for (auto h : t->matter.members) particles_.get(h)->body = id;
             t->matter.mass = 0;
@@ -621,6 +643,18 @@ void Simulation::updateSources() {
         old.at(id)->contactStart = 0;
     }
     std::erase_if(targets,[](const auto& t){ return !t.matter.mass; });
+    // Only log "Absorbed <Name>" when the consumed body actually ceased to exist
+    // (never when stray moon gas/dust drifted onto its primary while the moon is still orbiting!).
+    if (!pendingAbsorbs.empty()) {
+        for (const auto& pa : pendingAbsorbs) {
+            const bool stillAlive = std::any_of(targets.begin(), targets.end(),
+                                                [&](const auto& t) { return t.id == pa.consumed; });
+            if (!stillAlive) {
+                recordHistory(pa.receiver, HistoryCategory::Cosmic, "merge",
+                              "Absorbed " + pa.name, pa.x, pa.y);
+            }
+        }
+    }
     std::vector<int> remap;
     int retained = 0;
     for (auto& g : grids) {
@@ -681,6 +715,11 @@ void Simulation::updateSources() {
                 it->strengthStep = strength/it->responseLeft;
             }
             world.wakeField(it->center, it->outer());
+            if (tickCount_ > 10ULL && !it->isBlackHole && !it->isWhiteHole) {
+                recordHistory(it->body, HistoryCategory::Cosmic, "formed",
+                              "Formed from accreting debris",
+                              float(it->center.x), float(it->center.y));
+            }
             changed = topologyChanged = true;
         }
         auto& g = *it;

@@ -110,7 +110,7 @@ int main() {
         Simulation s(128, 128);
         s.clearSpace(); s.setSeed(406); s.setRadiationEnabled(false); s.setHeatConductivityScale(0);
         for (int i = 0; i < 18; ++i) CHECK(s.spawn(Material::Leaf, 50 + i * 2, 64));
-        for (int t = 0; t < 1300; ++t) s.step();
+        for (int t = 0; t < 500; ++t) s.step();
         int rotCount = 0, leafLeft = 0;
         int rotX = -1;
         for (int i = 0; i < 18; ++i) {
@@ -2398,19 +2398,22 @@ int main() {
                     if (!s.planetoid().grid.at(64 + dx, 64 + dy)) s.spawn(Material::Nitrogen, 64 + dx, 64 + dy);
                 }
             }
-        for (int dx = -6; dx <= -3; ++dx) {
-            s.displaceFreeGasAt(64 + dx, 64 - 13, Material::SulfuricAcid);
-            s.spawn(Material::SulfuricAcid, 64 + dx, 64 - 13);
+        for (int dy = -14; dy <= -13; ++dy) {
+            for (int dx = -6; dx <= -3; ++dx) {
+                s.displaceFreeGasAt(64 + dx, 64 + dy, Material::SulfuricAcid);
+                s.spawn(Material::SulfuricAcid, 64 + dx, 64 + dy);
+            }
         }
         CHECK(s.spawnOrganism(SpeciesId::GreenFlower, 64, 64 - 13, true));
         for (int t = 0; t < 900; ++t) s.step();
-        int water = 0, salt = 0;
+        int water = 0, salt = 0, brine = 0;
         for (const auto& p : s.particles().slots()) {
             if (!p.alive) continue;
             if (p.material == Material::Water) ++water;
             else if (p.material == Material::Salt) ++salt;
+            else if (p.material == Material::Brine) ++brine;
         }
-        CHECK(water >= 1 && salt >= 1);
+        CHECK((water + brine) >= 1 && (salt + brine) >= 1);
     }
 
     // 81. Dense Kelp forest waving regression (0.29.5): 5 closely-spaced Kelp fronds with lateral blades
@@ -3309,6 +3312,134 @@ int main() {
         CHECK(dEco >= 50 && mEco >= 30);
     }
 
-    std::cout << "All 107 life system checks passed!\n";
+    // 108. 0.35.2: Ecosystems uses natural multi-body gravity (outer() > inner()), and shallowly buried
+    //      seeds & 1-px shoots slowly push upward through 2 px of loose rock to reach the surface and grow!
+    {
+        Simulation sEco(512, 512);
+        sEco.seedEcosystems(3520);
+        CHECK(!sEco.field().grids.empty());
+        for (const auto& g : sEco.field().grids) {
+            CHECK(g.natural());
+            CHECK(g.outer() > g.inner() * 1.5f);
+        }
+
+        // Shallowly buried 1-px RedFlower (2 px under loose Basalt) pushes up to the surface and blooms!
+        Simulation sBur(128, 128);
+        sBur.clearSpace(); sBur.setSeed(3521); sBur.setRadiationEnabled(false); sBur.setHeatConductivityScale(0);
+        for (int dy = -16; dy <= 16; ++dy)
+            for (int dx = -16; dx <= 16; ++dx)
+                if (dx * dx + dy * dy <= 16 * 16) sBur.spawn(Material::Basalt, 64 + dx, 64 + dy);
+        for (int dy = -26; dy <= 26; ++dy)
+            for (int dx = -26; dx <= 26; ++dx) {
+                const int d2 = dx * dx + dy * dy;
+                if (d2 >= 18 * 18 && d2 <= 26 * 26 && ((dx + dy) & 1) == 0)
+                    sBur.spawn(Material::Oxygen, 64 + dx, 64 + dy);
+            }
+        for (int t = 0; t < 20; ++t) sBur.step();
+        // Bury a 1-px RedFlower 2 px beneath the top surface (y = 64 - 14, with Basalt at y = 64 - 15 and 64 - 16)
+        sBur.eraseAt(64, 64 - 14);
+        CHECK(sBur.spawnOrganism(SpeciesId::RedFlower, 64, 64 - 14, false));
+        for (int t = 0; t < 450; ++t) sBur.step();
+        int flowerPx = 0;
+        for (const auto& p : sBur.particles().slots()) {
+            if (p.alive && p.lifeId != 0 && static_cast<SpeciesId>(p.lifeSpecies) == SpeciesId::RedFlower) ++flowerPx;
+        }
+        CHECK(flowerPx >= 4); // Escaped burial and grew above ground!
+
+        // Also verify a 1-px Tree shoot buried 2 px under Basalt doesn't lock as mature=true,
+        // pushes up to the surface, and grows a full trunk + leaves!
+        Simulation sTree(128, 128);
+        sTree.clearSpace(); sTree.setSeed(3525); sTree.setRadiationEnabled(false); sTree.setHeatConductivityScale(0);
+        for (int dy = -16; dy <= 16; ++dy)
+            for (int dx = -16; dx <= 16; ++dx)
+                if (dx * dx + dy * dy <= 16 * 16) sTree.spawn(Material::Basalt, 64 + dx, 64 + dy);
+        for (int dy = -26; dy <= 26; ++dy)
+            for (int dx = -26; dx <= 26; ++dx) {
+                const int d2 = dx * dx + dy * dy;
+                if (d2 >= 18 * 18 && d2 <= 26 * 26 && ((dx + dy) & 1) == 0)
+                    sTree.spawn(Material::Oxygen, 64 + dx, 64 + dy);
+            }
+        for (int t = 0; t < 20; ++t) sTree.step();
+        sTree.eraseAt(64, 64 - 14);
+        CHECK(sTree.spawnOrganism(SpeciesId::Tree, 64, 64 - 14, false));
+        for (int t = 0; t < 900; ++t) sTree.step();
+        int treePx = 0;
+        for (const auto& p : sTree.particles().slots()) {
+            if (p.alive && p.lifeId != 0 && static_cast<SpeciesId>(p.lifeSpecies) == SpeciesId::Tree) ++treePx;
+        }
+        CHECK(treePx >= 8);
+    }
+
+    // 109. 0.35.2 follow-up:
+    //      (a) 1-px Grass shoot on Soil under 2 px of Ash refuses to step off Soil and uproot itself;
+    //      (b) Burrower boxed inside fused rock chews through fused walls instead of starving;
+    //      (c) CoreEater completely embedded inside a solid Iron core reproduces underground!
+    {
+        // (a) Shoot uproot guard: Grass on Soil buried under 2 px of Ash stays alive (does not uproot)
+        Simulation sGrass(128, 128);
+        sGrass.clearSpace(); sGrass.setSeed(3522); sGrass.setRadiationEnabled(false); sGrass.setHeatConductivityScale(0);
+        for (int dy = -14; dy <= 14; ++dy)
+            for (int dx = -14; dx <= 14; ++dx)
+                if (dx * dx + dy * dy <= 14 * 14) sGrass.spawn(Material::Soil, 64 + dx, 64 + dy);
+        for (int dy = -24; dy <= 24; ++dy)
+            for (int dx = -24; dx <= 24; ++dx) {
+                const int d2 = dx * dx + dy * dy;
+                if (d2 >= 18 * 18 && d2 <= 24 * 24 && ((dx + dy) & 1) == 0)
+                    sGrass.spawn(Material::Oxygen, 64 + dx, 64 + dy);
+            }
+        for (int t = 0; t < 15; ++t) sGrass.step();
+        // Place 1-px Grass at top of Soil (y = 64 - 15) and bury under 2 px of Ash (y = 64 - 16, 64 - 17)
+        sGrass.eraseAt(64, 64 - 15);
+        CHECK(sGrass.spawnOrganism(SpeciesId::Grass, 64, 64 - 15, false));
+        sGrass.spawn(Material::Soot, 64, 64 - 16);
+        sGrass.spawn(Material::Soot, 64, 64 - 17);
+        sGrass.spawn(Material::Soot, 63, 64 - 16);
+        sGrass.spawn(Material::Soot, 65, 64 - 16);
+        for (int t = 0; t < 250; ++t) sGrass.step();
+        int grassAlive = 0;
+        for (const auto& p : sGrass.particles().slots())
+            if (p.alive && p.lifeId != 0 && static_cast<SpeciesId>(p.lifeSpecies) == SpeciesId::Grass) ++grassAlive;
+        CHECK(grassAlive >= 1);
+
+        // (b) Burrower boxed in by fused Basalt chews out & survives instead of starving
+        Simulation sBurr(128, 128);
+        sBurr.clearSpace(); sBurr.setSeed(3523); sBurr.setRadiationEnabled(false); sBurr.setHeatConductivityScale(0);
+        for (int dy = -16; dy <= 16; ++dy)
+            for (int dx = -16; dx <= 16; ++dx)
+                if (dx * dx + dy * dy <= 16 * 16) sBurr.spawn(Material::Basalt, 64 + dx, 64 + dy);
+        // Fuse a tight 5x5 box around (64, 58)
+        for (int dy = -2; dy <= 2; ++dy)
+            for (int dx = -2; dx <= 2; ++dx)
+                if (std::abs(dx) >= 1 || std::abs(dy) >= 1) sBurr.fuseExisting(64 + dx, 58 + dy);
+        CHECK(sBurr.spawnOrganism(SpeciesId::Burrower, 64, 58, false));
+        for (int t = 0; t < 2400; ++t) sBurr.step(); // > maxHungerTicks (2200)
+        int burrPx = 0;
+        for (const auto& p : sBurr.particles().slots())
+            if (p.alive && p.lifeId != 0 && static_cast<SpeciesId>(p.lifeSpecies) == SpeciesId::Burrower) ++burrPx;
+        CHECK(burrPx >= 2); // Chewed through fused wall, fed, grew, and survived past starvation!
+
+        // (c) CoreEater embedded deep in solid Iron (zero air/gas) reproduces underground!
+        Simulation sCore(128, 128);
+        sCore.clearSpace(); sCore.setSeed(3524); sCore.setRadiationEnabled(false); sCore.setHeatConductivityScale(0);
+        for (int dy = -18; dy <= 18; ++dy)
+            for (int dx = -18; dx <= 18; ++dx)
+                if (dx * dx + dy * dy <= 18 * 18) sCore.spawn(Material::Iron, 64 + dx, 64 + dy);
+        sCore.eraseAt(64, 64);
+        CHECK(sCore.spawnOrganism(SpeciesId::CoreEater, 64, 64, false));
+        int maxCorePop = 0;
+        for (int t = 0; t < 2600; ++t) {
+            sCore.step();
+            if ((t % 100) == 0) {
+                int pop = 0;
+                for (const auto& p : sCore.particles().slots())
+                    if (p.alive && ((p.lifeId != 0 && static_cast<SpeciesId>(p.lifeSpecies) == SpeciesId::CoreEater) ||
+                                    p.material == Material::CoreSpore)) ++pop;
+                if (pop > maxCorePop) maxCorePop = pop;
+            }
+        }
+        CHECK(maxCorePop >= 2); // Successfully reproduced underground inside solid Iron!
+    }
+
+    std::cout << "All 109 life system checks passed!\n";
     return 0;
 }

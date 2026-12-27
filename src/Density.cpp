@@ -162,9 +162,12 @@ bool Simulation::tryDensitySort(ParticleHandle handle, Particle& particle, const
         } else if (!isLiquidLike(light)) {
             if (!powderExchangeAllowed(ownProperties, otherProperties, radialDifference,
                                        nx - particle.x(), ny - particle.y(), settings_.powderFriction)) continue;
-        } else if (drive <= (liquids ? 0.0f : std::min(0.35f, std::max(ownProperties.stratificationResistance,
-                                                                       otherProperties.stratificationResistance)))) {
-            continue;
+        } else {
+            const bool seedInLiquid = !liquids && (isSeedMaterial(particle.material) || isSeedMaterial(other->material));
+            if (drive <= ((liquids || seedInLiquid) ? 0.0f : std::min(0.35f, std::max(ownProperties.stratificationResistance,
+                                                                                      otherProperties.stratificationResistance)))) {
+                continue;
+            }
         }
 
         const std::uint32_t tie = tieBreakKey(particle.visualSeed, static_cast<int>(i));

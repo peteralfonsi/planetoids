@@ -346,13 +346,27 @@ void Simulation::updateAnimals() {
                     const std::uint64_t destBody = exclusiveBodyAt(iwx, iwy);
                     if (destBody != 0 && a.originBody != 0 && destBody != a.originBody) {
                         bool already = false;
-                        for (const auto& m : migrations_) {
-                            if (m.toBody == destBody && m.species == a.species && !m.extinct()) {
+                        for (const auto& other : animals_) {
+                            if (!other.alive || other.id == a.id || other.species != a.species) continue;
+                            float ox = 0.0f, oy = 0.0f;
+                            animalWorldPos(other, ox, oy);
+                            if (exclusiveBodyAt(int(std::lround(ox)), int(std::lround(oy))) == destBody) {
                                 already = true; break;
                             }
                         }
                         if (!already) {
+                            for (const auto& m : migrations_) {
+                                if (m.toBody == destBody && m.species == a.species && !m.extinct()) {
+                                    already = true; break;
+                                }
+                            }
+                        }
+                        if (!already) {
                             migrations_.push_back({a.originBody, destBody, a.species, tickCount_, tickCount_, tickCount_, 0, 0, {}});
+                            recordHistory(destBody, HistoryCategory::Life,
+                                          "germ:" + std::to_string(static_cast<int>(a.species)),
+                                          std::string(speciesSpec(a.species).name) + " arrived from " + bodyNameForId(a.originBody),
+                                          float(iwx), float(iwy));
                         }
                         a.originBody = destBody;
                     }

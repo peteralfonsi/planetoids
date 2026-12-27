@@ -39,7 +39,7 @@ enum class Material : std::int16_t {
     Plastic=72, Glitter=73, Meat=74, Bone=75, Limestone=76, CosmicDust=77,
     Strangelet=79, Spaghetti=80, BlackHole=81, WhiteHole=82,
     Antisand=83, Antiwater=84, Antihydrogen=85, VacuumSeed=86, Brimstone=87,
-    Dest=88, Fireworks=89, ChaffBomb=90, Chaff=91, Cluster=92, Flashbang=93,
+    Dest=88, Fireworks=89, ChaffBomb=90, Chaff=91, Cluster=92, Flashbang=93, Plutonium=94, Neutronium=95, Lightning=96, Fog=97,
     FrozenOil=-1, MoltenIron=-2, MoltenGold=-3, MoltenGlass=-4,
     MoltenPumice=-5, MoltenQuartz=-6, MoltenAnar=-7, MoltenCarbon=-8,
     MoltenSlurry=-9, MoltenClay=-10, MoltenGrail=-11,
@@ -76,8 +76,8 @@ enum class Material : std::int16_t {
 inline constexpr int PhotonElementId = 24;
 inline constexpr int NeutronElementId = 78;
 // Exclusive upper bound (max positive Material ID + 1) so MaterialCount + (-MinMaterialId) covers all IDs.
-inline constexpr int MaterialCount = 94;
-static_assert(static_cast<int>(Material::Flashbang) < MaterialCount,
+inline constexpr int MaterialCount = 98;
+static_assert(static_cast<int>(Material::Fog) < MaterialCount,
               "MaterialCount must be strictly greater than the highest positive Material ID");
 inline constexpr int MinMaterialId = -91;
 inline constexpr int materialId(Material m) { return static_cast<int>(m); }
@@ -103,7 +103,7 @@ inline constexpr bool isGas(Material material) {
         case Material::Hydrogen: case Material::CO2: case Material::Helium:
         case Material::Fire: case Material::Smoke: case Material::Plasma:
         case Material::Ammonia: case Material::Methane: case Material::Chlorine:
-        case Material::Antihydrogen:
+        case Material::Antihydrogen: case Material::Fog:
             return true;
         default: return false;
     }
@@ -241,40 +241,40 @@ inline constexpr MaterialProperties properties(Material material) {
         case Material::Brine: return {1.22f, 0.45f, 0.24f, 0.0f, 0.04f};
         case Material::Leaf: return {0.65f, 0.78f, 2.4f, 44.0f};
         case Material::Rot: return {0.92f, 0.72f, 1.8f, 38.0f};
-        case Material::GrassSeed: return {0.85f, 0.98f, 6.0f, 89.0f};
-        case Material::TreeSeed: return {0.95f, 0.98f, 6.0f, 89.0f};
+        case Material::GrassSeed: return {1.30f, 0.98f, 6.0f, 89.0f};
+        case Material::TreeSeed: return {1.35f, 0.98f, 6.0f, 89.0f};
         case Material::Fungus: return {0.72f, 0.80f, 2.4f, 48.0f};
         case Material::KelpSeed: return {1.55f, 0.98f, 6.0f, 89.0f};
-        case Material::Spore: return {0.85f, 0.98f, 6.0f, 89.0f};
-        case Material::MossSeed: return {0.88f, 0.98f, 6.0f, 89.0f};
-        case Material::MoldSpore: return {0.82f, 0.98f, 6.0f, 89.0f};
+        case Material::Spore: return {1.28f, 0.98f, 6.0f, 89.0f};
+        case Material::MossSeed: return {1.30f, 0.98f, 6.0f, 89.0f};
+        case Material::MoldSpore: return {1.28f, 0.98f, 6.0f, 89.0f};
         case Material::Ethanol: return {0.79f, 0.48f, 0.20f, 0.0f, 0.06f};
         case Material::FrozenEthanol: return {0.92f, 0.68f, 1.4f, 34.0f};
         case Material::GaseousEthanol: return {0.16f, 0.34f, 0.0f, 0.0f, 0.0f};
-        case Material::YeastSpore: return {0.55f, 0.85f, 3.0f, 52.0f};
-        case Material::MethanSpore: return {0.55f, 0.85f, 3.0f, 52.0f};
-        case Material::ThermoSpore: return {0.58f, 0.85f, 3.0f, 52.0f};
-        case Material::SerpSpore: return {0.62f, 0.88f, 3.5f, 58.0f};
-        case Material::CarbSpore: return {0.62f, 0.88f, 3.5f, 58.0f};
-        case Material::CryoSpore: return {0.55f, 0.85f, 3.0f, 52.0f};
-        case Material::BurrowerEgg: return {1.10f, 0.96f, 5.5f, 89.0f};
-        case Material::VineSeed: return {0.92f, 0.98f, 6.0f, 89.0f};
+        case Material::YeastSpore: return {1.28f, 0.85f, 3.0f, 52.0f};
+        case Material::MethanSpore: return {1.28f, 0.85f, 3.0f, 52.0f};
+        case Material::ThermoSpore: return {1.30f, 0.85f, 3.0f, 52.0f};
+        case Material::SerpSpore: return {1.30f, 0.88f, 3.5f, 58.0f};
+        case Material::CarbSpore: return {1.30f, 0.88f, 3.5f, 58.0f};
+        case Material::CryoSpore: return {1.28f, 0.85f, 3.0f, 52.0f};
+        case Material::BurrowerEgg: return {1.32f, 0.96f, 5.5f, 89.0f};
+        case Material::VineSeed: return {1.32f, 0.98f, 6.0f, 89.0f};
         case Material::CoreSpore: return {1.80f, 0.92f, 4.0f, 65.0f};
         case Material::Chronite: return {1.65f, 0.72f, 99.0f, 38.0f};
         case Material::BlackPetal: return {0.65f, 0.78f, 2.4f, 44.0f};
         case Material::WhitePetal: return {0.65f, 0.78f, 2.4f, 44.0f};
-        case Material::BlackDaisySeed: return {0.86f, 0.98f, 6.0f, 89.0f};
-        case Material::WhiteDaisySeed: return {0.86f, 0.98f, 6.0f, 89.0f};
+        case Material::BlackDaisySeed: return {1.30f, 0.98f, 6.0f, 89.0f};
+        case Material::WhiteDaisySeed: return {1.30f, 0.98f, 6.0f, 89.0f};
         case Material::Rust: return {1.52f, 0.72f, 3.8f, 42.0f};
         case Material::RedFlowerSeed:
         case Material::OrangeFlowerSeed:
         case Material::YellowFlowerSeed:
         case Material::GreenFlowerSeed:
         case Material::BlueFlowerSeed:
-        case Material::PurpleFlowerSeed: return {0.86f, 0.98f, 6.0f, 89.0f};
+        case Material::PurpleFlowerSeed: return {1.30f, 0.98f, 6.0f, 89.0f};
         case Material::FlowerPetal: return {0.65f, 0.78f, 2.4f, 44.0f};
-        case Material::PodSeed: return {0.82f, 0.96f, 5.5f, 89.0f};
-        case Material::FleshSeed: return {0.86f, 0.96f, 5.5f, 89.0f};
+        case Material::PodSeed: return {1.30f, 0.96f, 5.5f, 89.0f};
+        case Material::FleshSeed: return {1.32f, 0.96f, 5.5f, 89.0f};
         case Material::CosmicDust: return {0.68f, 0.92f, 1.6f, 38.0f};
         case Material::Strangelet: return {1000.0f, 1.0f, 0.0f, 89.0f};
         case Material::Spaghetti:  return {0.92f, 0.65f, 2.4f, 44.0f};
@@ -286,8 +286,8 @@ inline constexpr MaterialProperties properties(Material material) {
         case Material::VacuumSeed:   return {10.0f, 1.0f, 0.0f, 89.0f};
         case Material::Plastic: return {1.85f, 0.72f, 3.8f, 40.0f};
         case Material::Glitter: return {1.35f, 0.78f, 1.8f, 32.0f};
-        case Material::BalloonSpore: return {0.72f, 0.92f, 4.5f, 89.0f};
-        case Material::PlastSpore:   return {0.95f, 0.96f, 4.5f, 89.0f};
+        case Material::BalloonSpore: return {1.28f, 0.92f, 4.5f, 89.0f};
+        case Material::PlastSpore:   return {1.30f, 0.96f, 4.5f, 89.0f};
         case Material::Meat:         return {1.18f, 0.72f, 2.6f, 40.0f};
         case Material::Bone:         return {1.88f, 0.74f, 3.6f, 44.0f};
         case Material::Limestone:    return {2.55f, 0.72f, 2.8f, 36.0f};
@@ -304,6 +304,10 @@ inline constexpr MaterialProperties properties(Material material) {
         case Material::Chaff:     return {0.14f, 0.22f, 0.05f, 18.0f, 0.45f};
         case Material::Cluster:   return {1.80f, 0.74f, 0.25f, 30.0f};
         case Material::Flashbang: return {1.60f, 0.72f, 0.25f, 30.0f};
+        case Material::Plutonium: return {3.50f, 0.74f, 100.0f, 34.0f};
+        case Material::Neutronium: return {85.0f, 0.76f, 100.0f, 36.0f};
+        case Material::Lightning:  return {0.02f, 0.30f, 0.0f, 0.0f, 0.0f};
+        case Material::Fog:        return {0.095f, 0.34f, 0.0f, 0.0f, 0.0f};
         case Material::MoltenGallium: return {1.70f, 0.45f, 0.20f, 0.0f, 0.05f};
         case Material::LiquidOxygen: return {1.14f, 0.48f, 0.24f, 0.0f, 0.08f};
         case Material::SolidOxygen: return {1.43f, 0.65f, 1.2f, 30.0f};
@@ -393,6 +397,10 @@ inline constexpr ThermalProperties thermalProperties(Material m) {
         case Material::Chaff:     return {18.f,.5f,1538,-274,Material::MoltenIron};
         case Material::Cluster:   return {1.5f,.8f};
         case Material::Flashbang: return {1.4f,.8f};
+        case Material::Plutonium: return {22.f,.14f,10001,-274,{},{},20.f};
+        case Material::Neutronium: return {26.f,.25f,10001,-274,{},{},20.f};
+        case Material::Lightning:  return {1.0f,.5f,10001,-274,{},{},1800.f};
+        case Material::Fog:        return {.04f,2.0f,100.f,0.f,Material::Steam,Material::Ice,20.f};
         case Material::MoltenIridium: return {100.f,.18f,4428,2446,Material::GaseousIridium,Material::Iridium,2500};
         case Material::MoltenOsmium: return {70.f,.18f,5012,3033,Material::GaseousOsmium,Material::Osmium,3100};
         case Material::MoltenLead: return {20.f,.16f,1749,327,Material::GaseousLead,Material::Lead,350};
@@ -689,6 +697,7 @@ inline constexpr bool isFuseable(Material m) {
         case Material::BlackHole:
         case Material::WhiteHole:
         case Material::VacuumSeed:
+        case Material::Lightning:
             return false;
         default:
             return true;
@@ -739,8 +748,10 @@ inline constexpr float fractureStrength(Material m) {
             return 180.0f;
         case Material::Iron: case Material::Gold: case Material::Lead:
         case Material::Gallium: case Material::Iridium: case Material::Osmium:
-        case Material::Platinum:
+        case Material::Platinum: case Material::Plutonium:
             return 95.0f;
+        case Material::Neutronium:
+            return 30.0f;
         default:
             return 42.0f;
     }
@@ -781,6 +792,14 @@ inline float materialColorSortKey(Material m) {
             return rgbKey(56, 56, 62);
         case Material::Lead: case Material::Iron:
             return rgbKey(88, 92, 102);
+        case Material::Plutonium:
+            return rgbKey(48, 168, 152);
+        case Material::Neutronium:
+            return rgbKey(155, 215, 255);
+        case Material::Lightning:
+            return rgbKey(235, 248, 255);
+        case Material::Fog:
+            return rgbKey(228, 236, 246);
         case Material::Granite: case Material::Pumice: case Material::CosmicDust:
             return rgbKey(132, 134, 140);
         case Material::Glass: case Material::Quartz: case Material::Mirror:

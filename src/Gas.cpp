@@ -147,6 +147,37 @@ void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
     }
 
     const auto& grids = planetoid_.field.grids;
+    // Gas inside the first gravity radius of a black hole or white hole gets a decisive
+    // radial push so it slurps in (or blows out) clearly faster than random diffusion!
+    if (!blackHoleHandles_.empty() || !whiteHoleHandles_.empty()) {
+        for (const auto& sg : grids) {
+            if (!sg.isBlackHole && !sg.isWhiteHole) continue;
+            const auto o = sg.origin();
+            const float dx = o.x - (float(px) + 0.5f);
+            const float dy = o.y - (float(py) + 0.5f);
+            const float d2 = dx * dx + dy * dy;
+            const float rIn = sg.inner();
+            if (d2 <= 0.25f || d2 > rIn * rIn) continue;
+            const float d = std::sqrt(d2);
+            const float sign = sg.isWhiteHole ? -1.0f : 1.0f;
+            const float prox = 1.0f - d / std::max(1.0f, rIn);
+            const float pull = (0.95f + 1.15f * prox) * sign;
+            particle.motionX += (dx / d) * pull;
+            particle.motionY += (dy / d) * pull;
+            for (int st = 0; st < 2; ++st) {
+                const int sx = (particle.motionX >= 1.0f) ? 1 : (particle.motionX <= -1.0f ? -1 : 0);
+                const int sy = (particle.motionY >= 1.0f) ? 1 : (particle.motionY <= -1.0f ? -1 : 0);
+                if (!sx && !sy) break;
+                if (tryMove(handle, particle, sx, sy)) {
+                    particle.motionX -= float(sx);
+                    particle.motionY -= float(sy);
+                } else {
+                    break;
+                }
+            }
+            return;
+        }
+    }
     const bool oneGrid = grids.size() == 1;
     const bool noGrids = grids.empty();
     const bool soloOwn = (particle.owner >= 0 && particle.owner < int(grids.size()) &&
@@ -213,13 +244,14 @@ void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
     }
 
     const Vec2 iso = kUnitCircle[noise & (CircleDirs - 1)];
-    float wiggle = 1.05f + std::clamp(heat / 320.0f, 0.0f, 0.55f);
+    const bool isFog = (particle.material == Material::Fog);
+    float wiggle = (isFog ? 0.50f : 1.05f) + std::clamp(heat / 320.0f, 0.0f, isFog ? 0.25f : 0.55f);
     if (gasStride > 1 && particle.countdown < 0 && lowBlast) {
         wiggle *= 1.15f;
         radial *= 1.35f;
     }
-    int maxStep = 2;
-    float maxMotion = 2.5f;
+    int maxStep = isFog ? 1 : 2;
+    float maxMotion = isFog ? 1.8f : 2.5f;
     if (!inInner) {
         wiggle *= 3.0f;
         maxStep = 3;
@@ -248,12 +280,134 @@ void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
         return true;
     };
 
+    // 0.35.1 Fog / Cloud physics: gentle medium-range cohesion into puffy cumulus clouds,
+    // cascading rain condensation (Fog -> Water), and thundercloud mini-lightning!
+    float fogCohX = 0.0f, fogCohY = 0.0f;
+    if (isFog) {
+        // Periodic rain cascade & cloud lightning check (1 in 16 ticks per Fog pixel).
+        if (((tickCount_ + static_cast<std::uint64_t>(handle)) & 15U) == 0U) {
+            int cloudFog = 0;
+            for (int dy = -3; dy <= 3; ++dy) {
+                for (int dx = -3; dx <= 3; ++dx) {
+                    if (dx * dx + dy * dy > 10 || (dx == 0 && dy == 0)) continue;
+                    const int qx = px + dx, qy = py + dy;
+                    if (!planetoid_.grid.inBounds(qx, qy)) continue;
+                    if (const auto* q = particles_.get(gridAt(qx, qy)); q && q->material == Material::Fog) {
+                        ++cloudFog;
+                    }
+                }
+            }
+            // Rain cascade: excited neighbors condense much faster so a cloud breaks into a rain shower!
+            int rainChance = 0;
+            if (particle.aux1 > 0) {
+                --particle.aux1;
+                rainChance = 380; // ~3.8% per 16-tick check while rain cascade is active
+            } else if (cloudFog >= 6) {
+                rainChance = 6 + std::max(0, cloudFog - 6) + (particle.temperature < 14.0f ? 6 : 0);
+            }
+            if (rainChance > 0 && int(rng_() % 10000U) < rainChance) {
+                // Excite nearby Fog so rain cascades through this cloud!
+                for (int dy = -4; dy <= 4; ++dy) {
+                    for (int dx = -4; dx <= 4; ++dx) {
+                        if (dx * dx + dy * dy > 16 || (dx == 0 && dy == 0)) continue;
+                        const int qx = px + dx, qy = py + dy;
+                        if (!planetoid_.grid.inBounds(qx, qy)) continue;
+                        if (auto* q = particles_.get(gridAt(qx, qy)); q && q->material == Material::Fog) {
+                            q->aux1 = std::max(q->aux1, 16);
+                        }
+                    }
+                }
+                particle.material = Material::Water;
+                particle.mass = defaultParticleMass(Material::Water);
+                particle.aux0 = particle.aux1 = 0;
+                particle.countdown = -1;
+                particle.pendingReaction = RxNone;
+                planetoid_.grid.layer(particle.owner).replace(particle.local.x, particle.local.y, handle, Material::Water);
+                planetoid_.grid.disturb(px, py, particle.owner);
+                scheduleUnfused(handle, particle);
+                ++visualRevision_;
+                return;
+            }
+            // Thundercloud lightning: thick clouds (cloudFog >= 12) occasionally emit small bolts!
+            if (cloudFog >= 12 && lightningBolts_.size() < 24 &&
+                (tickCount_ >= lastCloudLightningTick_ + 16ULL)) {
+                const int boltChance = std::min(45, (cloudFog - 11) * 4);
+                if (int(rng_() % 10000U) < boltChance) {
+                    spawnLightningBolt(px, py, 3, -1.0f, -1.0f, 0.35f);
+                    lastCloudLightningTick_ = tickCount_;
+                }
+            }
+        }
+
+        // Fast 12-point medium-range cohesion (r = 2..6) + 8-neighbor density check so Fog forms
+        // soft, billowing cumulus clouds rather than rigid solid bricks or uniform haze!
+        int adjFog = 0;
+        for (int dy = -1; dy <= 1; ++dy) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                if (dx == 0 && dy == 0) continue;
+                const int qx = px + dx, qy = py + dy;
+                if (!planetoid_.grid.inBounds(qx, qy)) continue;
+                if (const auto* q = particles_.get(gridAt(qx, qy)); q && q->material == Material::Fog) ++adjFog;
+            }
+        }
+        static constexpr int kCohOffsets[12][2] = {
+            {2,0},{-2,0},{0,2},{0,-2},
+            {4,0},{-4,0},{0,4},{0,-4},
+            {3,3},{-3,3},{3,-3},{-3,-3}
+        };
+        float sumX = 0.0f, sumY = 0.0f;
+        int nearFog = 0;
+        for (const auto& o : kCohOffsets) {
+            const int qx = px + o[0], qy = py + o[1];
+            if (!planetoid_.grid.inBounds(qx, qy)) continue;
+            if (const auto* q = particles_.get(gridAt(qx, qy)); q && q->material == Material::Fog) {
+                sumX += float(o[0]);
+                sumY += float(o[1]);
+                ++nearFog;
+            }
+        }
+        if (nearFog > 0) {
+            const float len = std::max(1.0f, std::hypot(sumX, sumY));
+            const float pullStr = (adjFog <= 2) ? 0.80f : (adjFog == 3 ? 0.40f : 0.12f);
+            float cx = (sumX / len) * pullStr;
+            float cy = (sumY / len) * pullStr;
+            // Slightly flatten clouds along the local horizon (wider cumulus puffs, softer vertical stack).
+            if (gMag > 0.0f && gravity.distance >= 1.0f) {
+                const float cRad = cx * gravity.x + cy * gravity.y;
+                const float cTan = cx * (-gravity.y) + cy * gravity.x;
+                cx = gravity.x * (cRad * 0.78f) + (-gravity.y) * (cTan * 1.18f);
+                cy = gravity.y * (cRad * 0.78f) + ( gravity.x) * (cTan * 1.18f);
+            }
+            fogCohX = cx;
+            fogCohY = cy;
+        }
+        // Cloud-base buoyancy: gently lift Fog that sits within ~10 px of solid/liquid ground
+        // so clouds hover naturally in the mid-sky instead of hugging the dirt!
+        if (gMag > 0.0f && gravity.distance >= 1.0f) {
+            bool groundClose = false;
+            bool groundMid = false;
+            for (int d : {3, 6, 10}) {
+                const int gx = px + int(std::lround(gravity.x * float(d)));
+                const int gy = py + int(std::lround(gravity.y * float(d)));
+                if (!planetoid_.grid.inBounds(gx, gy)) continue;
+                if (const auto* gq = particles_.get(gridAt(gx, gy)); gq && !isFreeGas(*gq)) {
+                    if (d <= 6) groundClose = true;
+                    else groundMid = true;
+                    break;
+                }
+            }
+            if (groundClose) radial -= 0.28f * std::min(gMag, 1.3f);
+            else if (groundMid) radial -= 0.14f * std::min(gMag, 1.3f);
+            else radial *= 0.65f; // gentle upper-sky retention so clouds stay in the atmosphere
+        }
+    }
+
     // O(1) lateral pressure-gradient push: sample gas crowding on either side
     // along the gravity tangent so localized gas blobs stream rapidly around
     // the planet and circularize within a couple hundred ticks.
     float tanPush = 0.0f;
     const Vec2 tangent{-gravity.y, gravity.x};
-    if (!cardOcc && gMag > 0.0f && gravity.distance >= 1.0f) {
+    if (!isFog && !cardOcc && gMag > 0.0f && gravity.distance >= 1.0f) {
         int posCrowd = 0, negCrowd = 0;
         if (gasCountCache_ > 12000) {
             const float tx = tangent.x * 3.0f, ty = tangent.y * 3.0f;
@@ -287,6 +441,10 @@ void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
     } else {
         vx = vx * 0.25f + iso.x * wiggle;
         vy = vy * 0.25f + iso.y * wiggle;
+    }
+    if (isFog) {
+        vx += fogCohX;
+        vy += fogCohY;
     }
     const float windScale = blastStrided ? 1.25f : 0.75f;
     vx += press.vx * windScale;

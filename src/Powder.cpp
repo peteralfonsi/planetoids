@@ -176,7 +176,47 @@ bool Simulation::tryPowderFallback(ParticleHandle handle, Particle& particle, co
         }
     }
 
-    if (bestDx == 0 && bestDy == 0) return false;
+    if (bestDx == 0 && bestDy == 0) {
+        // 0.33.2 Canopy Sifting: loose powders resting on living plant pixels occasionally
+        // sift down through 1-3 plant pixels into open space below so debris falls off canopies!
+        if (!organisms_.empty() && particle.lifeId == 0 && particle.solidGroup == 0 &&
+            ((tickCount_ + static_cast<std::uint64_t>(handle)) & 15U) == 0U) {
+            const int gx = (std::abs(g.x) > 0.35f) ? (g.x > 0.0f ? 1 : -1) : 0;
+            const int gy = (std::abs(g.y) > 0.35f) ? (g.y > 0.0f ? 1 : -1) : 0;
+            if (gx != 0 || gy != 0) {
+                const int bx = px + gx, by = py + gy;
+                if (grid.inBounds(bx, by)) {
+                    const auto* bq = particles_.get(grid.at(bx, by));
+                    if (bq && bq->lifeId != 0) {
+                        const auto sp = static_cast<SpeciesId>(bq->lifeSpecies);
+                        if (sp != SpeciesId::Balloon && sp != SpeciesId::Kelp) {
+                            for (int step = 2; step <= 4; ++step) {
+                                const int ex = px + gx * step, ey = py + gy * step;
+                                if (!grid.inBounds(ex, ey)) break;
+                                const ParticleHandle eh = grid.at(ex, ey);
+                                const auto* eq = eh ? particles_.get(eh) : nullptr;
+                                if (eq && eq->lifeId != 0) continue;
+                                if (eq && !isFreeGas(*eq)) break;
+                                if (materialPotential(ex, ey, planetoid_, particle.material) < hereRadius - 0.5f) {
+                                    if (eh) {
+                                        if (swapParticles(handle, eh)) {
+                                            particle.motionX = particle.motionY = 0.0f;
+                                            return true;
+                                        }
+                                    } else if (planetoid_.grid.move(particle, handle, ex, ey)) {
+                                        particle.motionX = particle.motionY = 0.0f;
+                                        return true;
+                                    }
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    }
     if (!moveInto(bestDx, bestDy)) return false;
     particle.motionX = particle.motionY = 0.0f;
     return true;

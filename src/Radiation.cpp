@@ -114,7 +114,7 @@ bool Simulation::spawnNeutron(int x,int y,double vx,double vy,int delta,int char
     photons_.push_back({1.0, float(x+.5), float(y+.5), float(vx), float(vy), 180.0f,
                         {float(x+.5), float(y+.5), static_cast<std::uint32_t>(radiationTick_)},
                         ++nextPhotonId_, 0, 1,
-                        static_cast<std::int8_t>(std::clamp(delta, -5, 5)),
+                        static_cast<std::int8_t>(std::clamp(delta, -50, 50)),
                         static_cast<std::uint8_t>(std::clamp(charges, 1, 255))});
     return true;
 }
@@ -147,8 +147,8 @@ void Simulation::emitRadiation() {
     const bool anyChronite = hasChronite();
     const int emitInterval = !allowEmitBatch ? 1
         : (anyChronite
-            ? (photons_.size() > 200000 ? 4 : (photons_.size() > 100000 ? 2 : 1))
-            : (photons_.size() > 60000  ? 4 : (photons_.size() > 20000  ? 2 : 1)));
+            ? (photons_.size() > 250000 ? 4 : (photons_.size() > 120000 ? 2 : 1))
+            : (photons_.size() > 120000 ? 4 : (photons_.size() > 40000  ? 2 : 1)));
     if (emitInterval > 1 && (radiationTick_ % static_cast<std::uint64_t>(emitInterval)) != 0) return;
     const double emitScale = double(emitInterval);
     auto nextUnit = [&]() -> double {
@@ -271,6 +271,15 @@ void Simulation::emitRadiation() {
 
     const bool fastAllGasOpen = (planetoid_.grid.free.occupiedCount() == 0 && field().grids.size() <= 1);
     const std::size_t remainingBudget = MaxPhotonPixels - photons_.size();
+    // Smooth adaptive packet consolidation under extreme photon load (>35% of cap):
+    // divides per-pixel emission probability by capLoadDiv so weight = (expected/chance)/meanEnergy
+    // automatically increases packet count per photon pixel, conserving full radiated power uniformly
+    // across all chunks without hitting a hard per-chunk cutoff!
+    const double capFill = double(photons_.size()) / double(MaxPhotonPixels);
+    const double capLoadDiv = (capFill > 0.35)
+        ? std::pow(1.0 + 4.5 * (capFill - 0.35), 2.8)
+        : 1.0;
+    const double capChanceInv = 1.0 / capLoadDiv;
 
     if (dueTasks.size() < 6) {
         for (const auto& task : dueTasks) {
@@ -314,13 +323,13 @@ void Simulation::emitRadiation() {
                     double chance = 0.0;
                     double kelvin = 0.0;
                     if (p->temperature == AmbientTemperature) {
-                        chance = std::min(1.0, chance20 * chanceLocalScale);
+                        chance = std::min(1.0, chance20 * chanceLocalScale) * capChanceInv;
                         kelvin = kelvin20;
                     } else {
                         kelvin = std::max(0., double(p->temperature) - MinTemperature);
                         if (kelvin <= 0.) continue;
-                        chance = (kelvin >= kelvinFull && chanceLocalScale >= 1.0) ? 1.0
-                            : std::min(1., chanceScale * chanceLocalScale * kelvin * kelvin * std::sqrt(kelvin));
+                        chance = ((kelvin >= kelvinFull && chanceLocalScale >= 1.0) ? 1.0
+                            : std::min(1., chanceScale * chanceLocalScale * kelvin * kelvin * std::sqrt(kelvin))) * capChanceInv;
                     }
                     const double cap = capacity(*p);
                     const double t2 = kelvin * kelvin;
@@ -509,13 +518,13 @@ void Simulation::emitRadiation() {
                     double chance = 0.0;
                     double kelvin = 0.0;
                     if (p->temperature == AmbientTemperature) {
-                        chance = std::min(1.0, chance20 * chanceLocalScale);
+                        chance = std::min(1.0, chance20 * chanceLocalScale) * capChanceInv;
                         kelvin = kelvin20;
                     } else {
                         kelvin = std::max(0., double(p->temperature) - MinTemperature);
                         if (kelvin <= 0.) continue;
-                        chance = (kelvin >= kelvinFull && chanceLocalScale >= 1.0) ? 1.0
-                            : std::min(1., chanceScale * chanceLocalScale * kelvin * kelvin * std::sqrt(kelvin));
+                        chance = ((kelvin >= kelvinFull && chanceLocalScale >= 1.0) ? 1.0
+                            : std::min(1., chanceScale * chanceLocalScale * kelvin * kelvin * std::sqrt(kelvin))) * capChanceInv;
                     }
                     const double cap = capacity(*p);
                     const double t2 = kelvin * kelvin;
@@ -671,7 +680,7 @@ void Simulation::emitRadioactive() {
                                       std::sin(angle) * settings_.photonSpeed, wl, 0.15);
             }
             if (emitted) {
-                p->aux0 = std::uniform_int_distribution<int>(1800, 4400)(radiationRng_);
+                p->aux0 = std::uniform_int_distribution<int>(5400, 13200)(radiationRng_);
             }
             continue;
         }
@@ -1053,6 +1062,72 @@ void Simulation::advanceRadiation() {
             // their fixed +-delta (determined at creation) to each hit pixel, consuming 1 of their
             // 5..20 charges each time before finally being absorbed. Temperature is preserved.
             if (p.isNeutron) {
+                // Lead (solid or molten) is a true neutron shield: 100% absorbs neutrons without transmuting!
+                if (matter->material == Material::Lead || matter->material == Material::MoltenLead) {
+                    removed = true;
+                    break;
+                }
+                // Carbon (graphite) acts as a neutron reflector & moderator: reflects 85% of neutrons
+                // back off the local surface normal while slowing fast neutrons, without transmuting!
+                if (matter->material == Material::Carbon) {
+                    if (nextUnit() < 0.85) {
+                        double nxSum = 0.0, nySum = 0.0;
+                        for (int ndy = -2; ndy <= 2; ++ndy) {
+                            for (int ndx = -2; ndx <= 2; ++ndx) {
+                                if (ndx == 0 && ndy == 0) continue;
+                                const int qx = x + ndx, qy = y + ndy;
+                                if (qx < 0 || qx >= worldW || qy < 0 || qy >= worldH) continue;
+                                const ParticleHandle nh = fastAt(qx, qy);
+                                if (!nh) continue;
+                                const auto* nq = particles_.get(nh);
+                                if (nq && !isFreeGas(*nq)) {
+                                    nxSum -= double(ndx);
+                                    nySum -= double(ndy);
+                                }
+                            }
+                        }
+                        double nLen = std::hypot(nxSum, nySum);
+                        double normX = 0.0, normY = 0.0;
+                        if (nLen > 0.25) {
+                            normX = nxSum / nLen;
+                            normY = nySum / nLen;
+                        } else {
+                            normX = (tx - dx >= ty - dy) ? double(-sx) : 0.0;
+                            normY = (tx - dx <  ty - dy) ? double(-sy) : 0.0;
+                            if (normX == 0.0 && normY == 0.0) { normX = -p.vx; normY = -p.vy; }
+                            const double fl = std::max(1e-6, std::hypot(normX, normY));
+                            normX /= fl; normY /= fl;
+                        }
+                        if (p.vx * normX + p.vy * normY > 0.0) { normX = -normX; normY = -normY; }
+                        const double dot = p.vx * normX + p.vy * normY;
+                        double rvx = double(p.vx) - 2.0 * dot * normX;
+                        double rvy = double(p.vy) - 2.0 * dot * normY;
+                        // Moderate (slow) fast neutrons toward ~0.45 * photonSpeed with slight scatter.
+                        const double curSpd = std::max(0.5, std::hypot(rvx, rvy));
+                        const double modSpd = std::max(double(settings_.photonSpeed) * 0.45, curSpd * 0.85);
+                        const double ang = std::atan2(rvy, rvx) + (nextUnit() - 0.5) * 0.5;
+                        p.vx = float(std::cos(ang) * modSpd);
+                        p.vy = float(std::sin(ang) * modSpd);
+                        p.x = float((x + 0.5) + normX * 1.15);
+                        p.y = float((y + 0.5) + normY * 1.15);
+                        pushTrail(p, p.x, p.y);
+                        stopped = true;
+                        break;
+                    }
+                    continue;
+                }
+                // Fissile Plutonium absorbs the neutron (100%) and undergoes nuclear fission instead of transmuting!
+                if (matter->material == Material::Plutonium) {
+                    fissionPlutonium(mh);
+                    removed = true;
+                    break;
+                }
+                // Neutrons pass straight through Neutronium without transmuting or being screened,
+                // while still counting toward its >= 5 short-window trigger!
+                if (matter->material == Material::Neutronium) {
+                    matter->aux1 = std::min(matter->aux1 + 1, 32);
+                    continue;
+                }
                 const double absorbChance = isFreeGas(*matter) ? 0.28 : 0.94;
                 if (nextUnit() >= absorbChance) continue;
                 const bool exhausted = (p.neutronCharges <= 1);
@@ -1081,17 +1156,20 @@ void Simulation::advanceRadiation() {
                             case Material::Adamantite:
                             case Material::BlackHole:
                             case Material::WhiteHole:
-                            case Material::VacuumSeed:      allowProb = 0.0;   break;
-                            case Material::Strangelet:      allowProb = 0.005; break;
+                            case Material::VacuumSeed:
+                            case Material::Lightning:       allowProb = 0.0;    break;
+                            case Material::Strangelet:      allowProb = 0.0005; break;
+                            case Material::Neutronium:      allowProb = 0.001;  break;
+                            case Material::Bremsstrahlite:  allowProb = 0.004;  break;
                             case Material::Antisand:
                             case Material::Antiwater:
                             case Material::Antihydrogen:
-                            case Material::Chronite:        allowProb = 0.01;  break;
-                            case Material::Bremsstrahlite:
-                            case Material::Brimstone:         allowProb = 0.02;  break;
+                            case Material::Chronite:        allowProb = 0.01;   break;
                             case Material::Cryolite:
-                            case Material::Calorite:        allowProb = 0.05;  break;
-                            case Material::Dest:            allowProb = 0.05;  break;
+                            case Material::Calorite:        allowProb = 0.0167; break;
+                            case Material::Brimstone:       allowProb = 0.02;   break;
+                            case Material::Plutonium:       allowProb = 0.02;   break;
+                            case Material::Dest:            allowProb = 0.005; break;
                             case Material::Bomb:
                             case Material::Nova:
                             case Material::Frost:
@@ -1119,11 +1197,41 @@ void Simulation::advanceRadiation() {
                             } else if (targetMat == Material::Strangelet) {
                                 strangeletHandles_.push_back(mh);
                             } else if (targetMat == Material::CosmicDust) {
-                                matter->aux0 = std::uniform_int_distribution<int>(1, 4200)(radiationRng_);
+                                matter->aux0 = std::uniform_int_distribution<int>(1, 12600)(radiationRng_);
                                 radioactiveHandles_.push_back(mh);
                             } else if (targetMat == Material::Brimstone) {
                                 matter->aux0 = std::uniform_int_distribution<int>(60, brimstonePressureInterval_)(radiationRng_);
                                 brimstoneHandles_.push_back(mh);
+                            } else if (targetMat == Material::Plutonium) {
+                                plutoniumHandles_.push_back(mh);
+                            } else if (targetMat == Material::Neutronium) {
+                                const int ch = std::clamp(neutroniumCharges_, 0, 100);
+                                const int val = neutroniumFixed_
+                                    ? (neutroniumValue_ == 0 ? 1 : std::clamp(neutroniumValue_, -50, 50))
+                                    : std::clamp(std::abs(neutroniumValue_), 1, 50);
+                                matter->aux0 = (ch & 0xFF) | (neutroniumFixed_ ? 0x100 : 0) | (((val + 64) & 0x7F) << 9) | 0x10000;
+                                matter->aux1 = 0;
+                                neutroniumHandles_.push_back(mh);
+                            }
+                            if (targetMat == Material::Bremsstrahlite || targetMat == Material::Cryolite ||
+                                targetMat == Material::Calorite || targetMat == Material::Brimstone ||
+                                targetMat == Material::Plutonium || targetMat == Material::Neutronium ||
+                                targetMat == Material::Chronite || targetMat == Material::Strangelet ||
+                                isAntimatter(targetMat)) {
+                                const char* tname =
+                                    targetMat == Material::Bremsstrahlite ? "Bremsstrahlite" :
+                                    targetMat == Material::Cryolite       ? "Cryolite" :
+                                    targetMat == Material::Calorite       ? "Calorite" :
+                                    targetMat == Material::Brimstone      ? "Brimstone" :
+                                    targetMat == Material::Plutonium      ? "Plutonium" :
+                                    targetMat == Material::Neutronium     ? "Neutronium" :
+                                    targetMat == Material::Chronite       ? "Chronite" :
+                                    targetMat == Material::Strangelet     ? "Strangelet" : "Antimatter";
+                                recordHistory(exclusiveBodyAt(x, y), HistoryCategory::Hazard,
+                                              "ntrans:" + std::to_string(static_cast<int>(targetMat)),
+                                              std::string(tname) + " formed by neutron transmutation",
+                                              float(x), float(y), 300,
+                                              std::string(tname) + " via neutron transmutation");
                             } else if (targetMat == Material::Bremsstrahlite) {
                                 matter->countdown = std::uniform_int_distribution<int>(100, 300)(radiationRng_);
                                 matter->aux0 = std::uniform_int_distribution<int>(40, 120)(radiationRng_);
@@ -1149,6 +1257,7 @@ void Simulation::advanceRadiation() {
                                 membraneLiquidPool_.push_back(mh);
                             }
                             planetoid_.grid.layer(matter->owner).replace(matter->local.x, matter->local.y, mh, targetMat);
+                            if (targetMat == Material::Neutronium) fuseExisting(x, y);
                             planetoid_.grid.disturb(x, y, matter->owner);
                             thermalActive_ = true;
                             ++thermalRevision_;
@@ -1279,6 +1388,20 @@ void Simulation::advanceRadiation() {
             // Cryolite absorbs photons without warming, just as it discards
             // conductive and impact heat.
             if(matter->material==Material::Cryolite) { removed=true; break; }
+            // Lead (solid or molten) is a heavy X-ray / gamma-ray shield (wavelength <= 10 nm):
+            // absorbs ionizing photons 100% cleanly with attenuated thermal load so bunkers hold up!
+            if ((matter->material == Material::Lead || matter->material == Material::MoltenLead) && p.wavelength <= 10.0f) {
+                const double hc = capacity(*matter);
+                const float nextT = std::min(MaxTemperature, float(double(matter->temperature) + (p.energy() * 0.25) / std::max(1e-6, hc)));
+                if (nextT > matter->temperature) {
+                    matter->temperature = nextT;
+                    ++thermalRevision_;
+                    thermalActive_ = true;
+                    planetoid_.grid.markThermalDirty(x, y, matter->owner);
+                }
+                removed = true;
+                break;
+            }
             // High-energy photon (above IR: wavelength < 700 nm) striking free Plastic has a 33%
             // chance to photolyze it into a BalloonSpore instead of heating up!
             if (matter->material == Material::Plastic && matter->lifeId == 0 && p.wavelength < 700.0f &&
@@ -1323,6 +1446,15 @@ void Simulation::advanceRadiation() {
                 if (!organisms_.empty()) {
                     creditOrganismPhoton(x, y, float(absorbed), false);
                 }
+                // High-energy X-ray / gamma ray absorption (wavelength <= 1.0 nm)
+                if (p.wavelength <= 1.0f) {
+                    const std::uint64_t bid = exclusiveBodyAt(x, y);
+                    if (bid != 0ULL) {
+                        recordHistory(bid, HistoryCategory::Hazard, "gamma",
+                                      "High-energy X-ray/gamma photon absorbed",
+                                      float(x), float(y), 180, "High-energy X-ray/gamma burst");
+                    }
+                }
             }
             const double remaining=std::max(0.,initialEnergy-absorbed);
             // A fully absorbed bundle can leave a sub-ULP rounding residue;
@@ -1344,7 +1476,7 @@ void Simulation::advanceRadiation() {
             if (p.hasTrail) trimTrail(p);
         }
     };
-    if (initialSize >= 65536 && liquidLightSkip.empty()) {
+    if (initialSize >= 16384 && liquidLightSkip.empty()) {
         thread_local std::array<std::vector<std::uint32_t>, ThreadPool::TotalThreads> slowLists;
         for (auto& v : slowLists) v.clear();
         auto* slowPtr = slowLists.data();

@@ -1,5 +1,94 @@
 # Planetoids changelog
 
+## 0.35 Lightning & Weather
+
+### 0.35.2
+- **`Ecosystems` Scenario Gravity Fix** (`src/Planetoids.cpp`):
+  - Fixed `seedEcosystems` calling `clear()` instead of `clearSpace()`, which left the scenario in legacy fixed-rail gravity mode (missing outer gravity radii and broken moon gravity wells).
+- **Shallowly Buried Seeds & Shoots Push Upward** (`src/Reactions.cpp`, `src/Life.cpp`):
+  - Seeds and 1-px newly-sprouted surface plants buried under `1–3 px` of loose unfused soil/rock/sand (with open air/gas — or `Water`/`Brine` for `Kelp` — within `4 px` radially outward) now slowly swap upward pixel-by-pixel to break through to the surface and grow instead of getting stuck underground.
+
+### 0.35.1
+- **Fog & Clouds (`ID 97`, `Gases`)** (`src/Types.hpp`, `src/Palette.hpp`, `src/Simulation.hpp`, `src/Gas.cpp`, `src/Reactions.cpp`):
+  - Added `Material::Fog` (`97`) in the `Gases` menu: a soft luminous white-silver gas (`density = 0.095`) that freezes into `Ice` at `0 °C` and boils into `Steam` at `100 °C`.
+  - **Cloudlike Clumping & Altitude**: Medium-range cohesion (`r = 2..6`), soft cumulus horizon-flattening, reduced wiggle, and gentle cloud-base buoyancy let diffuse `Fog` coalesce into distinct puffy cumulus clouds hovering `~8–12 px` above planetary terrain while drifting naturally with wind.
+  - **Rain Cascades & Cloud Lightning**: Clouds slowly condense into falling `Water` raindrops; each condensing droplet excites neighboring `Fog` within `4 px` so rain showers cascade across a cloud. Thick stormclouds (`cloudFog >= 12`) periodically emit small branching `Lightning` bolts downward.
+  - **Natural Formation**: Exposed warm surface `Water` (`>= 14 °C`) gently evaporates into `Fog` (strictly humidity-capped so oceans stay stable), and cooling `Steam` (`100–114 °C`) can billow into `Fog` clouds.
+
+### 0.35.0
+- **Lightning (`ID 96`, `Explosives`)** (`src/Types.hpp`, `src/Palette.hpp`, `src/Simulation.hpp`, `src/Simulation.cpp`, `src/Reactions.cpp`, `src/main.cpp`):
+  - Added `Material::Lightning` (`96`) in the `Explosives` menu: instead of filling the brush, clicking or holding generates a jagged, branching fractal bolt from the brush center scaled by brush size, attracting naturally toward nearby metallic conductors (`Iron`, `Gold`, `Platinum`, `Lead`, `Mercury`, `Brine`, `Chaff`).
+  - **Stepped-Leader Growth & Return-Stroke Glow**: Bolts propagate progressively from source to tips over `3–5` ticks with a 3-layer additive electric blue-cyan-white glow, return-stroke surge, and impact flare; `Lightning` pixels decay cleanly into nothing after a brief countdown.
+  - **Impact Physics & Ignition**: Strikes impart strong local heat (`+850 °C` direct, `+280 °C` 3×3 splash) and thunderclap pressure, vitrify `Sand` into `Glass` (fulgurites), and ignite flammable materials (`Wood`, `Leaf`, `Oil`, `Hydrogen`, `Methane`, etc.) when an appropriate oxidizing atmosphere is present.
+  - **Piezoelectric `Quartz`**: Updated high-pressure `Quartz` sparking to emit tiny crackling `Lightning` mini-arcs instead of plain `Fire`.
+
+## 0.34 Nuclear Physics
+
+### 0.34.2
+- **Neutronium (`ID 95`)** (`src/Types.hpp`, `src/Palette.hpp`, `src/Brush.hpp`, `src/Simulation.hpp`, `src/Simulation.cpp`, `src/Radiation.cpp`):
+  - Added `Neutronium` (`95`) to the `Radioactive` menu: an ultra-dense (`85.0 > Osmium`), high-stratification-resistance (`100.0`), pulsing blue-white powder dispensed fused by default.
+  - **Fused Stability & Clean Neutron Burst**: Stable while fused (including if broken into smaller fused chunks). When shattered into loose powder by low-moderate pressure (`fractureStrength = 30`), `MoltenGallium`, nearby `Platinum` catalyst, or `>= 5` passing neutrons in a short window, it cleanly decays into `15–25` high-charge neutrons (default `20–50` charges, weighted random `-15..+15` offset) with **zero heat and zero pressure** — pure transmutation without blast destruction.
+  - Neutrons pass straight through `Neutronium` without transmuting or being screened (so the planet below still gets transmuted), while still counting toward destabilizing nearby `Neutronium`; neutrons have only a `0.1%` chance to transmute another element into `Neutronium`.
+- **Shift-Click Menus for `Neutron` & `Neutronium`** (`src/ToolEditor.hpp`, `src/Palette.hpp`):
+  - Shift-click either `Neutron` or `Neutronium` in the `Radioactive` strip to tune neutron charges (`1–100`, or `0 = 20–50` for Neutronium) and pick between `RANDOM +-R` (`1–50`, weighted toward 0) or `FIXED OFFSET` (`-50..+50`, non-zero).
+
+### 0.34.1
+- **Lead Radiation & Neutron Shielding** (`src/Radiation.cpp`):
+  - `Lead` (and `MoltenLead`) now absorbs 100% of incoming neutrons without transmuting, and cleanly absorbs X-ray/gamma-ray photons (`<= 10 nm`) with attenuated thermal load for building reactor containment and radiation bunkers.
+- **Carbon Neutron Reflector & Moderator** (`src/Radiation.cpp`):
+  - `Carbon` now reflects 85% of incoming neutrons off the local surface normal without transmuting while moderating (slowing) fast neutrons — enabling criticality assemblies around `Plutonium` cores.
+- **Limestone Reactions & Planet Geology** (`src/Reactions.hpp`, `src/Reactions.cpp`, `src/Planetoids.cpp`):
+  - Added standalone thermal calcination (`>= 825 °C -> CO2 / Sand`) and vigorous `SulfuricAcid + Limestone -> CO2 / Water` neutralization fizz.
+  - Added `Limestone` as a procedural planetoid base rock, stripe rock, mineral fleck, and boulder type.
+- **Quartz Piezoelectric Sparking** (`src/Reactions.cpp`):
+  - Under high pressure (`|p| >= 16`), `Quartz` emits small brief `Fire` sparks into adjacent open/gas cells, enabling pressure-triggered igniters.
+
+### 0.34.0
+- **Plutonium (`ID 94`)** (`src/Types.hpp`, `src/Palette.hpp`, `src/Simulation.hpp`, `src/Simulation.cpp`, `src/Radiation.cpp`):
+  - Added `Plutonium` (`94`) to the `Radioactive` menu: a fissile teal-blue-green powder with Iron-like density (`3.50`) and high stratification resistance (`100.0`) so it stays where placed on surfaces; fuseable.
+  - **Neutron-Induced Fission**: Absorbing a neutron triggers nuclear fission instead of transmutation — releasing `2–4` fast neutrons, intense local heat (`+1400 °C` core, `+350 °C` neighborhood splash), and a strong blast pressure wave (`+75`).
+  - **Mass-Conserving Decay Products**: Decays into `Iron` (`65%`) or splits (`35%`) into two random lighter elements whose IDs sum to `94` (`a + b == 94`), strictly conserving total mass and excluding `Bremsstrahlite`, `Photon`, `Neutron`, `Fire`, all `Special` elements, `Strangelet`, and antimatter.
+  - **High-Pressure Spontaneous Fission**: Under high pressure (`>= 14.0`), `Plutonium` has a low pressure-scaled chance per tick to spontaneously fission and ignite a supercritical chain reaction without an initial neutron.
+
+## 0.33 Planetary Chronicle & Simulation Polish
+
+### 0.33.2
+- **Surface Cleanliness & Plant Percolation** (`src/Flow.cpp`, `src/Powder.cpp`, `src/Reactions.cpp`, `src/Life.cpp`):
+  - Liquids (`Ethanol`, `Soap`, `Water`, etc.) occasionally percolate across 1–3 living plant pixels toward downhill open cells or adjacent matching liquid, and loose powders resting on living canopies gently sift through to the ground below.
+  - `Yeast` (`Ethanol`, output cut by 50%) and `Green Flower` (`Soap`) deposit directly into an existing nearby pool (`>= 4` px within `10` px) when one is available, keeping pools consolidated instead of speckling the surface.
+  - `Pitcher Pods` now preferentially consume nearby `Soap` over `Water`/`Brine` when launching bubbles; abiotic `Soap` bubbles now form using only 10% of their ring perimeter (~90% fewer pixels) and evaporate 90% of their shell on pop; `Plastivores` starving after finishing cleanup have a ~33% chance to go dormant in place as a `PlastSpore`; all seeds/spores now sink cleanly through `Water`.
+  - Accelerated organic decay (`Leaf`, `Fungus`, `FlowerPetal` rot `220–460` ticks, `Wood` `2200–4000` ticks, `Rot -> Soil` `450–850` ticks) and added crowded-seed senescence (only on planetoids when `>= 2` other seeds of the exact same material sit within `5` px; isolated soil seeds and space-drifting seeds stay dormant forever).
+  - Reduced `Balloon` pop debris from `33%` to `15%` (~3–4 px per popped balloon) with a `25% Plastic / 50% Balloon Spore / 25% Glitter` split and halved bulb organic growth cost (`growthFuel = 8`).
+- **Distinct Plant Silhouettes & Spacing** (`src/Reactions.cpp`, `src/Life.cpp`):
+  - Widened germination spacing for `Grass` (`2` px), `Tree` (`5` px), `Mushroom` (`4` px), `Moss` (`4` px), `Mold` (`2` px), `Flowers`/`Daisies` (`4` px), and `Pitcher Pod` (`5` px), synced with the seed inspector tooltip.
+  - Added a soft growth repulsion bias so adjacent plants lean away from neighbors and tree canopies, mushroom caps, and grass blades prefer uncrowded cells when available.
+- **Larger, Richer `Eden` & Sunken Lake Basins** (`src/Planetoids.cpp`):
+  - Scaled `Eden` on wide maps up to `50–75k` mass (`r = 68–78`) with stronger surface topography, guaranteed boulders, caves, quartz crystals, optional tufa towers, and richer interior mineral veins.
+  - Reworked worldgen `Soap` lakes, `Ethanol` pools, and starter liquid basins to carve constant-radius depressions with ~`1.6` px dry rim freeboard on dry land so lakes stay neatly inside their basins instead of sloshing across the surface.
+
+### 0.33.1
+- **Calmer Universe Tuning** (`src/Radiation.cpp`, `src/Simulation.cpp`):
+  - Reduced `Cosmic Dust` radiation emission (both visible photons and neutrons) by **3×**.
+  - Reduced neutron transmutation probabilities into hazardous elements: `Strangelet` **10×** lower (`0.05%`), `Bremsstrahlite` **5×** lower (`0.4%`), `Cryolite` & `Calorite` **3×** lower (`1.67%`).
+- **Visual & UI Polish** (`src/Palette.hpp`, `src/ChunkRenderer.hpp`, `src/WorldPixels.hpp`, `src/main.cpp`):
+  - Updated `Cosmic Dust` to a deep slate-blue-gray base (similar to deep space yet clearly visible) with occasional slow rainbow sparkles and no motion-glow.
+  - Restricted radiation photon glow auras to Normal (`7`) and Temperature (`6`) views only.
+  - Restyled `Cluster` to majority orange with occasional red flecks; toned down in-world `Brimstone` sparkliness.
+  - Renamed `ANTI-H2` → `ANTIHYDROGEN` and `BLN SPORE` → `BALLOON SPORE`.
+  - Calmed aggressively sparkly sidebar swatches (`Nova`, `Quake`, `Thermite`, `Chaff Bomb`, `Antiwater`, `Antihydrogen`, `Chaff`, `Brimstone`) and gave `Glitter` & `Balloon Spore` larger multicolored sub-rectangle swatches.
+
+### 0.33.0
+- **Planetary History Ledger & Global Chronicle View (`H`)** (`src/History.cpp`, `src/ChroniclePanel.hpp`, `src/Simulation.hpp`, `src/Simulation.cpp`, `src/Radiation.cpp`, `src/Life.cpp`, `src/Animals.cpp`, `src/SelfGravity.cpp`, `src/main.cpp`):
+  - Tracks per-planetoid deep-time history across 4 categories (**Life**, **Climate**, **Cosmic**, **Hazard**) with automatic time-window bundling:
+    - **Life**: New species germinations, migration arrivals (`from <Origin>`), evolution/abiogenesis, species extinctions with exact cause (`Starvation`, `Overheating`, `Hunted`, etc.), and automatic **Mass Extinction** headlines (`>= 3` species lost within `400` ticks).
+    - **Climate**: 11-tier phase-aligned temperature regime swings (from `Cryogenic < -78 °C` through `Temperate 0–35 °C`, `Incandescent 525–1200 °C`, `Molten`, to `Vaporized > 2800 °C`, with hysteresis & dwell to prevent boundary spam), ocean formation/freezing/boiling, atmosphere composition shifts, and volcanic eruptions.
+    - **Cosmic**: Body formation from debris, impacts/collisions, mergers/absorptions, and orbital capture/escape.
+    - **Hazards**: Hazardous/significant elements introduced (placed or neutron-transmuted: `Bremsstrahlite`, `Cryolite`, `Calorite`, `Brimstone`, `Chronite`, `Strangelet`, `BlackHole`, `WhiteHole`, `VacuumSeed`), bundled explosive detonations, bundled high-energy X-ray/gamma photon absorptions (`<= 1.0 nm`), strangelet outbreaks, antimatter annihilations, black hole tidal interactions, and false vacuum engulfment.
+  - Added toggleable **Chronicle Drawer (`H` hotkey or sidebar button)** with category filter pills (`ALL`, `LIFE`, `CLIMATE`, `COSMIC`, `HAZARD`), per-world filtering (click any world name in the feed), live text search, and click-to-pan camera jump.
+- **Migration Tracker Accuracy Fixes** (`src/Life.cpp`, `src/Animals.cpp`):
+  - Prevented stale pending (dashed) arrivals from upgrading into duplicate active migrations when a species is already established on the destination body.
+  - Automatically expires lost/destroyed pending seeds (`Seed lost`) and marks migrations to destroyed/merged bodies extinct (`World lost`), resets `arrivedBody` if a seed is blasted back into space, and checks existing animal populations before logging duplicate animal migrations.
+
 ## 0.32 Planetary Geology & Deep Time
 
 ### 0.32.2

@@ -57,7 +57,7 @@ bool Simulation::spawn(Material material, int x, int y, std::uint32_t seed, Mate
         radioactiveHandles_.push_back(handle);
     } else if (material == Material::CosmicDust) {
         auto* dust = particles_.get(handle);
-        dust->aux0 = std::uniform_int_distribution<int>(1, 4200)(radiationRng_);
+        dust->aux0 = std::uniform_int_distribution<int>(1, 12600)(radiationRng_);
         radioactiveHandles_.push_back(handle);
     } else if (material == Material::Strangelet) {
         strangeletHandles_.push_back(handle);
@@ -204,8 +204,50 @@ bool Simulation::spawn(Material material, int x, int y, std::uint32_t seed, Mate
         th->aux1 = 0;
         th->aux0 = std::max(60, brimstonePressureInterval_ / 2 + int(rng_() % static_cast<unsigned>(std::max(1, brimstonePressureInterval_))));
         brimstoneHandles_.push_back(handle);
+    } else if (material == Material::Plutonium) {
+        plutoniumHandles_.push_back(handle);
+    } else if (material == Material::Neutronium) {
+        if (auto* np = particles_.get(handle)) {
+            const int ch = std::clamp(neutroniumCharges_, 0, 100);
+            const int val = neutroniumFixed_
+                ? (neutroniumValue_ == 0 ? 1 : std::clamp(neutroniumValue_, -50, 50))
+                : std::clamp(std::abs(neutroniumValue_), 1, 50);
+            np->aux0 = (ch & 0xFF) | (neutroniumFixed_ ? 0x100 : 0) | (((val + 64) & 0x7F) << 9) | 0x10000;
+            np->aux1 = 0; // recent neutron passage count
+        }
+        neutroniumHandles_.push_back(handle);
+    } else if (material == Material::Lightning) {
+        if (auto* lp = particles_.get(handle)) {
+            lp->countdown = 8 + int(rng_() % 5U);
+            lp->aux0 = 0;
+        }
+        lightningHandles_.push_back(handle);
     } else if (material == Material::Chaff) {
         if (auto* cf = particles_.get(handle)) cf->mass = 1.0f / 15.0f;
+    }
+    if (tickCount_ > 5ULL &&
+        (material == Material::Bremsstrahlite || material == Material::Cryolite ||
+         material == Material::Calorite || material == Material::Brimstone ||
+         material == Material::Plutonium || material == Material::Neutronium ||
+         material == Material::Chronite || material == Material::Strangelet ||
+         material == Material::BlackHole || material == Material::WhiteHole ||
+         material == Material::VacuumSeed)) {
+        const std::uint64_t bid = exclusiveBodyAt(x, y);
+        const char* hname =
+            material == Material::Bremsstrahlite ? "Bremsstrahlite" :
+            material == Material::Cryolite       ? "Cryolite" :
+            material == Material::Calorite       ? "Calorite" :
+            material == Material::Brimstone      ? "Brimstone" :
+            material == Material::Plutonium      ? "Plutonium" :
+            material == Material::Neutronium     ? "Neutronium" :
+            material == Material::Chronite       ? "Chronite" :
+            material == Material::Strangelet     ? "Strangelet" :
+            material == Material::BlackHole      ? "Black Hole" :
+            material == Material::WhiteHole      ? "White Hole" : "False Vacuum Seed";
+        recordHistory(bid, HistoryCategory::Hazard,
+                      "hazard:" + std::to_string(static_cast<int>(material)),
+                      std::string(hname) + " introduced",
+                      float(x), float(y), 300, std::string(hname) + " introduced");
     }
     if (isSeedMaterial(material)) {
         const std::uint64_t bodyId = exclusiveBodyAt(x, y);
@@ -318,7 +360,7 @@ bool Simulation::eraseAt(int x, int y, bool triggerDiscovery) {
 }
 
 void Simulation::clear() {
-    photons_.clear(); photonTrails_.clear(); radioactiveHandles_.clear(); strangeletHandles_.clear(); blackHoleHandles_.clear(); whiteHoleHandles_.clear(); chroniteHandles_.clear(); brimstoneHandles_.clear(); chroniteFields_.clear(); vacuumFields_.clear(); explosiveFlashes_.clear();
+    photons_.clear(); photonTrails_.clear(); radioactiveHandles_.clear(); strangeletHandles_.clear(); blackHoleHandles_.clear(); whiteHoleHandles_.clear(); chroniteHandles_.clear(); brimstoneHandles_.clear(); plutoniumHandles_.clear(); neutroniumHandles_.clear(); lightningHandles_.clear(); lightningBolts_.clear(); chroniteFields_.clear(); vacuumFields_.clear(); explosiveFlashes_.clear();
     phosphorEnergy_.clear();
     pressure_.clear();
     setSurfaceCoolingRadius(0);
@@ -348,6 +390,9 @@ void Simulation::clear() {
     migrations_.clear();
     evolutionEvents_.clear();
     lastDeaths_.clear();
+    history_.clear();
+    bodyHistoryState_.clear();
+    bodyNameCache_.clear();
     scheduleDirty_ = false;
     thermalActive_=false;
     hasLava_=false;
@@ -398,6 +443,8 @@ bool Simulation::tryMove(ParticleHandle handle, Particle& particle, int dx, int 
 
 void Simulation::detonateBomb(ParticleHandle handle, Particle& particle) {
     const int px = particle.x(), py = particle.y();
+    recordHistory(exclusiveBodyAt(px, py), HistoryCategory::Hazard, "explosive",
+                  "Bomb detonation", float(px), float(py), 180, "Explosive detonations", "Bomb");
     // Inject a sharp overpressure spike and outward radial velocity burst.
     pressure_.addPressure(px, py, 95.0f);
     for (int dy = -1; dy <= 1; ++dy) {
@@ -901,6 +948,8 @@ bool Simulation::updateDest(ParticleHandle handle, Particle& particle) {
         particle.aux1 = 1;
         particle.countdown = 16 + int(rng_() % 14U);
         pushDestFlash(float(px) + 0.5f, float(py) + 0.5f, 38.0f, 15);
+        recordHistory(exclusiveBodyAt(px, py), HistoryCategory::Hazard, "explosive",
+                      "DEST detonation", float(px), float(py), 180, "Explosive detonations", "DEST");
     }
 
     // Active DEST: releases massive pressure & intense heat, erodes neighbors, tunnels inward along gravity!
@@ -1149,6 +1198,8 @@ bool Simulation::updateFireworks(ParticleHandle handle, Particle& particle) {
             explosiveFlashes_.push_back({float(bx) + 0.5f, float(by) + 0.5f, 0, 14, 24.0f, 2,
                                          static_cast<std::uint16_t>(baseHue)});
         }
+        recordHistory(exclusiveBodyAt(bx, by), HistoryCategory::Hazard, "explosive",
+                      "Fireworks burst", float(bx), float(by), 180, "Explosive detonations", "Fireworks");
         int spawned = 1;
         for (int i = 1; i < emberCount; ++i) {
             const float ang = (2.0f * std::numbers::pi_v<float> * float(i)) / float(emberCount) +
@@ -1247,6 +1298,8 @@ bool Simulation::updateChaffBomb(ParticleHandle handle, Particle& particle) {
 
     // Collect the entire connected component of ChaffBomb pixels (8-neighbors, up to 512)
     // so the whole charge detonates simultaneously in one big synchronized cloud!
+    recordHistory(exclusiveBodyAt(px, py), HistoryCategory::Hazard, "explosive",
+                  "Chaff Bomb burst", float(px), float(py), 180, "Explosive detonations", "Chaff Bomb");
     struct ChaffSeed { ParticleHandle h; int x, y; float mass; };
     std::vector<ChaffSeed> comp;
     comp.reserve(64);
@@ -1475,6 +1528,8 @@ bool Simulation::updateCluster(ParticleHandle handle, Particle& particle) {
             const int bx = cur->x(), by = cur->y();
             const float origMass = std::max(0.1f, cur->mass);
             pressure_.addPressure(bx, by, 24.0f);
+            recordHistory(exclusiveBodyAt(bx, by), HistoryCategory::Hazard, "explosive",
+                          "Cluster bomb burst", float(bx), float(by), 180, "Explosive detonations", "Cluster");
             const float upAng = std::atan2(uy, ux);
             static constexpr int SubCount = 7;
             for (int i = 0; i < SubCount; ++i) {
@@ -1618,6 +1673,8 @@ bool Simulation::updateFlashbang(ParticleHandle handle, Particle& particle) {
 
     // Low pressure & modest heat, but unleashes a blinding radial burst of visible + UV photons!
     pressure_.addPressure(px, py, 12.0f);
+    recordHistory(exclusiveBodyAt(px, py), HistoryCategory::Hazard, "explosive",
+                  "Flashbang detonation", float(px), float(py), 180, "Explosive detonations", "Flashbang");
     if (explosiveFlashes_.size() < 320) {
         explosiveFlashes_.push_back({float(px) + 0.5f, float(py) + 0.5f, 0, 18, 44.0f, 1});
     }
@@ -1844,6 +1901,8 @@ bool Simulation::tryAnnihilate(ParticleHandle handle, Particle& particle) {
             q->material == Material::VacuumSeed) continue;
         // Annihilate the matter-antimatter pair into a strong pressure burst, local heat,
         // and 2 opposite 1-packet gamma rays!
+        recordHistory(exclusiveBodyAt(px, py), HistoryCategory::Hazard, "antimatter",
+                      "Antimatter annihilation", float(px), float(py), 180, "Antimatter annihilation");
         pressure_.addPressure(px, py, 42.0f);
         for (int pdy = -1; pdy <= 1; ++pdy) {
             for (int pdx = -1; pdx <= 1; ++pdx) {
@@ -1893,6 +1952,7 @@ bool Simulation::tryAnnihilate(ParticleHandle handle, Particle& particle) {
 
 void Simulation::updateMaterial(ParticleHandle handle, Particle& particle) {
     if (isSolid(particle.material) || particle.material == Material::BlackHole || particle.material == Material::WhiteHole ||
+        particle.material == Material::Lightning ||
         particle.material == Material::VacuumSeed ||
         particle.solidGroup != 0 || particle.membraneId != 0 ||
         (particle.lifeId != 0 && static_cast<SpeciesId>(particle.lifeSpecies) == SpeciesId::Balloon)) return;
@@ -2506,6 +2566,623 @@ void Simulation::updateBrimstone() {
     }
 }
 
+bool Simulation::fissionPlutonium(ParticleHandle h) {
+    auto* matter = particles_.get(h);
+    if (!matter || !matter->alive || matter->material != Material::Plutonium) return false;
+
+    const int px = matter->x(), py = matter->y();
+    const float origMass = matter->mass;
+    const float hotT = std::min(MaxTemperature, std::max(matter->temperature, 20.0f) + 1400.0f);
+
+    if (matter->lifeId != 0) detachFromOrganism(h, *matter);
+    if (matter->membraneId != 0) detachFromMembrane(h, *matter);
+    if (matter->solidGroup != 0) {
+        detachFromSolidGroup(h, *matter);
+        scheduleUnfused(h, *matter);
+    }
+
+    // 1. Blast pressure & intense thermal splash into the local 3x3 neighborhood.
+    pressure_.addPressure(px, py, 75.0f);
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            if (dx == 0 && dy == 0) continue;
+            const float inv = 1.0f / std::hypot(float(dx), float(dy));
+            pressure_.addVelocity(px + dx * PressureGrid::CellSize,
+                                  py + dy * PressureGrid::CellSize,
+                                  float(dx) * inv * 14.0f, float(dy) * inv * 14.0f);
+            const int nx = px + dx, ny = py + dy;
+            if (!planetoid_.grid.inBounds(nx, ny)) continue;
+            if (auto* nq = particles_.get(planetoid_.grid.at(nx, ny))) {
+                nq->temperature = std::min(MaxTemperature, nq->temperature + 350.0f);
+                planetoid_.grid.markThermalDirty(nx, ny, nq->owner);
+            }
+        }
+    }
+
+    // 2. Choose decay product(s): 65% Iron; 35% split into two lighter elements a + b == 94
+    //    conserving total mass and excluding brems, photon, neutron, special elements, strangelet, and antimatter.
+    auto isExcludedFissionProduct = [](int id) -> bool {
+        return id <= 0 || id >= materialId(Material::Plutonium) ||
+               id == PhotonElementId || id == NeutronElementId ||
+               id == materialId(Material::Fire) ||
+               id == materialId(Material::Bremsstrahlite) ||
+               id == materialId(Material::Adamantite) ||
+               id == materialId(Material::Grail) ||
+               id == materialId(Material::Chronite) ||
+               id == materialId(Material::Strangelet) ||
+               id == materialId(Material::BlackHole) ||
+               id == materialId(Material::WhiteHole) ||
+               id == materialId(Material::VacuumSeed) ||
+               id == materialId(Material::Antisand) ||
+               id == materialId(Material::Antiwater) ||
+               id == materialId(Material::Antihydrogen);
+    };
+
+    auto registerProduct = [&](ParticleHandle ph, Particle& prod, Material mat, float mass) {
+        prod.material = mat;
+        prod.mass = mass;
+        prod.temperature = hotT;
+        prod.aux0 = 0;
+        prod.aux1 = 0;
+        prod.countdown = -1;
+        prod.pendingReaction = RxNone;
+        if (isGas(mat)) {
+            initGasState(prod);
+        } else if (mat == Material::CosmicDust) {
+            prod.aux0 = std::uniform_int_distribution<int>(1, 12600)(radiationRng_);
+            radioactiveHandles_.push_back(ph);
+        } else if (mat == Material::Brimstone) {
+            prod.aux0 = std::max(60, brimstonePressureInterval_ / 2 +
+                                     int(rng_() % static_cast<unsigned>(std::max(1, brimstonePressureInterval_))));
+            brimstoneHandles_.push_back(ph);
+        } else if (mat == Material::Sponge) {
+            prod.aux0 = 0;
+            prod.aux1 = spongeCapacity_;
+        } else if (mat == Material::Phosphor) {
+            prod.aux0 = int(std::lround(phosphorWavelength_));
+            prod.aux1 = int(std::lround(phosphorWeight_));
+        } else if (mat == Material::Bomb || mat == Material::Nova ||
+                   mat == Material::Quake || mat == Material::Frost) {
+            prod.countdown = 0;
+            prod.aux0 = 0;
+        }
+        if (surfaceTensionProperties(mat).enabled) {
+            hasMembraneLiquid_ = true;
+            membraneLiquidPool_.push_back(ph);
+        }
+        planetoid_.grid.layer(prod.owner).replace(prod.local.x, prod.local.y, ph, mat);
+        planetoid_.grid.disturb(prod.x(), prod.y(), prod.owner);
+        planetoid_.grid.markThermalDirty(prod.x(), prod.y(), prod.owner);
+        scheduleUnfused(ph, prod);
+    };
+
+    bool didSplit = false;
+    if ((rng_() % 100U) < 35U) {
+        // Find an open or free-gas neighbor cell within radius 2 for the second fission daughter.
+        int bx = -1, by = -1;
+        static constexpr Cell offsets[12] = {
+            {1,0},{-1,0},{0,1},{0,-1},{1,1},{-1,1},{1,-1},{-1,-1},{2,0},{-2,0},{0,2},{0,-2}
+        };
+        const int start = int(rng_() % 12U);
+        for (int k = 0; k < 12; ++k) {
+            const Cell d = offsets[(start + k) % 12];
+            const int nx = px + d.x, ny = py + d.y;
+            if (!planetoid_.grid.inBounds(nx, ny)) continue;
+            const ParticleHandle nh = planetoid_.grid.at(nx, ny);
+            if (!nh) { bx = nx; by = ny; break; }
+            if (const auto* nq = particles_.get(nh); nq && isFreeGas(*nq)) {
+                bx = nx; by = ny; break;
+            }
+        }
+        if (bx >= 0) {
+            static const std::vector<std::pair<Material, Material>> kFissionPairs = [&]() {
+                std::vector<std::pair<Material, Material>> pairs;
+                const int target = materialId(Material::Plutonium); // 94
+                for (int a = 1; a <= target / 2; ++a) {
+                    const int b = target - a;
+                    if (isExcludedFissionProduct(a) || isExcludedFissionProduct(b)) continue;
+                    pairs.emplace_back(static_cast<Material>(a), static_cast<Material>(b));
+                }
+                return pairs;
+            }();
+            if (!kFissionPairs.empty()) {
+                auto [matA, matB] = kFissionPairs[rng_() % kFissionPairs.size()];
+                if ((rng_() & 1U) != 0U) std::swap(matA, matB);
+                if (planetoid_.grid.at(bx, by)) displaceFreeGasAt(bx, by, matB);
+                if (!planetoid_.grid.at(bx, by) && spawn(matB, bx, by)) {
+                    const ParticleHandle bh = planetoid_.grid.at(bx, by);
+                    // Re-fetch `matter` pointer after spawn() in case ParticlePool reallocated!
+                    matter = particles_.get(h);
+                    auto* prodB = particles_.get(bh);
+                    if (matter && prodB) {
+                        const float da = std::max(0.05f, defaultParticleMass(matA));
+                        const float db = std::max(0.05f, defaultParticleMass(matB));
+                        const float massA = origMass * (da / (da + db));
+                        const float massB = origMass - massA;
+                        registerProduct(h, *matter, matA, massA);
+                        prodB->mass = massB;
+                        prodB->temperature = hotT;
+                        const float dvx = float(bx - px), dvy = float(by - py);
+                        const float dlen = std::max(1.0f, std::hypot(dvx, dvy));
+                        prodB->vx = (dvx / dlen) * 1.4f;
+                        prodB->vy = (dvy / dlen) * 1.4f;
+                        planetoid_.grid.markThermalDirty(bx, by, prodB->owner);
+                        didSplit = true;
+                    }
+                }
+            }
+        }
+    }
+    if (!didSplit) {
+        matter = particles_.get(h);
+        if (matter) registerProduct(h, *matter, Material::Iron, origMass);
+    }
+
+    // 3. Emit 2-4 fast neutrons in spread random directions (to drive supercritical chain reactions!).
+    const int nCount = 2 + int(radiationRng_() % 3U);
+    const double nSpeed = settings_.photonSpeed * 0.65;
+    const double baseAng = (double(radiationRng_()) / 4294967296.0) * 2.0 * std::numbers::pi;
+    for (int i = 0; i < nCount; ++i) {
+        const double jitter = ((double(radiationRng_()) / 4294967296.0) - 0.5) * 0.65;
+        const double ang = baseAng + (2.0 * std::numbers::pi * double(i)) / double(nCount) + jitter;
+        const double vx = std::cos(ang) * nSpeed;
+        const double vy = std::sin(ang) * nSpeed;
+        const int sx = px + int(std::lround(std::cos(ang)));
+        const int sy = py + int(std::lround(std::sin(ang)));
+        const int ex = planetoid_.grid.inBounds(sx, sy) ? sx : px;
+        const int ey = planetoid_.grid.inBounds(sx, sy) ? sy : py;
+        spawnNeutron(ex, ey, vx, vy);
+    }
+
+    thermalActive_ = true;
+    ++thermalRevision_;
+    ++visualRevision_;
+    recordHistory(exclusiveBodyAt(px, py), HistoryCategory::Hazard,
+                  "plutonium:fission", "Plutonium fission event",
+                  float(px), float(py), 300, "Plutonium chain reaction");
+    return true;
+}
+
+void Simulation::updatePlutonium() {
+    if (plutoniumHandles_.empty()) return;
+    bool prune = false;
+    const std::size_t count = plutoniumHandles_.size();
+    for (std::size_t i = 0; i < count; ++i) {
+        const ParticleHandle h = plutoniumHandles_[i];
+        const auto* p = particles_.get(h);
+        if (!p || !p->alive || p->material != Material::Plutonium) {
+            prune = true;
+            continue;
+        }
+        const float pMag = std::abs(pressure_.sample(p->x(), p->y()).p);
+        if (pMag >= 14.0f) {
+            const float prob = std::clamp((pMag - 14.0f) * 0.0008f, 0.0005f, 0.03f);
+            const float roll = float(rng_() & 0xFFFFFFU) / float(0x1000000U);
+            if (roll < prob) {
+                if (fissionPlutonium(h)) prune = true;
+            }
+        }
+    }
+    if (prune) {
+        std::erase_if(plutoniumHandles_, [&](ParticleHandle h) {
+            const auto* p = particles_.get(h);
+            return !p || !p->alive || p->material != Material::Plutonium;
+        });
+    }
+}
+
+int Simulation::sampleWeightedNeutronDelta(int maxRange) {
+    const int r = std::clamp(std::abs(maxRange), 1, 50);
+    // Harmonic weighting (1/k) strongly favors offsets closer to 0 while covering the full +-r range.
+    double total = 0.0;
+    for (int k = 1; k <= r; ++k) total += 1.0 / double(k);
+    std::uniform_real_distribution<double> unit(0.0, 1.0);
+    double pick = unit(radiationRng_) * total;
+    int mag = r;
+    for (int k = 1; k <= r; ++k) {
+        pick -= 1.0 / double(k);
+        if (pick <= 0.0) { mag = k; break; }
+    }
+    return (unit(radiationRng_) < 0.5) ? -mag : mag;
+}
+
+bool Simulation::spawnConfiguredNeutron(int x, int y, double vx, double vy) {
+    const int delta = neutronDispenserFixed_
+        ? (neutronDispenserValue_ == 0 ? 1 : std::clamp(neutronDispenserValue_, -50, 50))
+        : sampleWeightedNeutronDelta(neutronDispenserValue_);
+    return spawnNeutron(x, y, vx, vy, delta, std::clamp(neutronDispenserCharges_, 1, 100));
+}
+
+bool Simulation::decayNeutronium(ParticleHandle h) {
+    auto* p = particles_.get(h);
+    if (!p || !p->alive || p->material != Material::Neutronium) return false;
+    const int px = p->x(), py = p->y();
+    const int cfg = p->aux0;
+    const bool hasCfg = (cfg & 0x10000) != 0;
+    const int baseCharges = hasCfg ? std::clamp(cfg & 0xFF, 0, 100) : neutroniumCharges_;
+    const bool fixed = hasCfg ? ((cfg & 0x100) != 0) : neutroniumFixed_;
+    const int val = hasCfg ? (((cfg >> 9) & 0x7F) - 64) : neutroniumValue_;
+
+    if (p->lifeId != 0) detachFromOrganism(h, *p);
+    if (p->membraneId != 0) detachFromMembrane(h, *p);
+    if (p->solidGroup != 0) detachFromSolidGroup(h, *p);
+    eraseAt(px, py);
+
+    // Pure neutron burst: 15-25 high-charge neutrons (20-50 default), ZERO pressure and ZERO heat!
+    const int nCount = 15 + int(radiationRng_() % 11U);
+    const double nSpeed = settings_.photonSpeed * 0.62;
+    const double baseAng = (double(radiationRng_()) / 4294967296.0) * 2.0 * std::numbers::pi;
+    for (int i = 0; i < nCount; ++i) {
+        const double jitter = ((double(radiationRng_()) / 4294967296.0) - 0.5) * 0.35;
+        const double ang = baseAng + (2.0 * std::numbers::pi * double(i)) / double(nCount) + jitter;
+        const int delta = fixed
+            ? (val == 0 ? 1 : std::clamp(val, -50, 50))
+            : sampleWeightedNeutronDelta(val == 0 ? 15 : val);
+        const int nCharges = (baseCharges > 0) ? baseCharges : (20 + int(radiationRng_() % 31U));
+        spawnNeutron(px, py, std::cos(ang) * nSpeed, std::sin(ang) * nSpeed, delta, nCharges);
+    }
+
+    ++visualRevision_;
+    recordHistory(exclusiveBodyAt(px, py), HistoryCategory::Hazard,
+                  "neutronium:decay", "Neutronium neutron burst",
+                  float(px), float(py), 300, "Neutronium decay burst");
+    return true;
+}
+
+void Simulation::updateNeutronium() {
+    if (neutroniumHandles_.empty()) return;
+    bool prune = false;
+    const std::size_t count = neutroniumHandles_.size();
+    const bool decayAbsorb = (tickCount_ % 24ULL) == 0ULL;
+    const bool checkCatalyst = (tickCount_ % 4ULL) == 0ULL;
+    for (std::size_t i = 0; i < count; ++i) {
+        const ParticleHandle h = neutroniumHandles_[i];
+        auto* p = particles_.get(h);
+        if (!p || !p->alive || p->material != Material::Neutronium) {
+            prune = true;
+            continue;
+        }
+        if (p->solidGroup == 0) {
+            // Unfused Neutronium powder is unstable and rapidly decays into a burst of neutrons!
+            if (p->countdown < 0) {
+                p->countdown = 1 + int(rng_() % 4U);
+            } else if (--p->countdown <= 0) {
+                if (decayNeutronium(h)) prune = true;
+            }
+            continue;
+        }
+        // Fused Neutronium is stable unless overloaded by absorbed neutrons or catalyzed by nearby Platinum.
+        p->countdown = -1;
+        if (p->aux1 >= 5) {
+            detachFromSolidGroup(h, *p);
+            scheduleUnfused(h, *p);
+            p->countdown = 1 + int(rng_() % 3U);
+            continue;
+        }
+        if (decayAbsorb && p->aux1 > 0) --p->aux1;
+        if (checkCatalyst) {
+            const int px = p->x(), py = p->y();
+            bool nearPt = false;
+            for (int dy = -2; dy <= 2 && !nearPt; ++dy) {
+                for (int dx = -2; dx <= 2 && !nearPt; ++dx) {
+                    if (dx == 0 && dy == 0) continue;
+                    const int nx = px + dx, ny = py + dy;
+                    if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                    if (const auto* q = particles_.get(planetoid_.grid.at(nx, ny));
+                        q && (q->material == Material::Platinum || q->material == Material::MoltenPlatinum)) {
+                        nearPt = true;
+                    }
+                }
+            }
+            if (nearPt) {
+                detachFromSolidGroup(h, *p);
+                scheduleUnfused(h, *p);
+                p->countdown = 1 + int(rng_() % 4U);
+            }
+        }
+    }
+    if (prune) {
+        std::erase_if(neutroniumHandles_, [&](ParticleHandle h) {
+            const auto* p = particles_.get(h);
+            return !p || !p->alive || p->material != Material::Neutronium;
+        });
+    }
+}
+
+bool Simulation::spawnLightningBolt(int x, int y, int brushRadius, float targetX, float targetY, float intensity) {
+    if (!planetoid_.grid.inBounds(x, y)) return false;
+
+    auto randF = [&](float lo, float hi) {
+        const float u = float(rng_() & 0xFFFFFFU) / float(0x1000000U);
+        return lo + (hi - lo) * u;
+    };
+    const bool miniArc = (brushRadius <= 0);
+    const float len = miniArc ? randF(7.0f, 13.0f) : std::clamp(22.0f + float(brushRadius) * 4.5f, 24.0f, 160.0f);
+    auto isConductor = [](Material m) {
+        return m == Material::Iron || m == Material::Gold || m == Material::Platinum ||
+               m == Material::Lead || m == Material::Mercury || m == Material::Brine ||
+               m == Material::Chaff || m == Material::Osmium || m == Material::Iridium ||
+               m == Material::MoltenIron || m == Material::MoltenGold || m == Material::MoltenLead;
+    };
+
+    float dirX = 0.0f, dirY = 1.0f;
+    float boltLen = len;
+    if (targetX >= 0.0f && targetY >= 0.0f) {
+        const float dx = targetX - float(x), dy = targetY - float(y);
+        const float d = std::hypot(dx, dy);
+        if (d > 1.0f) { dirX = dx / d; dirY = dy / d; boltLen = std::min(d, 220.0f); }
+    } else {
+        const FieldSample g = gravityAt(float(x) + 0.5f, float(y) + 0.5f);
+        bool hasDir = false;
+        if (g.strength > 0.01f) {
+            const float gm = std::max(1e-4f, std::hypot(g.x, g.y));
+            dirX = g.x / gm;
+            dirY = g.y / gm;
+            hasDir = true;
+            // Scan ahead in a +-42 deg cone for metallic conductors (natural lightning rod attraction!)
+            float bestScore = 1e18f;
+            float bestTX = 0.0f, bestTY = 0.0f;
+            bool foundCond = false;
+            const int scanR = int(std::min(len * 1.15f, 140.0f));
+            for (int r = 6; r <= scanR; r += 4) {
+                for (int aIdx = -5; aIdx <= 5; ++aIdx) {
+                    const float off = float(aIdx) * 0.145f;
+                    const float c = std::cos(off), s = std::sin(off);
+                    const float rx = dirX * c - dirY * s;
+                    const float ry = dirX * s + dirY * c;
+                    const int sx = x + int(std::lround(rx * float(r)));
+                    const int sy = y + int(std::lround(ry * float(r)));
+                    if (!planetoid_.grid.inBounds(sx, sy)) continue;
+                    const auto* q = particles_.get(planetoid_.grid.at(sx, sy));
+                    if (q && isConductor(q->material)) {
+                        const float score = float(r) * (1.0f + std::abs(off) * 0.5f);
+                        if (score < bestScore) {
+                            bestScore = score;
+                            bestTX = float(sx);
+                            bestTY = float(sy);
+                            foundCond = true;
+                        }
+                    }
+                }
+            }
+            if (foundCond) {
+                const float dx = bestTX - float(x), dy = bestTY - float(y);
+                const float d = std::max(1.0f, std::hypot(dx, dy));
+                dirX = dx / d; dirY = dy / d;
+                boltLen = std::max(boltLen, d + 4.0f);
+            } else {
+                const float jitter = randF(-0.24f, 0.24f);
+                const float c = std::cos(jitter), s = std::sin(jitter);
+                const float nx = dirX * c - dirY * s;
+                const float ny = dirX * s + dirY * c;
+                dirX = nx; dirY = ny;
+            }
+        }
+        if (!hasDir) {
+            // Zero-G space: aim toward nearest non-gas matter within reach, or random 360 deg heading.
+            const float ang = randF(0.0f, 2.0f * std::numbers::pi_v<float>);
+            dirX = std::cos(ang); dirY = std::sin(ang);
+            float bestD2 = len * len;
+            for (int aIdx = 0; aIdx < 24; ++aIdx) {
+                const float a = (2.0f * std::numbers::pi_v<float> * float(aIdx)) / 24.0f;
+                const float ax = std::cos(a), ay = std::sin(a);
+                for (int r = 8; r <= int(len); r += 6) {
+                    const int sx = x + int(std::lround(ax * float(r)));
+                    const int sy = y + int(std::lround(ay * float(r)));
+                    if (!planetoid_.grid.inBounds(sx, sy)) break;
+                    const auto* q = particles_.get(planetoid_.grid.at(sx, sy));
+                    if (q && !isFreeGas(*q) && q->material != Material::Lightning) {
+                        const float d2 = float(r * r);
+                        if (d2 < bestD2) { bestD2 = d2; dirX = ax; dirY = ay; }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    LightningBolt bolt;
+    bolt.intensity = std::clamp(intensity, 0.1f, 2.0f);
+    bolt.leaderSteps = miniArc ? 2 : std::clamp(3 + int(boltLen / 50.0f), 3, 5);
+    bolt.maxAge = miniArc ? 7 : (bolt.leaderSteps + 10);
+
+    // Helper: build a jagged polyline branch and optionally spawn sub-branches recursively.
+    auto buildBranch = [&](auto&& self, float sx, float sy, float bx, float by,
+                           float branchLen, std::uint8_t depth, int startStep) -> void {
+        const float segLen = miniArc ? randF(2.5f, 4.0f)
+                           : (depth == 0) ? randF(4.8f, 7.2f)
+                           : (depth == 1) ? randF(4.0f, 6.2f)
+                                          : randF(3.2f, 4.8f);
+        const int numSegs = std::clamp(int(std::round(branchLen / segLen)), 2, 26);
+        const float goalX = sx + bx * branchLen;
+        const float goalY = sy + by * branchLen;
+        float cx = sx, cy = sy;
+        float zigSign = (rng_() & 1U) ? 1.0f : -1.0f;
+        int forksMade = 0;
+        const int maxForks = miniArc ? (depth == 0 ? 1 : 0)
+                           : (depth == 0) ? std::clamp(2 + int(branchLen / 28.0f), 2, 5)
+                           : (depth == 1) ? 2 : 0;
+
+        for (int i = 0; i < numSegs; ++i) {
+            const float tNext = float(i + 1) / float(numSegs);
+            const float remX = goalX - cx, remY = goalY - cy;
+            const float remD = std::max(1.0f, std::hypot(remX, remY));
+            const float stepD = remD / float(numSegs - i);
+            const float hx = remX / remD, hy = remY / remD;
+            const float px = -hy, py = hx; // perpendicular
+
+            // Sharp alternating zigzag kinks (tapering off at final tip so main bolt hits target cleanly)
+            const float kinkScale = (i + 1 == numSegs) ? 0.15f : 1.0f;
+            const float amp = (miniArc ? randF(0.9f, 2.0f) : ((depth == 0) ? randF(2.2f, 5.2f) : randF(1.6f, 3.8f))) * kinkScale;
+            if ((rng_() % 100U) < 68U) zigSign = -zigSign;
+            const float nx = cx + hx * stepD + px * (zigSign * amp);
+            const float ny = cy + hy * stepD + py * (zigSign * amp);
+
+            const int stepIdx = std::clamp(
+                startStep + int(std::floor(tNext * float(bolt.leaderSteps - startStep) * 0.99f)),
+                startStep, bolt.leaderSteps - 1);
+            bolt.segments.push_back({cx, cy, nx, ny, depth, static_cast<std::uint8_t>(stepIdx), true});
+
+            // Spawn forks off interior vertices
+            if (depth < 2 && forksMade < maxForks && i >= 1 && i < numSegs - 1) {
+                const float fracAlong = float(i) / float(numSegs);
+                const unsigned forkChance = (depth == 0) ? 38U : 32U;
+                if (fracAlong >= 0.15f && fracAlong <= 0.82f && (rng_() % 100U) < forkChance) {
+                    const float side = (forksMade & 1) ? 1.0f : -1.0f;
+                    const float forkAng = side * randF(0.42f, 0.85f);
+                    const float fc = std::cos(forkAng), fs = std::sin(forkAng);
+                    const float fdx = hx * fc - hy * fs;
+                    const float fdy = hx * fs + hy * fc;
+                    const float fLen = miniArc ? randF(4.0f, 7.0f)
+                        : (depth == 0)
+                        ? std::max(10.0f, branchLen * (1.0f - fracAlong) * randF(0.38f, 0.65f))
+                        : randF(7.0f, 15.0f);
+                    self(self, nx, ny, fdx, fdy, fLen, static_cast<std::uint8_t>(depth + 1), stepIdx);
+                    ++forksMade;
+                }
+            }
+            cx = nx; cy = ny;
+        }
+    };
+
+    buildBranch(buildBranch, float(x) + 0.5f, float(y) + 0.5f, dirX, dirY, boltLen, 0, 0);
+    lightningBolts_.push_back(std::move(bolt));
+    ++visualRevision_;
+    return true;
+}
+
+void Simulation::updateLightning() {
+    if (lightningBolts_.empty() && lightningHandles_.empty()) return;
+
+    // 1. Advance stepped-leader bolts from source -> tips, rasterizing Material::Lightning pixels
+    //    and applying heat + pressure + fulgurite + atmosphere-checked ignition on matter contact!
+    for (auto& bolt : lightningBolts_) {
+        if (bolt.age < bolt.leaderSteps) {
+            bool mainStruck = false;
+            for (auto& seg : bolt.segments) {
+                if (!seg.active || int(seg.step) != bolt.age) continue;
+                const float dx = seg.x1 - seg.x0, dy = seg.y1 - seg.y0;
+                const int steps = std::max(1, int(std::ceil(std::max(std::abs(dx), std::abs(dy)))));
+                int penetrated = 0;
+                for (int s = 0; s <= steps; ++s) {
+                    const float u = float(s) / float(steps);
+                    const int px = int(std::floor(seg.x0 + dx * u));
+                    const int py = int(std::floor(seg.y0 + dy * u));
+                    if (!planetoid_.grid.inBounds(px, py)) break;
+
+                    const ParticleHandle occ = planetoid_.grid.at(px, py);
+                    if (occ) {
+                        auto* q = particles_.get(occ);
+                        if (q && q->material == Material::Lightning) continue;
+                        if (q && !isFreeGas(*q)) {
+                            const bool isMini = (bolt.leaderSteps <= 2);
+                            const float inten = bolt.intensity;
+                            // Matter strike: intense heat (wakes & auto-ignites flammables in O2!)
+                            // + thunderclap pressure + Sand -> Glass fulgurite!
+                            if (q->material != Material::Cryolite) {
+                                const float baseT = isMini ? 380.0f : (seg.depth == 0 ? 850.0f : 420.0f);
+                                const float addT = baseT * (0.45f + 0.55f * inten);
+                                q->temperature = std::min(MaxTemperature, q->temperature + addT);
+                                planetoid_.grid.markThermalDirty(px, py, q->owner);
+                                planetoid_.grid.disturb(px, py, q->owner);
+                            }
+                            if (!isMini && q->material == Material::Sand && q->lifeId == 0 && (rng_() % 100U) < static_cast<unsigned>(45.0f * inten)) {
+                                q->material = Material::Glass;
+                                q->mass = defaultParticleMass(Material::Glass);
+                                planetoid_.grid.layer(q->owner).replace(q->local.x, q->local.y, occ, Material::Glass);
+                                planetoid_.grid.disturb(px, py, q->owner);
+                            }
+                            const float splashHeat = (isMini ? 110.0f : ((seg.depth == 0) ? 280.0f : 140.0f)) * (0.40f + 0.60f * inten);
+                            for (int ndy = -1; ndy <= 1; ++ndy) {
+                                for (int ndx = -1; ndx <= 1; ++ndx) {
+                                    if (ndx == 0 && ndy == 0) continue;
+                                    const int nx = px + ndx, ny = py + ndy;
+                                    if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                                    if (auto* nq = particles_.get(planetoid_.grid.at(nx, ny));
+                                        nq && nq->material != Material::Cryolite && nq->material != Material::Lightning) {
+                                        nq->temperature = std::min(MaxTemperature, nq->temperature + splashHeat);
+                                        planetoid_.grid.markThermalDirty(nx, ny, nq->owner);
+                                        planetoid_.grid.disturb(nx, ny, nq->owner);
+                                    }
+                                }
+                            }
+                            const float blastP = (isMini ? 6.0f : ((seg.depth == 0) ? 34.0f : 14.0f)) * (inten * inten * 0.7f + inten * 0.3f);
+                            pressure_.addPressure(px, py, blastP);
+                            if (seg.depth == 0) {
+                                if (!isMini) {
+                                    const float velMag = 8.0f * inten * inten;
+                                    for (int ndy = -1; ndy <= 1; ++ndy) {
+                                        for (int ndx = -1; ndx <= 1; ++ndx) {
+                                            if (ndx == 0 && ndy == 0) continue;
+                                            const float inv = 1.0f / std::hypot(float(ndx), float(ndy));
+                                            pressure_.addVelocity(px + ndx * PressureGrid::CellSize,
+                                                                  py + ndy * PressureGrid::CellSize,
+                                                                  float(ndx) * inv * velMag, float(ndy) * inv * velMag);
+                                        }
+                                    }
+                                }
+                                if (!bolt.hasImpact) {
+                                    bolt.hasImpact = true;
+                                    bolt.impactX = float(px) + 0.5f;
+                                    bolt.impactY = float(py) + 0.5f;
+                                }
+                                mainStruck = true;
+                            }
+                            thermalActive_ = true;
+                            ++thermalRevision_;
+                            if (++penetrated >= 2) {
+                                seg.x1 = float(px) + 0.5f;
+                                seg.y1 = float(py) + 0.5f;
+                                break;
+                            }
+                            continue;
+                        }
+                        if (q && isFreeGas(*q)) displaceFreeGasAt(px, py, Material::Lightning);
+                    }
+                    if (!planetoid_.grid.at(px, py) && spawn(Material::Lightning, px, py)) {
+                        if (auto* lp = particles_.get(planetoid_.grid.at(px, py))) {
+                            lp->aux0 = seg.depth;
+                            lp->countdown = (seg.depth == 0) ? (8 + int(rng_() % 4U)) : (5 + int(rng_() % 4U));
+                        }
+                    }
+                }
+            }
+            if (mainStruck) {
+                for (auto& seg : bolt.segments) {
+                    if (seg.depth == 0 && int(seg.step) > bolt.age) seg.active = false;
+                }
+            }
+        }
+        ++bolt.age;
+    }
+    std::erase_if(lightningBolts_, [](const LightningBolt& b) { return b.age >= b.maxAge; });
+
+    // 2. Count down Material::Lightning pixels and decay cleanly into nothing!
+    if (!lightningHandles_.empty()) {
+        bool prune = false;
+        const std::size_t count = lightningHandles_.size();
+        for (std::size_t i = 0; i < count; ++i) {
+            const ParticleHandle h = lightningHandles_[i];
+            auto* p = particles_.get(h);
+            if (!p || !p->alive || p->material != Material::Lightning) {
+                prune = true;
+                continue;
+            }
+            if (--p->countdown <= 0) {
+                eraseAt(p->x(), p->y());
+                prune = true;
+                ++visualRevision_;
+            }
+        }
+        if (prune) {
+            std::erase_if(lightningHandles_, [&](ParticleHandle h) {
+                const auto* p = particles_.get(h);
+                return !p || !p->alive || p->material != Material::Lightning;
+            });
+        }
+    }
+}
+
 void Simulation::updateStrangelets() {
     if (strangeletHandles_.empty()) return;
     static constexpr float TargetDensity = 1000.0f;
@@ -2585,6 +3262,14 @@ void Simulation::updateStrangelets() {
             scheduleUnfused(nh, *q);
             newlyConverted.push_back(nh);
             ++visualRevision_;
+            const std::uint64_t sBid = exclusiveBodyAt(nx, ny);
+            const auto stIt = (sBid != 0ULL) ? bodyHistoryState_.find(sBid) : bodyHistoryState_.end();
+            const bool alreadyConsumed = (stIt != bodyHistoryState_.end() && stIt->second.strangeletConsumed);
+            if (!alreadyConsumed) {
+                recordHistory(sBid, HistoryCategory::Hazard, "strangelet",
+                              "Strangelet outbreak converting matter", float(nx), float(ny),
+                              400, "Strangelet outbreak");
+            }
 
             // Release a moderately high-energy photon (green to near-UV: 340..540 nm).
             if (settings_.radiationEnabled) {
@@ -3552,6 +4237,12 @@ void Simulation::updateSingularities() {
                     planetoid_.grid.layer(q->owner).replace(q->local.x, q->local.y, ph, Material::Spaghetti);
                     scheduleUnfused(ph, *q);
                     ++visualRevision_;
+                    const std::uint64_t vicBody = (q->body != 0 && q->body != g.body) ? q->body : exclusiveBodyAt(px, py);
+                    if (vicBody != 0 && vicBody != g.body) {
+                        recordHistory(vicBody, HistoryCategory::Hazard, "blackhole",
+                                      "Black hole tidal interaction", float(px), float(py),
+                                      240, "Black hole interaction");
+                    }
                 }
                 if (q->solidGroup != 0) continue;
                 const float dx = g.origin().x - (float(px) + 0.5f);
@@ -3928,6 +4619,9 @@ void Simulation::step() {
 
     if (!chroniteHandles_.empty()) refreshChroniteFields();
     if (!brimstoneHandles_.empty()) updateBrimstone();
+    if (!plutoniumHandles_.empty()) updatePlutonium();
+    if (!neutroniumHandles_.empty()) updateNeutronium();
+    if (!lightningBolts_.empty() || !lightningHandles_.empty()) updateLightning();
     if (!explosiveFlashes_.empty()) {
         for (auto& f : explosiveFlashes_) ++f.age;
         std::erase_if(explosiveFlashes_, [](const ExplosiveFlash& f) { return f.age >= f.maxAge; });
@@ -3940,6 +4634,7 @@ void Simulation::step() {
     if (!organisms_.empty()) timed(TimingCategory::Life, [&]{ updateLife(); });
     if (!animals_.empty()) timed(TimingCategory::Life, [&]{ updateAnimals(); });
     if ((tickCount_ % BodyLifeSampleInterval) == 0ULL) recordBodyLifeHistory();
+    if ((tickCount_ % 60ULL) == 0ULL) updatePlanetaryHistory();
     if (!membranes_.empty() || hasMembraneLiquid_) updateMembranes();
     if (!debrisSteps_.empty()) timed(TimingCategory::Debris,[&]{ moveDebris(); });
     const bool ownersDue = (particleCount() > 120000) ? ((tickCount_ % 3ULL) == 0ULL)

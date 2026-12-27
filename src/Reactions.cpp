@@ -664,6 +664,7 @@ const std::array<ReactionRule, RxCount>& makeReactionTable() {
         t[RxAcidClay]      = makeAcidRule(RxAcidClay,      "Acid + Clay -> Sand/CO2",      Material::Clay,      Material::Sand,   Material::CO2,       65, 50, 15.0f);
         t[RxAcidSoil]      = makeAcidRule(RxAcidSoil,      "Acid + Soil -> CO2/Water",     Material::Soil,      Material::CO2,    Material::Water,     50, 65, 20.0f);
         t[RxAcidSlurry]    = makeAcidRule(RxAcidSlurry,    "Acid + Slurry -> CO2/Water",   Material::Slurry,    Material::CO2,    Material::Water,     50, 65, 20.0f);
+        t[RxAcidLimestone] = makeAcidRule(RxAcidLimestone, "Acid + Limestone -> CO2/Water",Material::Limestone, Material::CO2,    Material::Water,     75, 80, 20.0f);
         t[RxAcidIce]       = makeAcidRule(RxAcidIce,       "Acid + Ice -> Water",          Material::Ice,       Material::Water,  Material{},         100, 95, 20.0f);
         t[RxAcidOil]       = makeAcidRule(RxAcidOil,       "Acid + Oil -> Carbon/Smoke",   Material::Oil,       Material::Carbon, Material::Smoke,     60, 50, 20.0f);
 
@@ -940,6 +941,23 @@ const std::array<ReactionRule, RxCount>& makeReactionTable() {
         };
 
         // --- Volcanic outgassing & hydrothermal reactions ---
+        // Standalone Limestone thermal calcination (>= 825 C): decomposes into CO2 (65%) or Sand (35%)
+        // with a gentle pressure puff, acting as a geological CO2 battery under impacts/volcanism!
+        t[RxLimestoneCalcine] = ReactionRule{
+            .id = RxLimestoneCalcine,
+            .name = "Limestone thermal calcination (>=825 C -> CO2/Sand)",
+            .primary = Material::Limestone,
+            .minTemp = 825.0f,
+            .chancePerMille = 35,
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::Transform,
+                .matA = Material::CO2,
+                .matB = Material::Sand,
+                .matAChance = 65,
+                .pressurePulse = 1.5f,
+                .detachFused = true,
+            },
+        };
         // Carbonate thermal decomposition: hot Lava + Limestone -> CO2 + volatile eruption pulse
         t[RxVolcanicLimestoneCO2] = ReactionRule{
             .id = RxVolcanicLimestoneCO2,
@@ -1190,7 +1208,8 @@ const ReactionRule* reactionById(int id) {
 }
 
 bool materialHasActiveReactions(Material m) {
-    if (m == Material::Sponge || isSeedMaterial(m) || m == Material::Rot) return true;
+    if (m == Material::Sponge || m == Material::Quartz || m == Material::Water || m == Material::Steam ||
+        isSeedMaterial(m) || m == Material::Rot) return true;
     const int slot = materialId(m) + MatIndexOffset;
     if (slot < 0 || slot >= MatIndexSpan) return false;
     return activeRuleIndex()[static_cast<std::size_t>(slot)].count > 0;
@@ -1608,6 +1627,89 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
         return false;
     }
 
+    // 1b2. Quartz piezoelectric sparking: under high pressure (|p| >= 12), emits a tiny crackling
+    //      Lightning mini-arc into adjacent open/gas space (can ignite flammable gases, Fuse, or Nitroglycerin!).
+    if (particle.material == Material::Quartz) {
+        const int px = particle.x(), py = particle.y();
+        const float pMag = std::abs(pressure_.sample(px, py).p);
+        if (pMag >= 12.0f) {
+            const unsigned sparkPct = static_cast<unsigned>(std::clamp(int((pMag - 10.0f) * 0.45f), 3, 14));
+            if ((rng_() % 100U) < sparkPct && lightningBolts_.size() < 48) {
+                constexpr Cell dirs[4] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                const std::size_t start = rng_() % 4U;
+                for (std::size_t i = 0; i < 4U; ++i) {
+                    const Cell d = dirs[(start + i) % 4U];
+                    const int nx = px + d.x, ny = py + d.y;
+                    if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                    const ParticleHandle occ = planetoid_.grid.at(nx, ny);
+                    if (occ) {
+                        const auto* oq = particles_.get(occ);
+                        if (!oq || !isFreeGas(*oq)) continue;
+                    }
+                    const float tx = float(nx) + float(d.x) * (7.0f + float(rng_() % 5U));
+                    const float ty = float(ny) + float(d.y) * (7.0f + float(rng_() % 5U));
+                    spawnLightningBolt(nx, ny, 0, tx, ty);
+                    break;
+                }
+            }
+        }
+        return false;
+    }
+
+    // 1b3. Gentle surface Water evaporation -> Fog (humidity-capped) & cooling Steam -> Fog billowing!
+    if (particle.material == Material::Water && particle.temperature >= 14.0f && particle.temperature < 99.0f &&
+        ((tickCount_ + static_cast<std::uint64_t>(handle)) & 63U) == 0U) {
+        const int px = particle.x(), py = particle.y();
+        // Only exposed surface Water touching an actual non-Fog gas atmosphere evaporates gently into Fog.
+        bool exposed = false;
+        for (Cell d : {Cell{1,0}, Cell{-1,0}, Cell{0,1}, Cell{0,-1}}) {
+            const int nx = px + d.x, ny = py + d.y;
+            if (!planetoid_.grid.inBounds(nx, ny)) continue;
+            const ParticleHandle nh = planetoid_.grid.at(nx, ny);
+            if (!nh) continue;
+            if (const auto* nq = particles_.get(nh); nq && isFreeGas(*nq) && nq->material != Material::Fog) {
+                exposed = true; break;
+            }
+        }
+        if (exposed) {
+            // Very gentle evaporation scaled by warmth, strictly capped by local Fog humidity.
+            const unsigned evapChance = static_cast<unsigned>(std::clamp(int((particle.temperature - 10.0f) * 0.45f), 2, 32));
+            if ((rng_() % 10000U) < evapChance) {
+                int nearFog = 0;
+                for (int dy = -6; dy <= 6 && nearFog < 3; dy += 2) {
+                    for (int dx = -6; dx <= 6 && nearFog < 3; dx += 2) {
+                        const int nx = px + dx, ny = py + dy;
+                        if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                        if (const auto* nq = particles_.get(planetoid_.grid.at(nx, ny)); nq && nq->material == Material::Fog)
+                            ++nearFog;
+                    }
+                }
+                if (nearFog < 3) {
+                    particle.material = Material::Fog;
+                    particle.mass = defaultParticleMass(Material::Fog);
+                    initGasState(particle);
+                    planetoid_.grid.layer(particle.owner).replace(particle.local.x, particle.local.y, handle, Material::Fog);
+                    planetoid_.grid.disturb(px, py, particle.owner);
+                    ++visualRevision_;
+                    return true;
+                }
+            }
+        }
+    } else if (particle.material == Material::Steam && particle.temperature >= 100.0f && particle.temperature <= 114.0f &&
+               ((tickCount_ + static_cast<std::uint64_t>(handle)) & 15U) == 0U) {
+        if ((rng_() % 1000U) < 14U) {
+            const int px = particle.x(), py = particle.y();
+            particle.material = Material::Fog;
+            particle.mass = defaultParticleMass(Material::Fog);
+            particle.temperature = 92.0f;
+            initGasState(particle);
+            planetoid_.grid.layer(particle.owner).replace(particle.local.x, particle.local.y, handle, Material::Fog);
+            planetoid_.grid.disturb(px, py, particle.owner);
+            ++visualRevision_;
+            return true;
+        }
+    }
+
     // 1c. Non-living Leaf/Petal/Fungus/Wood decays -> Rot; Rot decomposes -> Soil; Seeds/Spores germinate or rot if crowded!
     if ((particle.material == Material::Leaf || particle.material == Material::Fungus ||
          particle.material == Material::BlackPetal || particle.material == Material::WhitePetal ||
@@ -1615,17 +1717,91 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
         particle.lifeId == 0 && particle.pendingReaction < 0) {
         particle.pendingReaction = RxLeafRot;
         particle.countdown = (particle.material == Material::Spaghetti)
-            ? (1200 + int(rng_() % 1201U))
-            : (600 + int(rng_() % 601U));
+            ? (1000 + int(rng_() % 901U))
+            : (220 + int(rng_() % 241U));
     } else if (particle.material == Material::Wood && particle.lifeId == 0 && particle.pendingReaction < 0) {
-        // Dead wood decays much more slowly than leaves (~3600-6600 ticks) before turning into Rot.
+        // Dead wood decays more slowly than leaves (~2200-4000 ticks) before turning into Rot.
         particle.pendingReaction = RxLeafRot;
-        particle.countdown = 3600 + int(rng_() % 3001U);
+        particle.countdown = 2200 + int(rng_() % 1801U);
     } else if (particle.material == Material::Rot && particle.pendingReaction < 0) {
         particle.pendingReaction = RxRotToSoil;
-        particle.countdown = 900 + int(rng_() % 701U);
+        particle.countdown = 450 + int(rng_() % 401U);
         return false;
-    } else if ((particle.material == Material::MethanSpore || particle.material == Material::ThermoSpore ||
+    }
+    // 0.33.2 Crowded-seed senescence: ONLY on a planetoid (owner >= 0) AND when >= 2 other seeds
+    // of the exact same type sit within 5 px! Isolated dormant seeds in soil or space NEVER decay.
+    if (isSeedMaterial(particle.material) && particle.lifeId == 0 && particle.owner >= 0 &&
+        ((tickCount_ + static_cast<std::uint64_t>(handle)) & 63U) == 0U) {
+        const int sx = particle.x(), sy = particle.y();
+        int sameNear = 0;
+        for (int dy = -5; dy <= 5 && sameNear < 2; ++dy) {
+            for (int dx = -5; dx <= 5 && sameNear < 2; ++dx) {
+                if ((dx == 0 && dy == 0) || dx * dx + dy * dy > 25) continue;
+                const int nx = sx + dx, ny = sy + dy;
+                if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                const auto* nq = particles_.get(planetoid_.grid.at(nx, ny));
+                if (nq && nq->lifeId == 0 && nq->material == particle.material) ++sameNear;
+            }
+        }
+        if (sameNear >= 2 && (rng_() % 28U) == 0U) {
+            const Material decayed = ((rng_() % 10U) < 7U) ? Material::Soil : Material::Rot;
+            seedOrigins_.erase(handle);
+            particle.material = decayed;
+            particle.mass = defaultParticleMass(decayed);
+            particle.aux0 = particle.aux1 = 0;
+            planetoid_.grid.layer(particle.owner).replace(particle.local.x, particle.local.y, handle, decayed);
+            planetoid_.grid.disturb(sx, sy, particle.owner);
+            ++visualRevision_;
+            return true;
+        }
+    }
+    // 0.35.2 Shallowly buried seeds slowly push/swap upward through 1-3 px of loose powder to reach
+    // the surface (or Water for KelpSeed) so they don't get permanently trapped just under the soil!
+    if (isSeedMaterial(particle.material) && particle.lifeId == 0 && particle.solidGroup == 0 &&
+        particle.owner >= 0 && particle.material != Material::CoreSpore &&
+        particle.material != Material::BurrowerEgg &&
+        ((tickCount_ + static_cast<std::uint64_t>(handle)) % 48U) == 0U) {
+        const int sx = particle.x(), sy = particle.y();
+        const FieldSample g = gravityAt(float(sx) + 0.5f, float(sy) + 0.5f);
+        if (g.strength > 0.01f) {
+            const float gm = std::max(1e-4f, std::hypot(g.x, g.y));
+            const int ux = std::clamp(int(std::lround(-g.x / gm)), -1, 1);
+            const int uy = std::clamp(int(std::lround(-g.y / gm)), -1, 1);
+            if (ux != 0 || uy != 0) {
+                const int ax = sx + ux, ay = sy + uy;
+                if (planetoid_.grid.inBounds(ax, ay)) {
+                    const ParticleHandle ah = planetoid_.grid.at(ax, ay);
+                    const auto* aq = ah ? particles_.get(ah) : nullptr;
+                    if (aq && aq->lifeId == 0 && aq->solidGroup == 0 && aq->membraneId == 0 &&
+                        !isSolid(aq->material) && !isLiquid(aq->material) && !isGas(aq->material) &&
+                        !isSeedMaterial(aq->material)) {
+                        const bool wantWater = (particle.material == Material::KelpSeed);
+                        bool openAbove = false;
+                        for (int step = 2; step <= 4; ++step) {
+                            const int ex = sx + ux * step, ey = sy + uy * step;
+                            if (!planetoid_.grid.inBounds(ex, ey)) break;
+                            const ParticleHandle eh = planetoid_.grid.at(ex, ey);
+                            if (!eh) { if (!wantWater) openAbove = true; break; }
+                            const auto* eq = particles_.get(eh);
+                            if (!eq) break;
+                            if (wantWater && (eq->material == Material::Water || eq->material == Material::Brine)) {
+                                openAbove = true; break;
+                            }
+                            if (!wantWater && isFreeGas(*eq)) { openAbove = true; break; }
+                            if (isSolid(eq->material) || eq->solidGroup != 0) break;
+                        }
+                        if (openAbove && (rng_() % 3U) == 0U) {
+                            swapParticles(handle, ah);
+                            planetoid_.grid.disturb(ax, ay, particle.owner);
+                            ++visualRevision_;
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if ((particle.material == Material::MethanSpore || particle.material == Material::ThermoSpore ||
                 particle.material == Material::SerpSpore   || particle.material == Material::CarbSpore ||
                 particle.material == Material::CryoSpore   || particle.material == Material::BurrowerEgg ||
                 particle.material == Material::VineSeed    || particle.material == Material::CoreSpore ||
@@ -1732,7 +1908,7 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
                         return isFreeGas(q) || (m == Material::PurpleFlowerSeed &&
                                                 (q.material == Material::LiquidAmmonia || q.material == Material::SolidAmmonia));
                     });
-                    const bool crowded = hasNear(2, [](const Particle& q) {
+                    const bool crowded = hasNear(4, [](const Particle& q) {
                         const auto sp = static_cast<SpeciesId>(q.lifeSpecies);
                         return q.lifeId != 0 && (sp == SpeciesId::BlackDaisy || sp == SpeciesId::WhiteDaisy || isRainbowFlower(sp));
                     });
@@ -1742,7 +1918,7 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
                     envOk = hasAtmo && !crowded && foodOk;
                 } else if (m == Material::PodSeed) {
                     const bool hasAtmo = hasNear(12, [](const Particle& q) { return isFreeGas(q); });
-                    const bool crowded = hasNear(3, [](const Particle& q) {
+                    const bool crowded = hasNear(5, [](const Particle& q) {
                         return q.lifeId != 0 && static_cast<SpeciesId>(q.lifeSpecies) == SpeciesId::PitcherPod;
                     });
                     envOk = hasAtmo && !crowded;
@@ -1949,36 +2125,43 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
                 }
                 return false;
             }
-            // Tree seeds require NO Wood within 2 px; Kelp seeds require NO living Kelp within 2 px!
-            if (isTree || isKelp) {
+            // Tree seeds require NO living Tree within 5 px; Kelp & Grass seeds require NO same-species life within 2 px!
+            const bool isGrass = (particle.material == Material::GrassSeed);
+            if (isTree || isKelp || isGrass) {
+                const int rad = isTree ? 5 : 2;
+                const int r2 = rad * rad;
                 bool tooClose = false;
-                for (int dy = -2; dy <= 2 && !tooClose; ++dy) {
-                    for (int dx = -2; dx <= 2 && !tooClose; ++dx) {
-                        if (dx * dx + dy * dy > 4) continue;
+                for (int dy = -rad; dy <= rad && !tooClose; ++dy) {
+                    for (int dx = -rad; dx <= rad && !tooClose; ++dx) {
+                        if (dx * dx + dy * dy > r2) continue;
                         const int nx = px + dx, ny = py + dy;
                         if (!planetoid_.grid.inBounds(nx, ny)) continue;
                         const auto* q = particles_.get(planetoid_.grid.at(nx, ny));
-                        if (!q) continue;
-                        if (isTree && q->lifeId != 0 && static_cast<SpeciesId>(q->lifeSpecies) == SpeciesId::Tree) tooClose = true;
-                        if (isKelp && q->lifeId != 0 && static_cast<SpeciesId>(q->lifeSpecies) == SpeciesId::Kelp) tooClose = true;
+                        if (!q || q->lifeId == 0) continue;
+                        const auto sp = static_cast<SpeciesId>(q->lifeSpecies);
+                        if (isTree && sp == SpeciesId::Tree) tooClose = true;
+                        if (isKelp && sp == SpeciesId::Kelp) tooClose = true;
+                        if (isGrass && sp == SpeciesId::Grass) tooClose = true;
                     }
                 }
                 if (tooClose) {
                     particle.aux0 = 0;
-                    if (!isTree) {
+                    if (!isTree && !isGrass) {
                         if (++particle.aux1 >= 120) return rotSeed();
                         planetoid_.grid.layer(particle.owner).disturb(particle.local.x, particle.local.y);
                     }
                     return false;
                 }
             }
-            // Mushroom Spores, MossSeeds, and MoldSpores avoid sprouting directly adjacent (radius 1) to same-species life.
+            // Mushroom Spores (4 px), MossSeeds (4 px), and MoldSpores (2 px) space out from same-species life.
             if (isSpore || isMoss || isMold) {
                 const SpeciesId wantSp = isSpore ? SpeciesId::Mushroom : (isMoss ? SpeciesId::Moss : SpeciesId::Mold);
+                const int rad = isMold ? 2 : 4;
+                const int r2 = rad * rad;
                 bool nearSame = false;
-                for (int dy = -1; dy <= 1 && !nearSame; ++dy) {
-                    for (int dx = -1; dx <= 1 && !nearSame; ++dx) {
-                        if (dx == 0 && dy == 0) continue;
+                for (int dy = -rad; dy <= rad && !nearSame; ++dy) {
+                    for (int dx = -rad; dx <= rad && !nearSame; ++dx) {
+                        if (dx * dx + dy * dy > r2 || (dx == 0 && dy == 0)) continue;
                         const int nx = px + dx, ny = py + dy;
                         if (!planetoid_.grid.inBounds(nx, ny)) continue;
                         const auto* q = particles_.get(planetoid_.grid.at(nx, ny));

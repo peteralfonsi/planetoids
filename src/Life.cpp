@@ -162,6 +162,17 @@ int Simulation::recordEvolutionEvent(EvolutionEventKind kind, int wx, int wy,
     }
     const int idx = int(evolutionEvents_.size());
     evolutionEvents_.push_back(ev);
+    if (tickCount_ > 10ULL && ev.body != 0ULL) {
+        if (kind == EvolutionEventKind::Mutation && fromSp != SpeciesId::None && toSp != SpeciesId::None) {
+            recordHistory(ev.body, HistoryCategory::Life, "evo",
+                          std::string(speciesSpec(toSp).name) + " evolved from " + speciesSpec(fromSp).name,
+                          float(wx), float(wy));
+        } else if (kind == EvolutionEventKind::Abiogenesis && toSp != SpeciesId::None) {
+            recordHistory(ev.body, HistoryCategory::Life, "evo",
+                          std::string("Abiogenesis: ") + speciesSpec(toSp).name,
+                          float(wx), float(wy));
+        }
+    }
     return idx;
 }
 
@@ -323,12 +334,15 @@ std::optional<SeedInspectInfo> Simulation::inspectSeed(int x, int y) const {
         addCrit("Temp (-5..50 C)", p->temperature >= -5.0f && p->temperature <= 50.0f);
         addCrit("Near Soil/Clay/Rock", hasNear(2, [](const Particle& q) { return isGrassRootGround(q.material); }));
         addCrit("Atmo (O2/CO2)", hasNear(10, [](const Particle& q) { return q.material == Material::Oxygen || q.material == Material::CO2; }));
+        addCrit("No Grass (2 px)", !hasNear(2, [](const Particle& q) {
+            return q.lifeId != 0 && static_cast<SpeciesId>(q.lifeSpecies) == SpeciesId::Grass;
+        }));
     } else if (m == Material::TreeSeed) {
         info.targetSpecies = SpeciesId::Tree;
         addCrit("Temp (-30..50 C)", p->temperature >= -30.0f && p->temperature <= 50.0f);
         addCrit("Near Soil/Rock", hasNear(2, [](const Particle& q) { return isTreeGround(q.material); }));
         addCrit("Atmo (O2/CO2)", hasNear(12, [](const Particle& q) { return q.material == Material::Oxygen || q.material == Material::CO2; }));
-        addCrit("No Living Tree (2 px)", !hasNear(2, [](const Particle& q) {
+        addCrit("No Living Tree (5 px)", !hasNear(5, [](const Particle& q) {
             return q.lifeId != 0 && static_cast<SpeciesId>(q.lifeSpecies) == SpeciesId::Tree;
         }));
     } else if (m == Material::KelpSeed) {
@@ -342,16 +356,25 @@ std::optional<SeedInspectInfo> Simulation::inspectSeed(int x, int y) const {
         addCrit("Temp (-20..50 C)", p->temperature >= -20.0f && p->temperature <= 50.0f);
         addCrit("Near Soil/Rock", hasNear(2, [](const Particle& q) { return isTreeGround(q.material); }));
         addCrit("Atmo (O2/CO2)", hasNear(12, [](const Particle& q) { return q.material == Material::Oxygen || q.material == Material::CO2; }));
+        addCrit("No Mushroom (4 px)", !hasNear(4, [](const Particle& q) {
+            return q.lifeId != 0 && static_cast<SpeciesId>(q.lifeSpecies) == SpeciesId::Mushroom;
+        }));
     } else if (m == Material::MossSeed) {
         info.targetSpecies = SpeciesId::Moss;
         addCrit("Temp (-15..50 C)", p->temperature >= -15.0f && p->temperature <= 50.0f);
         addCrit("Near Soil/Rock", hasNear(2, [](const Particle& q) { return isTreeGround(q.material); }));
         addCrit("Atmo (O2/CO2)", hasNear(10, [](const Particle& q) { return q.material == Material::Oxygen || q.material == Material::CO2; }));
+        addCrit("No Moss (4 px)", !hasNear(4, [](const Particle& q) {
+            return q.lifeId != 0 && static_cast<SpeciesId>(q.lifeSpecies) == SpeciesId::Moss;
+        }));
     } else if (m == Material::MoldSpore) {
         info.targetSpecies = SpeciesId::Mold;
         addCrit("Temp (-50..80 C)", p->temperature >= -50.0f && p->temperature <= 80.0f);
         addCrit("Near Soil/Rock", hasNear(2, [](const Particle& q) { return isTreeGround(q.material); }));
         addCrit("Any atmosphere", hasNear(12, [](const Particle& q) { return isFreeGas(q); }));
+        addCrit("No Mold (2 px)", !hasNear(2, [](const Particle& q) {
+            return q.lifeId != 0 && static_cast<SpeciesId>(q.lifeSpecies) == SpeciesId::Mold;
+        }));
     } else if (m == Material::YeastSpore) {
         info.targetSpecies = SpeciesId::Yeast;
         addCrit("Temp (2..46 C)", p->temperature >= 2.0f && p->temperature <= 46.0f);
@@ -431,7 +454,7 @@ std::optional<SeedInspectInfo> Simulation::inspectSeed(int x, int y) const {
             addCrit("Near Soil/Rock", hasNear(2, [](const Particle& q) { return isTreeGround(q.material); }));
             addCrit("Any atmosphere", hasNear(12, [](const Particle& q) { return isFreeGas(q); }));
         }
-        addCrit("No Flower (2 px)", !hasNear(2, [](const Particle& q) {
+        addCrit("No Flower (4 px)", !hasNear(4, [](const Particle& q) {
             const auto sp = static_cast<SpeciesId>(q.lifeSpecies);
             return q.lifeId != 0 && (sp == SpeciesId::BlackDaisy || sp == SpeciesId::WhiteDaisy || isRainbowFlower(sp));
         }));
@@ -440,7 +463,7 @@ std::optional<SeedInspectInfo> Simulation::inspectSeed(int x, int y) const {
         addCrit("Temp (-15..60 C)", p->temperature >= -15.0f && p->temperature <= 60.0f);
         addCrit("Near Soil/Rock", hasNear(2, [](const Particle& q) { return isTreeGround(q.material); }));
         addCrit("Any atmosphere", hasNear(12, [](const Particle& q) { return isFreeGas(q); }));
-        addCrit("No PitcherPod (3 px)", !hasNear(3, [](const Particle& q) {
+        addCrit("No PitcherPod (5 px)", !hasNear(5, [](const Particle& q) {
             return q.lifeId != 0 && static_cast<SpeciesId>(q.lifeSpecies) == SpeciesId::PitcherPod;
         }));
     } else if (m == Material::FleshSeed) {
@@ -581,14 +604,40 @@ void Simulation::recordBodyLifeHistory() {
         vec.push_back(perGrid[gi]);
     }
 
-    // Check active germinated migrations for local extinction (0 living orgs AND 0 spores/seeds on toBody)
+    // Check active migrations (both germinated and pending ungerminated) for extinction or lost seeds!
     for (auto& ev : migrations_) {
-        if (!ev.germinated() || ev.extinct()) continue;
+        if (ev.extinct()) continue;
         int toIdx = -1;
         for (std::size_t gi = 0; gi < grids.size(); ++gi) {
             if (grids[gi].body == ev.toBody) { toIdx = int(gi); break; }
         }
-        if (toIdx < 0) continue;
+        if (toIdx < 0) {
+            // Destination body was destroyed or merged into another body!
+            ev.extinctTick = tickCount_;
+            ev.lastDeathTick = tickCount_;
+            ev.lastDeathCause = "World lost";
+            continue;
+        }
+        if (!ev.germinated()) {
+            // Expire pending (dashed) arrival if no live seed for (fromBody, toBody, species) remains.
+            if (tickCount_ > ev.arriveTick + 90ULL) {
+                bool stillHasSeed = false;
+                for (const auto& [sh, info] : seedOrigins_) {
+                    if (info.originBody != ev.fromBody || info.arrivedBody != ev.toBody) continue;
+                    const auto* sp = particles_.get(sh);
+                    if (sp && sp->alive && sp->lifeId == 0 && seedTargetSpecies(sp->material) == ev.species) {
+                        stillHasSeed = true;
+                        break;
+                    }
+                }
+                if (!stillHasSeed) {
+                    ev.extinctTick = tickCount_;
+                    ev.lastDeathTick = tickCount_;
+                    ev.lastDeathCause = "Seed lost";
+                }
+            }
+            continue;
+        }
         const auto spIdx = static_cast<std::size_t>(ev.species);
         if (spIdx < perGrid[toIdx].counts.size() && perGrid[toIdx].counts[spIdx] > 0) continue;
         // Zero living organisms on toBody — check if any dormant seeds/spores of this species remain on toBody!
@@ -680,6 +729,27 @@ void Simulation::killOrganism(Organism& org, bool stressDeath, const char* cause
         if (!p || p->lifeId != org.id) continue;
         p->lifeId = 0;
         p->lifeSpecies = 0;
+        if (org.species == SpeciesId::Plastivore && stressDeath && cause && std::strcmp(cause, "Starvation") == 0 &&
+            (rng_() % 3U) == 0U) {
+            // ~33% chance on starvation: go dormant in place as a PlastSpore for future Plastic/Soap cleanup!
+            const int px = p->x(), py = p->y();
+            if (p->solidGroup != 0) {
+                detachFromSolidGroup(h, *p);
+                scheduleUnfused(h, *p);
+            }
+            p->material = Material::PlastSpore;
+            p->mass = defaultParticleMass(Material::PlastSpore);
+            p->aux0 = p->aux1 = 0;
+            p->pendingReaction = RxNone;
+            p->countdown = -1;
+            p->vx = p->vy = 0.0f;
+            p->blockedTicks = 0;
+            planetoid_.grid.layer(p->owner).replace(p->local.x, p->local.y, h, Material::PlastSpore);
+            const std::uint64_t fromB = (org.originBody != 0) ? org.originBody : exclusiveBodyAt(px, py);
+            if (fromB != 0) seedOrigins_[h] = {fromB, tickCount_, 0, 0};
+            planetoid_.grid.disturb(px, py, p->owner);
+            continue;
+        }
         if (isMicrobe) {
             const int px = p->x(), py = p->y();
             if (p->solidGroup != 0) {
@@ -1163,7 +1233,25 @@ bool Simulation::growOrganismStep(Organism& org, bool consumeSubstrate) {
             org.mature = true;
             return false;
         }
-        const Cand pick = cands[rng_() % cands.size()];
+        // Soft repulsion: prefer canopy cells not touching another living organism.
+        std::vector<Cand> clearCands;
+        clearCands.reserve(cands.size());
+        for (const auto& c : cands) {
+            bool foreign = false;
+            for (int dy = -1; dy <= 1 && !foreign; ++dy) {
+                for (int dx = -1; dx <= 1 && !foreign; ++dx) {
+                    if (dx == 0 && dy == 0) continue;
+                    const int nx = c.x + dx, ny = c.y + dy;
+                    if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                    if (const auto* q = particles_.get(planetoid_.grid.at(nx, ny));
+                        q && q->lifeId != 0 && q->lifeId != org.id)
+                        foreign = true;
+                }
+            }
+            if (!foreign) clearCands.push_back(c);
+        }
+        const auto& pool = (!clearCands.empty() && clearCands.size() < cands.size() && (rng_() % 100U) < 85U) ? clearCands : cands;
+        const Cand pick = pool[rng_() % pool.size()];
         return addOrganismPixel(pick.x, pick.y, pick.mat, rootOwner);
     }
 
@@ -1386,7 +1474,25 @@ bool Simulation::growOrganismStep(Organism& org, bool consumeSubstrate) {
             org.mature = true;
             return false;
         }
-        const Cell pick = cands[rng_() % cands.size()];
+        // Soft repulsion: prefer cap cells not touching another living organism.
+        std::vector<Cell> clearCands;
+        clearCands.reserve(cands.size());
+        for (const auto& c : cands) {
+            bool foreign = false;
+            for (int dy = -1; dy <= 1 && !foreign; ++dy) {
+                for (int dx = -1; dx <= 1 && !foreign; ++dx) {
+                    if (dx == 0 && dy == 0) continue;
+                    const int nx = c.x + dx, ny = c.y + dy;
+                    if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                    if (const auto* q = particles_.get(planetoid_.grid.at(nx, ny));
+                        q && q->lifeId != 0 && q->lifeId != org.id)
+                        foreign = true;
+                }
+            }
+            if (!foreign) clearCands.push_back(c);
+        }
+        const auto& pool = (!clearCands.empty() && clearCands.size() < cands.size() && (rng_() % 100U) < 85U) ? clearCands : cands;
+        const Cell pick = pool[rng_() % pool.size()];
         return addOrganismPixel(pick.x, pick.y, Material::Fungus, rootOwner, false, 1, org.colorVariant);
     }
 
@@ -1719,6 +1825,7 @@ bool Simulation::growOrganismStep(Organism& org, bool consumeSubstrate) {
         if (!root || !neck) return false;
         const int rx = root->x(), ry = root->y();
         const int nx0 = neck->x(), ny0 = neck->y();
+        const int rootOwner = root->owner;
         float ux = 0.0f, uy = -1.0f;
         const FieldSample g = gravityAt(float(rx) + 0.5f, float(ry) + 0.5f);
         if (g.strength > 0.0f) {
@@ -1728,18 +1835,109 @@ bool Simulation::growOrganismStep(Organism& org, bool consumeSubstrate) {
         }
         const float tx = -uy, ty = ux;
 
+        auto extendStringStep = [&]() -> bool {
+            if (int(org.balloonString.size()) >= org.maxHeight) return false;
+            if (consumeSubstrate) {
+                if (org.growthFuel == 0) {
+                    if (!consumeRootSubstrate(org)) return false;
+                    org.growthFuel = 4;
+                }
+                --org.growthFuel;
+            }
+            const int stepX = std::clamp(int(std::lround(ux)), -1, 1);
+            const int stepY = std::clamp(int(std::lround(uy)), -1, 1);
+            if (stepX == 0 && stepY == 0) return false;
+            const int oldRootX = rx, oldRootY = ry;
+            if (!tryShiftBalloon(org, stepX, stepY)) return false;
+            if (!planetoid_.grid.inBounds(oldRootX, oldRootY)) return true;
+            if (const ParticleHandle occ = planetoid_.grid.at(oldRootX, oldRootY)) {
+                const auto* oq = particles_.get(occ);
+                if (oq && isFreeGas(*oq)) {
+                    displaceFreeGasAt(oldRootX, oldRootY, Material::Plastic);
+                    if (planetoid_.grid.at(oldRootX, oldRootY)) eraseAt(oldRootX, oldRootY);
+                }
+            }
+            if (!planetoid_.grid.at(oldRootX, oldRootY) && spawn(Material::Plastic, oldRootX, oldRootY)) {
+                const ParticleHandle sh = planetoid_.grid.at(oldRootX, oldRootY);
+                if (auto* sp = particles_.get(sh)) {
+                    if (sp->owner != rootOwner) planetoid_.grid.transfer(*sp, sh, rootOwner);
+                    sp->lifeId = org.id;
+                    sp->lifeSpecies = static_cast<std::uint8_t>(SpeciesId::Balloon);
+                    sp->aux0 = 0; // String pixel
+                    sp->aux1 = org.colorVariant;
+                    sp->pendingReaction = RxNone;
+                    sp->countdown = -1;
+                    org.balloonString.insert(org.balloonString.begin(), sh);
+                    org.body.insert(org.body.begin(), sh);
+                    org.bodyOffsets.insert(org.bodyOffsets.begin(), {0, 0});
+                    org.waveOffsets.insert(org.waveOffsets.begin(), 0);
+                    ++visualRevision_;
+                }
+            }
+            return true;
+        };
+
+        // Stage 0: Extend an initial ~7 px string stalk upward BEFORE inflating the bulb so the
+        // teardrop rises clear of grass, flowers, and low vegetation instead of deforming in tight quarters.
+        const int minClearString = std::min(7, org.maxHeight);
+        if (!org.balloonBulbBuilt && int(org.balloonString.size()) < minClearString) {
+            if (extendStringStep()) return true;
+            killOrganism(org, true, "Obstructed");
+            return false;
+        }
+
         // Stage A: Inflate a smooth, rounded party-balloon teardrop (7-8x9 px) through nested
         // scales in spiral order so it stays teardrop-shaped throughout growth!
         if (!org.balloonBulbBuilt) {
-            const int rootOwner = root->owner;
+            // Pre-check the FULL final teardrop (sc = 1.0) for non-gas obstacles: if tight quarters
+            // block >= 2 cells, try climbing higher on the string first; if unable to clear, abort cleanly!
+            {
+                const float uCenter = 5.4f;
+                const float ryFull = 4.1f;
+                const float rxFull = 3.65f;
+                const float cx = float(nx0) + ux * uCenter;
+                const float cy = float(ny0) + uy * uCenter;
+                const int rad = int(std::ceil(std::max(ryFull, rxFull))) + 2;
+                int fullBlocked = 0;
+                for (int wy = int(std::floor(cy)) - rad; wy <= int(std::ceil(cy)) + rad; ++wy) {
+                    for (int wx = int(std::floor(cx)) - rad; wx <= int(std::ceil(cx)) + rad; ++wx) {
+                        if (!planetoid_.grid.inBounds(wx, wy)) { ++fullBlocked; continue; }
+                        const float ddx = float(wx - nx0), ddy = float(wy - ny0);
+                        const float du = ddx * ux + ddy * uy;
+                        const float dt = ddx * tx + ddy * ty;
+                        const bool inKnot = (du >= 0.6f && du <= 1.55f && std::abs(dt) <= 0.65f);
+                        bool inOval = false;
+                        if (du >= 1.25f && du <= uCenter + ryFull + 0.4f) {
+                            float rxEff = rxFull;
+                            if (du < uCenter) {
+                                const float frac = std::clamp((du - 1.25f) / std::max(0.5f, uCenter - 1.25f), 0.0f, 1.0f);
+                                rxEff = rxFull * (0.58f + 0.42f * std::sqrt(frac));
+                            }
+                            const float nu = (du - uCenter) / ryFull;
+                            const float nt = dt / std::max(0.5f, rxEff);
+                            inOval = (nu * nu + nt * nt <= 1.0f);
+                        }
+                        if (!inKnot && !inOval) continue;
+                        if (const ParticleHandle occ = planetoid_.grid.at(wx, wy)) {
+                            const auto* oq = particles_.get(occ);
+                            if (oq && oq->lifeId == org.id) continue;
+                            if (!oq || !isGas(oq->material) || oq->membraneId != 0) ++fullBlocked;
+                        }
+                    }
+                }
+                if (fullBlocked >= 2) {
+                    if (extendStringStep()) return true;
+                    killOrganism(org, true, "Obstructed");
+                    return false;
+                }
+            }
+
             static constexpr float Scales[] = {0.44f, 0.62f, 0.78f, 0.90f, 1.0f};
             struct Cand { int wx, wy; float rNorm; float ang; std::uint8_t shade; };
             std::vector<Cand> cands;
             cands.reserve(56);
             bool foundStage = false;
             bool isFinalStage = false;
-            int blockedCount = 0;
-            int totalShapeCount = 0;
             for (int si = 0; si < 5; ++si) {
                 const float sc = Scales[si];
                 const float uCenter = 1.0f + 4.4f * sc;
@@ -1751,8 +1949,6 @@ bool Simulation::growOrganismStep(Organism& org, bool consumeSubstrate) {
                 const int minX = int(std::floor(cx)) - rad, maxX = int(std::ceil(cx)) + rad;
                 const int minY = int(std::floor(cy)) - rad, maxY = int(std::ceil(cy)) + rad;
                 cands.clear();
-                blockedCount = 0;
-                totalShapeCount = 0;
                 for (int wy = minY; wy <= maxY; ++wy) {
                     for (int wx = minX; wx <= maxX; ++wx) {
                         if (!planetoid_.grid.inBounds(wx, wy)) continue;
@@ -1774,18 +1970,10 @@ bool Simulation::growOrganismStep(Organism& org, bool consumeSubstrate) {
                             inOval = (r2 <= 1.0f);
                         }
                         if (!inKnot && !inOval) continue;
-                        ++totalShapeCount;
                         if (const ParticleHandle occ = planetoid_.grid.at(wx, wy)) {
                             const auto* oq = particles_.get(occ);
                             if (oq && oq->lifeId == org.id) continue;
-                            // Any gas (including compressed surface atmosphere!) is passable, not a blocker!
-                            if (oq && isGas(oq->material) && oq->membraneId == 0) {
-                                // fall through to add as candidate
-                            } else {
-                                // ANY non-gas matter (rock, soil, powder, plant, another balloon) blocks clean inflation!
-                                ++blockedCount;
-                                continue;
-                            }
+                            if (!oq || !isGas(oq->material) || oq->membraneId != 0) continue;
                         }
                         std::uint8_t shade = 1;
                         if (sc >= 0.78f && inOval) {
@@ -1794,12 +1982,6 @@ bool Simulation::growOrganismStep(Organism& org, bool consumeSubstrate) {
                         }
                         cands.push_back({wx, wy, std::sqrt(r2), std::atan2(dt, du - uCenter), shade});
                     }
-                }
-                // If a solid/living obstacle (mushroom, tree, wall, another balloon) blocks > 16% of the teardrop,
-                // don't build a split/malformed balloon around it — abort cleanly!
-                if (blockedCount > std::max(3, totalShapeCount / 6)) {
-                    killOrganism(org, true, "Obstructed");
-                    return false;
                 }
                 if (!cands.empty()) {
                     foundStage = true;
@@ -1841,7 +2023,7 @@ bool Simulation::growOrganismStep(Organism& org, bool consumeSubstrate) {
                 if (consumeSubstrate) {
                     if (org.growthFuel == 0) {
                         if (!consumeRootSubstrate(org)) { anyRemaining = true; break; }
-                        org.growthFuel = 4; // 1 rock/soil fuels 4 plastic pixels so balloons reliably finish & stay tethered!
+                        org.growthFuel = 8; // 1 organic fuels 8 bulb pixels (matches reduced pop drop mass)
                     }
                     --org.growthFuel;
                 }
@@ -1863,58 +2045,19 @@ bool Simulation::growOrganismStep(Organism& org, bool consumeSubstrate) {
                     }
                 }
             }
-            if ((!foundStage || !anyRemaining) && org.balloonBodyExpected >= 28) {
+            if ((!foundStage || !anyRemaining) && org.balloonBodyExpected >= 40) {
                 org.balloonBulbBuilt = true;
             }
             if (placed > 0) ++visualRevision_;
             return placed > 0;
         }
 
-        // Stage B: Extend the tethered plastic string upward up to org.maxHeight,
-        // consuming 1 root soil/rock per 2 plastic pixels created!
+        // Stage B: Extend the tethered plastic string upward up to org.maxHeight.
         if (int(org.balloonString.size()) >= org.maxHeight) {
             org.mature = true;
             return false;
         }
-        if (consumeSubstrate) {
-            if (org.growthFuel == 0) {
-                if (!consumeRootSubstrate(org)) return false;
-                org.growthFuel = 2;
-            }
-            --org.growthFuel;
-        }
-        const int stepX = std::clamp(int(std::lround(ux)), -1, 1);
-        const int stepY = std::clamp(int(std::lround(uy)), -1, 1);
-        if (stepX == 0 && stepY == 0) return false;
-        const int rootOwner = root->owner;
-        const int oldRootX = rx, oldRootY = ry;
-        if (!tryShiftBalloon(org, stepX, stepY)) return false;
-        if (!planetoid_.grid.inBounds(oldRootX, oldRootY)) return true;
-        if (const ParticleHandle occ = planetoid_.grid.at(oldRootX, oldRootY)) {
-            const auto* oq = particles_.get(occ);
-            if (oq && isFreeGas(*oq)) {
-                displaceFreeGasAt(oldRootX, oldRootY, Material::Plastic);
-                if (planetoid_.grid.at(oldRootX, oldRootY)) eraseAt(oldRootX, oldRootY);
-            }
-        }
-        if (!planetoid_.grid.at(oldRootX, oldRootY) && spawn(Material::Plastic, oldRootX, oldRootY)) {
-            const ParticleHandle sh = planetoid_.grid.at(oldRootX, oldRootY);
-            if (auto* sp = particles_.get(sh)) {
-                if (sp->owner != rootOwner) planetoid_.grid.transfer(*sp, sh, rootOwner);
-                sp->lifeId = org.id;
-                sp->lifeSpecies = static_cast<std::uint8_t>(SpeciesId::Balloon);
-                sp->aux0 = 0; // String pixel
-                sp->aux1 = org.colorVariant;
-                sp->pendingReaction = RxNone;
-                sp->countdown = -1;
-                org.balloonString.insert(org.balloonString.begin(), sh);
-                org.body.insert(org.body.begin(), sh);
-                org.bodyOffsets.insert(org.bodyOffsets.begin(), {0, 0});
-                org.waveOffsets.insert(org.waveOffsets.begin(), 0);
-                ++visualRevision_;
-            }
-        }
-        return true;
+        return extendStringStep();
     }
 
     // --- FLOWERS, PITCHER PODS, & FLESHFLOWERS: 3-7 px radial stem + blossom / pod / drooping bell ---
@@ -2143,10 +2286,28 @@ bool Simulation::growOrganismStep(Organism& org, bool consumeSubstrate) {
     if ((rng_() % 100U) < 22U) {
         std::swap(order[0], (rng_() & 1U) ? order[1] : order[2]);
     }
-    for (Cell d : order) {
-        if (addOrganismPixel(tipX + d.x, tipY + d.y, spec.primaryMaterial, tipOwner)) {
-            if (int(org.body.size()) >= org.maxHeight) org.mature = true;
-            return true;
+    // Soft repulsion: try steps not touching another living organism first, then fall back.
+    auto touchesForeignLife = [&](int wx, int wy) -> bool {
+        for (int dy = -1; dy <= 1; ++dy) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                if (dx == 0 && dy == 0) continue;
+                const int nx = wx + dx, ny = wy + dy;
+                if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                if (const auto* q = particles_.get(planetoid_.grid.at(nx, ny));
+                    q && q->lifeId != 0 && q->lifeId != org.id)
+                    return true;
+            }
+        }
+        return false;
+    };
+    for (int pass = 0; pass < 2; ++pass) {
+        for (Cell d : order) {
+            const int wx = tipX + d.x, wy = tipY + d.y;
+            if (pass == 0 && touchesForeignLife(wx, wy)) continue;
+            if (addOrganismPixel(wx, wy, spec.primaryMaterial, tipOwner)) {
+                if (int(org.body.size()) >= org.maxHeight) org.mature = true;
+                return true;
+            }
         }
     }
     return false;
@@ -2212,6 +2373,35 @@ bool Simulation::spawnOrganism(SpeciesId species, int x, int y, bool fullGrown) 
     };
     const float floraScale = planetFloraScale(x, y);
 
+    // Soft lateral repulsion bias: if neighboring living plants crowd one tangential side within 6 px,
+    // lean away from them so adjacent plants spread into distinct silhouettes.
+    auto awayLeanDir = [&]() -> int {
+        float ux = 0.0f, uy = -1.0f;
+        const FieldSample g = gravityAt(float(x) + 0.5f, float(y) + 0.5f);
+        if (g.strength > 0.0f) {
+            const float gm = std::max(1e-4f, std::hypot(g.x, g.y));
+            ux = -g.x / gm; uy = -g.y / gm;
+        }
+        const float tx = -uy, ty = ux;
+        int posCnt = 0, negCnt = 0;
+        for (int dy = -6; dy <= 6; ++dy) {
+            for (int dx = -6; dx <= 6; ++dx) {
+                if (dx * dx + dy * dy > 36 || (dx == 0 && dy == 0)) continue;
+                const int nx = x + dx, ny = y + dy;
+                if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                if (const auto* q = particles_.get(planetoid_.grid.at(nx, ny)); q && q->lifeId != 0) {
+                    const float lat = float(dx) * tx + float(dy) * ty;
+                    if (lat > 0.5f) ++posCnt;
+                    else if (lat < -0.5f) ++negCnt;
+                }
+            }
+        }
+        if (posCnt > negCnt + 1) return -1;
+        if (negCnt > posCnt + 1) return 1;
+        return 0;
+    };
+    const int crowdLean = awayLeanDir();
+
     Organism org{};
     org.id = nextOrganismId_++;
     if (nextOrganismId_ == 0) nextOrganismId_ = 1;
@@ -2227,7 +2417,7 @@ bool Simulation::spawnOrganism(SpeciesId species, int x, int y, bool fullGrown) 
         org.maxHeight = std::min(38, std::max(9, int(std::lround(float(9 + int(rng_() % 22U)) * floraScale))));
         org.trunkHeight = 0;
         org.canopyStyle = static_cast<std::uint8_t>(rng_() % 4U);
-        org.leanDir = (rng_() & 1U) ? 1 : -1;
+        org.leanDir = (crowdLean != 0) ? crowdLean : ((rng_() & 1U) ? 1 : -1);
         org.growTimer = 28 + int(rng_() % 28U);
     } else if (species == SpeciesId::Kelp) {
         org.maxHeight = 12 + int(rng_() % 53U); // 12-64 px tall
@@ -2290,8 +2480,9 @@ bool Simulation::spawnOrganism(SpeciesId species, int x, int y, bool fullGrown) 
         org.colorVariant = isRainbowFlower(species) ? static_cast<std::uint8_t>(rainbowFlowerColorIndex(species))
                                                     : ((species == SpeciesId::Fleshflower) ? 7
                                                        : ((species == SpeciesId::PitcherPod) ? 6 : static_cast<std::uint8_t>(rng_() % 4U)));
-        org.leanDir = (species == SpeciesId::Fleshflower) ? ((rng_() & 1U) ? 1 : -1)
-                                                          : ((rng_() % 3U == 0U) ? 0 : ((rng_() & 1U) ? 1 : -1));
+        org.leanDir = (crowdLean != 0) ? crowdLean
+                    : ((species == SpeciesId::Fleshflower) ? ((rng_() & 1U) ? 1 : -1)
+                                                           : ((rng_() % 3U == 0U) ? 0 : ((rng_() & 1U) ? 1 : -1)));
         org.growTimer = 16 + int(rng_() % 16U);
         if (species == SpeciesId::Fleshflower) {
             org.hungerTimer = int(float(spec.metabolism.maxHungerTicks) * 0.72f);
@@ -2400,39 +2591,82 @@ bool Simulation::sproutFromSeed(ParticleHandle seedHandle, SpeciesId species) {
     }
     if (fromBody != 0 && toBody != 0 && fromBody != toBody) {
         const std::uint64_t arrTick = (originInfo.arriveTick != 0) ? originInfo.arriveTick : tickCount_;
-        // First check if an ungerminated (dashed) arrival already exists for (fromBody, toBody, species):
-        // if so, upgrade it in-place to a solid germinated introduction!
-        bool upgraded = false;
-        for (auto& ev : migrations_) {
-            if (!ev.germinated() && ev.fromBody == fromBody && ev.toBody == toBody && ev.species == species) {
-                ev.germinateTick = tickCount_;
-                if (ev.arriveTick == 0) ev.arriveTick = arrTick;
-                upgraded = true;
-                break;
-            }
-        }
-        if (!upgraded) {
-            // Otherwise record only if `species` is NOT currently alive on `toBody`
-            // (first introduction, or reintroduction after local extinction).
-            bool alreadyPresent = false;
-            for (const auto& existing : organisms_) {
-                if (!existing.alive || existing.species != species || existing.body.empty()) continue;
-                if (const auto* erp = particles_.get(existing.body[0])) {
-                    if (exclusiveBodyAt(erp->x(), erp->y()) == toBody) {
-                        alreadyPresent = true;
-                        break;
-                    }
+        // Check if `species` is ALREADY alive on `toBody` first so we never double-record
+        // or upgrade a stale pending arrival for an already-established species!
+        bool alreadyPresent = false;
+        for (const auto& existing : organisms_) {
+            if (!existing.alive || existing.species != species || existing.body.empty()) continue;
+            if (const auto* erp = particles_.get(existing.body[0])) {
+                if (exclusiveBodyAt(erp->x(), erp->y()) == toBody) {
+                    alreadyPresent = true;
+                    break;
                 }
             }
-            if (!alreadyPresent) {
+        }
+        if (!alreadyPresent) {
+            bool upgraded = false;
+            for (auto& ev : migrations_) {
+                if (!ev.germinated() && !ev.extinct() && ev.fromBody == fromBody && ev.toBody == toBody && ev.species == species) {
+                    ev.germinateTick = tickCount_;
+                    if (ev.arriveTick == 0) ev.arriveTick = arrTick;
+                    upgraded = true;
+                    break;
+                }
+            }
+            if (!upgraded) {
                 migrations_.push_back(MigrationEvent{fromBody, toBody, species, originInfo.releaseTick, arrTick, tickCount_, 0, 0, {}});
             }
+            if (tickCount_ > 10ULL) {
+                recordHistory(toBody, HistoryCategory::Life,
+                              "germ:" + std::to_string(static_cast<int>(species)),
+                              std::string(speciesSpec(species).name) + " arrived from " + bodyNameForId(fromBody),
+                              float(px), float(py));
+            }
+        }
+    } else if (toBody != 0 && tickCount_ > 10ULL) {
+        // Check if this species is newly germinating on a body where it wasn't already present!
+        bool alreadyPresent = false;
+        for (const auto& existing : organisms_) {
+            if (!existing.alive || existing.species != species || existing.body.empty()) continue;
+            if (const auto* erp = particles_.get(existing.body[0])) {
+                if (exclusiveBodyAt(erp->x(), erp->y()) == toBody) { alreadyPresent = true; break; }
+            }
+        }
+        if (!alreadyPresent) {
+            recordHistory(toBody, HistoryCategory::Life,
+                          "germ:" + std::to_string(static_cast<int>(species)),
+                          std::string(speciesSpec(species).name) + " germinated",
+                          float(px), float(py));
         }
     }
     const FieldSample gRoot = gravityAt(float(px) + 0.5f, float(py) + 0.5f);
     const float floraScale = (gRoot.strength > 0.0f && gRoot.distance > 75.0f)
         ? std::clamp(1.0f + (gRoot.distance - 75.0f) / 150.0f, 1.0f, 1.65f)
         : 1.0f;
+    int crowdLean = 0;
+    {
+        float ux = 0.0f, uy = -1.0f;
+        if (gRoot.strength > 0.0f) {
+            const float gm = std::max(1e-4f, std::hypot(gRoot.x, gRoot.y));
+            ux = -gRoot.x / gm; uy = -gRoot.y / gm;
+        }
+        const float tx = -uy, ty = ux;
+        int posCnt = 0, negCnt = 0;
+        for (int dy = -6; dy <= 6; ++dy) {
+            for (int dx = -6; dx <= 6; ++dx) {
+                if (dx * dx + dy * dy > 36 || (dx == 0 && dy == 0)) continue;
+                const int nx = px + dx, ny = py + dy;
+                if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                if (const auto* q = particles_.get(planetoid_.grid.at(nx, ny)); q && q->lifeId != 0) {
+                    const float lat = float(dx) * tx + float(dy) * ty;
+                    if (lat > 0.5f) ++posCnt;
+                    else if (lat < -0.5f) ++negCnt;
+                }
+            }
+        }
+        if (posCnt > negCnt + 1) crowdLean = -1;
+        else if (negCnt > posCnt + 1) crowdLean = 1;
+    }
 
     Organism org{};
     org.id = nextOrganismId_++;
@@ -2453,7 +2687,7 @@ bool Simulation::sproutFromSeed(ParticleHandle seedHandle, SpeciesId species) {
         org.maxHeight = std::min(38, std::max(9, int(std::lround(float(9 + int(rng_() % 22U)) * floraScale))));
         org.trunkHeight = 0;
         org.canopyStyle = static_cast<std::uint8_t>(rng_() % 4U);
-        org.leanDir = (rng_() & 1U) ? 1 : -1;
+        org.leanDir = (crowdLean != 0) ? crowdLean : ((rng_() & 1U) ? 1 : -1);
         org.growTimer = 28 + int(rng_() % 28U);
     } else if (species == SpeciesId::Kelp) {
         org.maxHeight = 12 + int(rng_() % 53U); // 12-64 px tall
@@ -2526,8 +2760,9 @@ bool Simulation::sproutFromSeed(ParticleHandle seedHandle, SpeciesId species) {
         org.colorVariant = isRainbowFlower(species) ? static_cast<std::uint8_t>(rainbowFlowerColorIndex(species))
                                                     : ((species == SpeciesId::Fleshflower) ? 7
                                                        : ((species == SpeciesId::PitcherPod) ? 6 : static_cast<std::uint8_t>(rng_() % 4U)));
-        org.leanDir = (species == SpeciesId::Fleshflower) ? ((rng_() & 1U) ? 1 : -1)
-                                                          : ((rng_() % 3U == 0U) ? 0 : ((rng_() & 1U) ? 1 : -1));
+        org.leanDir = (crowdLean != 0) ? crowdLean
+                    : ((species == SpeciesId::Fleshflower) ? ((rng_() & 1U) ? 1 : -1)
+                                                           : ((rng_() % 3U == 0U) ? 0 : ((rng_() & 1U) ? 1 : -1)));
         org.growTimer = 16 + int(rng_() % 16U);
         if (species == SpeciesId::Fleshflower) {
             org.hungerTimer = int(float(spec.metabolism.maxHungerTicks) * 0.72f);
@@ -2630,23 +2865,30 @@ bool Simulation::reproduceOrganismStep(Organism& org) {
 
     // Special Pitcher-Pod behavior: violently launch a Soap bubble into space packed with
     // its own PodSeed (or mutated seed!) + ~55% chance of 1-2 hitchhiking seeds/spores from nearby species!
-    // Consuming 1 nearby Water/Brine pixel (radius 26 px) grants 3 bubble-launch charges; falls back to
-    // local seed puff when completely dry.
+    // Preferentially consumes 1 nearby Soap pixel (radius 26 px) before falling back to Water/Brine;
+    // grants 3 bubble-launch charges, or falls back to a local seed puff when completely dry.
     if (org.species == SpeciesId::PitcherPod) {
         if (org.excreteCredits <= 0) {
-            ParticleHandle waterH = 0;
+            ParticleHandle soapH = 0, waterH = 0;
+            int soapX = 0, soapY = 0, bestSoapD2 = 26 * 26 + 1;
             int waterX = 0, waterY = 0, bestWaterD2 = 26 * 26 + 1;
             for (int dy = -26; dy <= 26; dy += 2) {
                 for (int dx = -26; dx <= 26; dx += 2) {
                     const int d2 = dx * dx + dy * dy;
-                    if (d2 > 26 * 26 || d2 >= bestWaterD2) continue;
+                    if (d2 > 26 * 26) continue;
                     const int wx = rootP->x() + dx, wy = rootP->y() + dy;
                     if (!planetoid_.grid.inBounds(wx, wy)) continue;
                     const ParticleHandle wh = planetoid_.grid.at(wx, wy);
                     if (!wh) continue;
                     const auto* wq = particles_.get(wh);
-                    if (wq && wq->lifeId == 0 && wq->solidGroup == 0 && wq->membraneId == 0 &&
-                        (wq->material == Material::Water || wq->material == Material::Brine)) {
+                    if (!wq || wq->lifeId != 0 || wq->solidGroup != 0 || wq->membraneId != 0) continue;
+                    if (wq->material == Material::Soap && d2 < bestSoapD2) {
+                        bestSoapD2 = d2;
+                        soapH = wh;
+                        soapX = wx;
+                        soapY = wy;
+                    } else if ((wq->material == Material::Water || wq->material == Material::Brine) &&
+                               d2 < bestWaterD2) {
                         bestWaterD2 = d2;
                         waterH = wh;
                         waterX = wx;
@@ -2654,8 +2896,9 @@ bool Simulation::reproduceOrganismStep(Organism& org) {
                     }
                 }
             }
-            if (waterH && eraseAt(waterX, waterY)) {
-                org.excreteCredits = 3; // 1 Water/Brine droplet fuels 3 bio-bubble launches!
+            const bool consumed = soapH ? eraseAt(soapX, soapY) : (waterH && eraseAt(waterX, waterY));
+            if (consumed) {
+                org.excreteCredits = 3; // 1 Soap (preferred) or Water/Brine droplet fuels 3 bio-bubble launches!
             }
         }
         if (org.excreteCredits > 0) {
@@ -2772,6 +3015,63 @@ bool Simulation::reproduceOrganismStep(Organism& org) {
         }
     }
 
+    // Subterranean implantation for CoreEater (and Burrower fallback when surrounded by packed rock):
+    // CoreEaters live embedded deep inside solid rock/metal cores with zero open air/gas neighbors,
+    // so they implant a CoreSpore directly into an adjacent unfused waste/rock pixel (preferring Rust/Sandstone).
+    if (org.species == SpeciesId::CoreEater) {
+        const int cx = rootP->x(), cy = rootP->y();
+        int nearbySpores = 0, nearbyEaters = 0;
+        for (int dy = -8; dy <= 8; ++dy) {
+            for (int dx = -8; dx <= 8; ++dx) {
+                if (dx * dx + dy * dy > 64) continue;
+                const int nx = cx + dx, ny = cy + dy;
+                if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                if (const auto* q = particles_.get(planetoid_.grid.at(nx, ny))) {
+                    if (q->material == spec.seedMaterial) ++nearbySpores;
+                    else if (q->lifeId != 0 && static_cast<SpeciesId>(q->lifeSpecies) == SpeciesId::CoreEater) ++nearbyEaters;
+                }
+            }
+        }
+        if (nearbySpores >= 3 || nearbyEaters >= 5) return false;
+        std::vector<ParticleHandle> preferredWaste;
+        std::vector<ParticleHandle> fallbackRock;
+        for (int dy = -2; dy <= 2; ++dy) {
+            for (int dx = -2; dx <= 2; ++dx) {
+                if (dx == 0 && dy == 0) continue;
+                const int nx = cx + dx, ny = cy + dy;
+                if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                const ParticleHandle nh = planetoid_.grid.at(nx, ny);
+                const auto* q = nh ? particles_.get(nh) : nullptr;
+                if (!q || q->lifeId != 0 || q->solidGroup != 0 || q->membraneId != 0) continue;
+                if (q->material == Material::Rust || q->material == Material::Sandstone || q->material == Material::Soil)
+                    preferredWaste.push_back(nh);
+                else if (isTreeGround(q->material))
+                    fallbackRock.push_back(nh);
+            }
+        }
+        auto& pool = !preferredWaste.empty() ? preferredWaste : fallbackRock;
+        if (pool.empty()) return false;
+        const ParticleHandle th = pool[rng_() % pool.size()];
+        auto* tp = particles_.get(th);
+        if (!tp) return false;
+        const int sx = tp->x(), sy = tp->y();
+        tp->material = emitSeedMat;
+        tp->mass = defaultParticleMass(emitSeedMat);
+        tp->aux0 = tp->aux1 = 0;
+        tp->pendingReaction = RxNone;
+        tp->countdown = -1;
+        planetoid_.grid.layer(tp->owner).replace(tp->local.x, tp->local.y, th, emitSeedMat);
+        planetoid_.grid.disturb(sx, sy, tp->owner);
+        const std::uint64_t parentBody = (org.originBody != 0) ? org.originBody : exclusiveBodyAt(cx, cy);
+        int mutEvIdx = -1;
+        if (mutatedToSp != SpeciesId::None) {
+            mutEvIdx = recordEvolutionEvent(EvolutionEventKind::Mutation, sx, sy, org.species, mutatedToSp, false);
+        }
+        if (parentBody != 0 || mutEvIdx >= 0) seedOrigins_[th] = {parentBody, tickCount_, 0, 0, mutEvIdx};
+        ++visualRevision_;
+        return true;
+    }
+
     // Choose a surface/outer launch pixel on the organism's body.
     std::vector<ParticleHandle> launchers;
     constexpr Cell dirs[4] = {{1,0},{-1,0},{0,1},{0,-1}};
@@ -2800,7 +3100,59 @@ bool Simulation::reproduceOrganismStep(Organism& org) {
             }
         }
     }
-    if (launchers.empty()) return false;
+    if (launchers.empty()) {
+        // Subterranean Burrower fallback: when tunneling through packed soil/rock with no open cave
+        // neighbor, implant a BurrowerEgg directly into an adjacent unfused soil/rock pixel!
+        if (org.species == SpeciesId::Burrower) {
+            const auto* tp0 = particles_.get(org.body.back());
+            if (!tp0) return false;
+            const int tx0 = tp0->x(), ty0 = tp0->y();
+            int nearbyEggs = 0;
+            for (int dy = -6; dy <= 6; ++dy) {
+                for (int dx = -6; dx <= 6; ++dx) {
+                    if (dx * dx + dy * dy > 36) continue;
+                    const int nx = tx0 + dx, ny = ty0 + dy;
+                    if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                    if (const auto* q = particles_.get(planetoid_.grid.at(nx, ny)); q && q->material == spec.seedMaterial) {
+                        if (++nearbyEggs >= 3) return false;
+                    }
+                }
+            }
+            std::vector<ParticleHandle> cands;
+            for (int dy = -1; dy <= 1; ++dy) {
+                for (int dx = -1; dx <= 1; ++dx) {
+                    if (dx == 0 && dy == 0) continue;
+                    const int nx = tx0 + dx, ny = ty0 + dy;
+                    if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                    const ParticleHandle nh = planetoid_.grid.at(nx, ny);
+                    const auto* q = nh ? particles_.get(nh) : nullptr;
+                    if (q && q->lifeId == 0 && q->solidGroup == 0 && q->membraneId == 0 && isTreeGround(q->material))
+                        cands.push_back(nh);
+                }
+            }
+            if (cands.empty()) return false;
+            const ParticleHandle th = cands[rng_() % cands.size()];
+            auto* tp = particles_.get(th);
+            if (!tp) return false;
+            const int sx = tp->x(), sy = tp->y();
+            tp->material = emitSeedMat;
+            tp->mass = defaultParticleMass(emitSeedMat);
+            tp->aux0 = tp->aux1 = 0;
+            tp->pendingReaction = RxNone;
+            tp->countdown = -1;
+            planetoid_.grid.layer(tp->owner).replace(tp->local.x, tp->local.y, th, emitSeedMat);
+            planetoid_.grid.disturb(sx, sy, tp->owner);
+            const std::uint64_t parentBody = (org.originBody != 0) ? org.originBody : exclusiveBodyAt(rootP->x(), rootP->y());
+            int mutEvIdx = -1;
+            if (mutatedToSp != SpeciesId::None) {
+                mutEvIdx = recordEvolutionEvent(EvolutionEventKind::Mutation, sx, sy, org.species, mutatedToSp, false);
+            }
+            if (parentBody != 0 || mutEvIdx >= 0) seedOrigins_[th] = {parentBody, tickCount_, 0, 0, mutEvIdx};
+            ++visualRevision_;
+            return true;
+        }
+        return false;
+    }
     const auto* lp = particles_.get(launchers[rng_() % launchers.size()]);
     if (!lp) return false;
     const int lx0 = lp->x(), ly0 = lp->y();
@@ -3051,12 +3403,39 @@ void Simulation::stepYeastMetabolism(Organism& org) {
             ++visualRevision_;
         }
     } else if (org.sugarFuel >= 6) {
-        // Anaerobic fermentation (no O2 nearby): 6 sugar -> CO2 + Ethanol!
+        // Anaerobic fermentation (no O2 nearby): 6 sugar -> CO2 + 50% Ethanol (cut 50% in 0.33.2)!
         org.sugarFuel -= 6;
         ++org.anaerobicCount;
         org.hasFed = true; org.hungerTimer = std::min(maxH, org.hungerTimer + 420);
-        // Spawn 1 CO2 and 1 Ethanol in nearby open cells (radius 2).
-        bool spawnedCO2 = false, spawnedEth = false;
+        // Spawn 1 CO2 and (50% of the time) 1 Ethanol; if a nearby Ethanol pool (>=4 px within 10 px)
+        // exists, deposit Ethanol directly into that pool (~75%) so it pools cleanly!
+        bool spawnedCO2 = false;
+        bool spawnedEth = ((rng_() & 1U) != 0U); // 50% reduction in Yeast Ethanol output
+        if (!spawnedEth && (rng_() % 100U) < 75U) {
+            int poolPx = 0, candX = -1, candY = -1;
+            for (int dy = -10; dy <= 10; ++dy) {
+                for (int dx = -10; dx <= 10; ++dx) {
+                    if (dx * dx + dy * dy > 100) continue;
+                    const int nx = px + dx, ny = py + dy;
+                    if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                    const auto* q = particles_.get(planetoid_.grid.at(nx, ny));
+                    if (q && q->material == Material::Ethanol) {
+                        ++poolPx;
+                        if (candX < 0) {
+                            for (Cell d : {Cell{1,0}, Cell{-1,0}, Cell{0,1}, Cell{0,-1}}) {
+                                const int ex = nx + d.x, ey = ny + d.y;
+                                if (planetoid_.grid.inBounds(ex, ey) && !planetoid_.grid.at(ex, ey)) {
+                                    candX = ex; candY = ey; break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (poolPx >= 4 && candX >= 0 && spawn(Material::Ethanol, candX, candY)) {
+                spawnedEth = true;
+            }
+        }
         for (int r = 1; r <= 2 && (!spawnedCO2 || !spawnedEth); ++r) {
             for (int dy = -r; dy <= r && (!spawnedCO2 || !spawnedEth); ++dy) {
                 for (int dx = -r; dx <= r && (!spawnedCO2 || !spawnedEth); ++dx) {
@@ -3413,6 +3792,52 @@ void Simulation::stepRainbowFlowerMetabolism(Organism& org) {
             org.hasFed = true; org.hungerTimer = std::min(maxH, org.hungerTimer + spec.metabolism.feedBonusTicks);
         }
     } else if (org.species == SpeciesId::GreenFlower) {
+        // Helper: deposit rare Soap directly into a nearby existing Soap pool (>= 4 px within 10 px)
+        // when one exists, so Soap accumulates cleanly in basins instead of speckling the surface.
+        auto emitSoapOrPool = [&](ParticleHandle srcH) {
+            if ((rng_() % 4U) != 0U) {
+                int poolCnt = 0;
+                int poolX = 0, poolY = 0;
+                for (int dy = -10; dy <= 10; ++dy) {
+                    for (int dx = -10; dx <= 10; ++dx) {
+                        if (dx * dx + dy * dy > 100) continue;
+                        const int nx = rx + dx, ny = ry + dy;
+                        if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                        if (const auto* q = particles_.get(planetoid_.grid.at(nx, ny));
+                            q && q->lifeId == 0 && q->material == Material::Soap) {
+                            ++poolCnt;
+                            poolX = nx; poolY = ny;
+                        }
+                    }
+                }
+                if (poolCnt >= 4) {
+                    constexpr Cell dirs[4] = {{0,-1},{1,0},{-1,0},{0,1}};
+                    for (Cell d : dirs) {
+                        const int txp = poolX + d.x, typ = poolY + d.y;
+                        if (!planetoid_.grid.inBounds(txp, typ)) continue;
+                        const ParticleHandle occ = planetoid_.grid.at(txp, typ);
+                        if (occ) {
+                            const auto* oq = particles_.get(occ);
+                            if (!oq || !isFreeGas(*oq)) continue;
+                            displaceFreeGasAt(txp, typ, Material::Soap);
+                            if (planetoid_.grid.at(txp, typ)) continue;
+                        }
+                        if (const auto* qp = particles_.get(srcH)) {
+                            const float t = qp->temperature;
+                            eraseAt(qp->x(), qp->y());
+                            if (spawn(Material::Soap, txp, typ)) {
+                                if (auto* np = particles_.get(planetoid_.grid.at(txp, typ))) {
+                                    np->temperature = t;
+                                }
+                                return;
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+            replaceParticle(srcH, Material::Soap);
+        };
         // Exothermic chemical detox: Chlorine/LiquidChlorine -> O2 + Salt, SulfuricAcid -> Water + Salt (+ rare Soap).
         const ParticleHandle hChem = findTrace(tx, ty, 28, [](const Particle& q) {
             return q.material == Material::Chlorine || q.material == Material::LiquidChlorine ||
@@ -3422,7 +3847,7 @@ void Simulation::stepRainbowFlowerMetabolism(Organism& org) {
             const auto* qp = particles_.get(hChem);
             const bool isAcid = qp && (qp->material == Material::SulfuricAcid);
             if (rare) {
-                replaceParticle(hChem, Material::Soap);
+                emitSoapOrPool(hChem);
             } else {
                 replaceParticle(hChem, isAcid ? Material::Water : Material::Oxygen);
                 if ((rng_() % 100U) < 60U) spawnNearTip(Material::Salt); // Visible falling salt snow!
@@ -3441,7 +3866,7 @@ void Simulation::stepRainbowFlowerMetabolism(Organism& org) {
                         org.photonEnergyBank = std::max(0.0f, org.photonEnergyBank - BrineLightCost);
                     }
                     if (rare) {
-                        replaceParticle(hBrine, Material::Soap);
+                        emitSoapOrPool(hBrine);
                     } else {
                         replaceParticle(hBrine, Material::Water);
                         if ((rng_() % 100U) < 60U) spawnNearTip(Material::Salt);
@@ -3649,30 +4074,84 @@ void Simulation::stepBurrower(Organism& org) {
 
     int targetX = -1, targetY = -1;
     bool ateRock = false;
+    bool chewedFused = false;
     Material eatenMat{};
-    for (Cell d : candDirs) {
-        if (d.x == 0 && d.y == 0) continue;
+    auto tryDir = [&](Cell d, bool rockOnly, bool allowFused) -> bool {
+        if (d.x == 0 && d.y == 0) return false;
         const int nx = hx + d.x, ny = hy + d.y;
-        if (!planetoid_.grid.inBounds(nx, ny)) continue;
+        if (!planetoid_.grid.inBounds(nx, ny)) return false;
         const ParticleHandle nh = planetoid_.grid.at(nx, ny);
         if (!nh) {
+            if (rockOnly) return false;
             // Only move into empty cell if it's still near ground (don't crawl off into space!)
             bool nearG = false;
             for (Cell g2 : dirs4) {
                 if (const auto* q = particles_.get(planetoid_.grid.at(nx + g2.x, ny + g2.y));
                     q && q->lifeId == 0 && isTreeGround(q->material)) { nearG = true; break; }
             }
-            if (!nearG) continue;
-            targetX = nx; targetY = ny; break;
+            if (!nearG) return false;
+            targetX = nx; targetY = ny; return true;
         }
         const auto* q = particles_.get(nh);
-        if (!q || q->lifeId != 0 || q->solidGroup != 0 || q->membraneId != 0) continue;
-        if (isTreeGround(q->material)) {
-            targetX = nx; targetY = ny; ateRock = true; eatenMat = q->material; break;
+        if (!q || q->lifeId != 0 || q->membraneId != 0) return false;
+        if (q->solidGroup != 0) {
+            if (!allowFused || !isTreeGround(q->material)) return false;
+            targetX = nx; targetY = ny; ateRock = true; chewedFused = true; eatenMat = q->material; return true;
         }
-        if (isFreeGas(*q)) {
+        if (isTreeGround(q->material)) {
+            targetX = nx; targetY = ny; ateRock = true; eatenMat = q->material; return true;
+        }
+        if (!rockOnly && isFreeGas(*q)) {
             displaceFreeGasAt(nx, ny, Material::Fungus);
-            if (!planetoid_.grid.at(nx, ny)) { targetX = nx; targetY = ny; break; }
+            if (!planetoid_.grid.at(nx, ny)) { targetX = nx; targetY = ny; return true; }
+        }
+        return false;
+    };
+
+    constexpr Cell dirs8[8] = {{1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1}};
+    const unsigned start8 = rng_() % 8U;
+    // 1. Prefer chewing loose unfused rock in preferred directions, then any of the 8 neighbors.
+    for (Cell d : candDirs) {
+        if (tryDir(d, true, false)) break;
+    }
+    if (targetX < 0) {
+        for (unsigned k = 0; k < 8U; ++k) {
+            if (tryDir(dirs8[(start8 + k) % 8U], true, false)) break;
+        }
+    }
+    // 2. If surrounded only by empty cave/fused walls and getting hungry, chew through fused rock
+    //    instead of pacing back and forth inside an empty fused-wall tunnel until starving!
+    const bool hungry = (org.hungerTimer < int(float(spec.metabolism.maxHungerTicks) * 0.75f));
+    if (targetX < 0 && hungry) {
+        for (Cell d : candDirs) {
+            if (tryDir(d, true, true)) break;
+        }
+        if (targetX < 0) {
+            for (unsigned k = 0; k < 8U; ++k) {
+                if (tryDir(dirs8[(start8 + k) % 8U], true, true)) break;
+            }
+        }
+    }
+    // 3. Otherwise allow traversing open tunnel/gas cells.
+    if (targetX < 0) {
+        for (Cell d : candDirs) {
+            if (tryDir(d, false, false)) break;
+        }
+        if (targetX < 0) {
+            for (unsigned k = 0; k < 8U; ++k) {
+                if (tryDir(dirs8[(start8 + k) % 8U], false, false)) break;
+            }
+        }
+    }
+    // 4. Final fallback: if completely boxed in by fused rock even when full, chew out!
+    if (targetX < 0) {
+        for (Cell d : candDirs) {
+            if (tryDir(d, true, true)) break;
+        }
+        if (targetX < 0) {
+            for (unsigned k = 0; k < 8U; ++k) {
+                if (tryDir(dirs8[(start8 + k) % 8U], true, true)) break;
+            }
         }
     }
 
@@ -3682,6 +4161,13 @@ void Simulation::stepBurrower(Organism& org) {
     }
 
     if (ateRock) {
+        if (chewedFused) {
+            if (const ParticleHandle th = planetoid_.grid.at(targetX, targetY)) {
+                if (auto* tq = particles_.get(th); tq && tq->solidGroup != 0) {
+                    detachFromSolidGroup(th, *tq);
+                }
+            }
+        }
         if (!eraseAt(targetX, targetY)) return;
         ++org.sugarFuel;
         org.hasFed = true; org.hungerTimer = std::min(spec.metabolism.maxHungerTicks, org.hungerTimer + spec.metabolism.feedBonusTicks);
@@ -3998,8 +4484,8 @@ void Simulation::popBalloonLayer(Organism& org) {
         return;
     }
 
-    // Final Red Pop! Kill organism, emit pressure burst, 67% of body pixels disappear cleanly
-    // and only 33% turn into powder (~55% Plastic, ~22% Glitter, ~23% BalloonSpore), plus a
+    // Final Red Pop! Kill organism, emit pressure burst, 85% of body pixels disappear cleanly
+    // and only 15% turn into powder (25% Plastic, 50% BalloonSpore, 25% Glitter), plus a
     // ~22% chance to drop 1 parasite PlastSpore tracked in Migration View!
     org.alive = false;
     {
@@ -4020,14 +4506,14 @@ void Simulation::popBalloonLayer(Organism& org) {
         p->lifeId = 0;
         p->lifeSpecies = 0;
         p->aux0 = p->aux1 = 0;
-        if (!isBody || (rng_() % 3U) != 0U) {
-            // Remaining dangling string and 67% of membrane pixels disappear cleanly on pop
+        if (!isBody || (rng_() % 100U) >= 15U) {
+            // Remaining dangling string and 85% of membrane pixels disappear cleanly on pop
             eraseAt(p->x(), p->y());
             continue;
         }
         const unsigned r100 = rng_() % 100U;
-        const Material nextMat = (r100 < 55U) ? Material::Plastic
-                               : ((r100 < 77U) ? Material::Glitter : Material::BalloonSpore);
+        const Material nextMat = (r100 < 25U) ? Material::Plastic
+                               : ((r100 < 75U) ? Material::BalloonSpore : Material::Glitter);
         p->material = nextMat;
         p->mass = defaultParticleMass(nextMat);
         p->vx = float(int(rng_() % 21U) - 10) * 0.10f;
@@ -4792,9 +5278,13 @@ void Simulation::checkSeedArrivals() {
             continue;
         }
         auto& info = it->second;
-        if (info.originBody != 0 && info.arrivedBody == 0) {
-            const std::uint64_t toBody = exclusiveBodyAt(p->x(), p->y());
-            if (toBody != 0 && toBody != info.originBody) {
+        if (info.originBody != 0) {
+            const std::uint64_t curBody = exclusiveBodyAt(p->x(), p->y());
+            if (curBody == 0) {
+                // Seed left its previous landing body (e.g. blasted back into space) -> allow tracking a new landing!
+                info.arrivedBody = 0;
+            } else if (info.arrivedBody == 0 && curBody != info.originBody) {
+                const std::uint64_t toBody = curBody;
                 info.arrivedBody = toBody;
                 info.arriveTick = tickCount_;
                 const SpeciesId sp = seedTargetSpecies(p->material);
@@ -4811,7 +5301,7 @@ void Simulation::checkSeedArrivals() {
                     }
                     bool pendingExists = false;
                     for (const auto& ev : migrations_) {
-                        if (!ev.germinated() && ev.fromBody == info.originBody && ev.toBody == toBody && ev.species == sp) {
+                        if (!ev.germinated() && !ev.extinct() && ev.fromBody == info.originBody && ev.toBody == toBody && ev.species == sp) {
                             pendingExists = true;
                             break;
                         }
@@ -5141,7 +5631,78 @@ void Simulation::updateLife() {
                     : (org.species == SpeciesId::Tree || org.species == SpeciesId::Mushroom)
                     ? (20 + int(rng_() % 20U))
                     : (50 + int(rng_() % 50U));
-                growOrganismStep(org);
+                if (!growOrganismStep(org) && org.body.size() == 1 &&
+                    (org.species == SpeciesId::Grass || org.species == SpeciesId::Tree ||
+                     org.species == SpeciesId::Kelp || org.species == SpeciesId::Mushroom ||
+                     org.species == SpeciesId::BlackDaisy || org.species == SpeciesId::WhiteDaisy ||
+                     isRainbowFlower(org.species) || org.species == SpeciesId::PitcherPod ||
+                     org.species == SpeciesId::Fleshflower || org.species == SpeciesId::Balloon)) {
+                    // 0.35.2 Shallowly buried 1-px shoot slowly pushes upward through 1-3 px of loose powder!
+                    const ParticleHandle rootH = org.body[0];
+                    if (const auto* rp = particles_.get(rootH); rp && rp->solidGroup == 0) {
+                        const int rx = rp->x(), ry = rp->y();
+                        const FieldSample g = gravityAt(float(rx) + 0.5f, float(ry) + 0.5f);
+                        if (g.strength > 0.01f) {
+                            const float gm = std::max(1e-4f, std::hypot(g.x, g.y));
+                            const int ux = std::clamp(int(std::lround(-g.x / gm)), -1, 1);
+                            const int uy = std::clamp(int(std::lround(-g.y / gm)), -1, 1);
+                            if (ux != 0 || uy != 0) {
+                                const int ax = rx + ux, ay = ry + uy;
+                                if (planetoid_.grid.inBounds(ax, ay)) {
+                                    const ParticleHandle ah = planetoid_.grid.at(ax, ay);
+                                    const auto* aq = ah ? particles_.get(ah) : nullptr;
+                                    if (aq && aq->lifeId == 0 && aq->solidGroup == 0 && aq->membraneId == 0 &&
+                                        !isSolid(aq->material) && !isLiquid(aq->material) && !isGas(aq->material)) {
+                                        const bool wantWater = (org.species == SpeciesId::Kelp);
+                                        bool openAbove = false;
+                                        for (int step = 2; step <= 4; ++step) {
+                                            const int ex = rx + ux * step, ey = ry + uy * step;
+                                            if (!planetoid_.grid.inBounds(ex, ey)) break;
+                                            const ParticleHandle eh = planetoid_.grid.at(ex, ey);
+                                            if (!eh) { if (!wantWater) openAbove = true; break; }
+                                            const auto* eq = particles_.get(eh);
+                                            if (!eq) break;
+                                            if (wantWater && (eq->material == Material::Water || eq->material == Material::Brine)) {
+                                                openAbove = true; break;
+                                            }
+                                            if (!wantWater && isFreeGas(*eq)) { openAbove = true; break; }
+                                            if (isSolid(eq->material) || eq->solidGroup != 0) break;
+                                        }
+                                        if (openAbove) {
+                                            // Ensure swapping rootH to (ax, ay) preserves RootContact so the shoot
+                                            // never steps off valid substrate onto Ash/Rot/Sand/Seeds and uproots!
+                                            auto validRootMat = [&](Material m) {
+                                                if (org.species == SpeciesId::Grass) return isGrassRootGround(m);
+                                                if (org.species == SpeciesId::PurpleFlower)
+                                                    return isTreeGround(m) || m == Material::Ice || m == Material::SolidAmmonia;
+                                                if (org.species == SpeciesId::YellowFlower)
+                                                    return isTreeGround(m) || m == Material::Sulfur;
+                                                return isTreeGround(m);
+                                            };
+                                            bool rootedAfter = validRootMat(aq->material); // aq moves to (rx, ry), adjacent to (ax, ay)
+                                            for (int dy = -1; dy <= 1 && !rootedAfter; ++dy) {
+                                                for (int dx = -1; dx <= 1 && !rootedAfter; ++dx) {
+                                                    if (dx == 0 && dy == 0) continue;
+                                                    const int nx = ax + dx, ny = ay + dy;
+                                                    if ((nx == rx && ny == ry) || !planetoid_.grid.inBounds(nx, ny)) continue;
+                                                    const auto* nq = particles_.get(planetoid_.grid.at(nx, ny));
+                                                    if (nq && validRootMat(nq->material)) rootedAfter = true;
+                                                }
+                                            }
+                                            if (rootedAfter) {
+                                                swapParticles(rootH, ah);
+                                                org.mature = false;
+                                                org.trunkDone = false;
+                                                planetoid_.grid.disturb(ax, ay, rp->owner);
+                                                ++visualRevision_;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
