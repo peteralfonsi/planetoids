@@ -1,6 +1,8 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdint>
 
 namespace sim {
@@ -90,12 +92,36 @@ inline constexpr int materialId(Material m) { return static_cast<int>(m); }
 inline constexpr bool isPlutonium(Material m) {
     return m == Material::Plutonium || m == Material::MoltenPlutonium || m == Material::GaseousPlutonium;
 }
+inline constexpr bool isFuseableExplosive(Material m) {
+    return m == Material::Dest || m == Material::Fireworks ||
+           m == Material::ChaffBomb || m == Material::Cluster ||
+           m == Material::Flashbang;
+}
 inline constexpr bool repelledByGravity(Material m) {
     return m == Material::Anar || m == Material::MoltenAnar || m == Material::GaseousAnar;
 }
 
 inline constexpr bool isAntimatter(Material m) {
     return m == Material::Antisand || m == Material::Antiwater || m == Material::Antihydrogen;
+}
+inline constexpr bool isHazardElement(Material m) {
+    return m == Material::Bremsstrahlite || m == Material::Cryolite ||
+           m == Material::Calorite || m == Material::Brimstone ||
+           isPlutonium(m) || m == Material::Neutronium ||
+           m == Material::Chronite || m == Material::Strangelet ||
+           isAntimatter(m);
+}
+inline constexpr const char* hazardElementName(Material m) {
+    if (m == Material::Bremsstrahlite) return "Bremsstrahlite";
+    if (m == Material::Cryolite)       return "Cryolite";
+    if (m == Material::Calorite)       return "Calorite";
+    if (m == Material::Brimstone)      return "Brimstone";
+    if (isPlutonium(m))                return "Plutonium";
+    if (m == Material::Neutronium)     return "Neutronium";
+    if (m == Material::Chronite)       return "Chronite";
+    if (m == Material::Strangelet)     return "Strangelet";
+    if (isAntimatter(m))               return "Antimatter";
+    return "Hazard";
 }
 
 inline constexpr bool isSolid(Material material) {
@@ -900,8 +926,8 @@ inline int clampLiquidSearchDistance(int distance) {
 
 // Smooth perceptual color sort key in [0, 1000] for VacuumColorSort:
 // dark neutrals -> [0, 100), chromatic rainbow by HSV hue -> [100, 900), light neutrals -> [900, 1000].
-inline float materialColorSortKey(Material m) {
-    auto rgbKey = [](int r, int g, int b) -> float {
+inline constexpr float materialColorSortKey(Material m) {
+    auto rgbKey = [](int r, int g, int b) constexpr -> float {
         const float rf = float(r) / 255.0f;
         const float gf = float(g) / 255.0f;
         const float bf = float(b) / 255.0f;
@@ -914,9 +940,14 @@ inline float materialColorSortKey(Material m) {
         }
         float h = 0.0f;
         if (d > 1e-4f) {
-            if (cmax == rf) h = std::fmod((gf - bf) / d + 6.0f, 6.0f);
-            else if (cmax == gf) h = (bf - rf) / d + 2.0f;
-            else h = (rf - gf) / d + 4.0f;
+            if (cmax == rf) {
+                h = (gf - bf) / d;
+                if (h < 0.0f) h += 6.0f;
+            } else if (cmax == gf) {
+                h = (bf - rf) / d + 2.0f;
+            } else {
+                h = (rf - gf) / d + 4.0f;
+            }
         }
         return 100.0f + (h / 6.0f) * 800.0f;
     };
@@ -999,6 +1030,91 @@ inline float materialColorSortKey(Material m) {
             return 100.0f + float((static_cast<int>(m) * 47) % 800);
     }
 }
+
+// Unified compile-time material metadata table (O(1) lookup, single source of truth for
+// phase, physics, thermal, optical, fracture, electrical, and hazard traits).
+enum class MaterialPhase : std::uint8_t {
+    Empty  = 0,
+    Solid  = 1,
+    Powder = 2,
+    Liquid = 3,
+    Gas    = 4
+};
+
+struct MaterialMeta {
+    MaterialPhase phase = MaterialPhase::Empty;
+    MaterialProperties phys{};
+    ThermalProperties thermal{};
+    OpticalProperties optical{};
+    float fracture = 42.0f;
+    float sparkRes = 0.0f;
+    float colorSortKey = 0.0f;
+    bool isSeed = false;
+    bool isFuseableFlag = false;
+    bool isElectronics = false;
+    bool isGasGiant = false;
+    bool isFuseableBomb = false;
+    bool isHazard = false;
+    bool isAnti = false;
+    bool repelledGravity = false;
+};
+
+inline constexpr int MaterialTableOffset = -MinMaterialId;
+inline constexpr int MaterialTableSize   = MaterialCount + MaterialTableOffset;
+
+inline constexpr MaterialMeta buildMaterialMeta(Material m) {
+    MaterialMeta meta{};
+    if (m == Material{}) return meta;
+    if (isSolid(m)) meta.phase = MaterialPhase::Solid;
+    else if (isGas(m)) meta.phase = MaterialPhase::Gas;
+    else if (isLiquid(m)) meta.phase = MaterialPhase::Liquid;
+    else meta.phase = MaterialPhase::Powder;
+    meta.phys            = properties(m);
+    meta.thermal         = thermalProperties(m);
+    meta.optical         = opticalProperties(m);
+    meta.fracture        = fractureStrength(m);
+    meta.sparkRes        = sparkResistance(m);
+    meta.colorSortKey    = materialColorSortKey(m);
+    meta.isSeed          = isSeedMaterial(m);
+    meta.isFuseableFlag  = isFuseable(m);
+    meta.isElectronics   = isElectronicsMaterial(m);
+    meta.isGasGiant      = isGasGiantGas(m);
+    meta.isFuseableBomb  = isFuseableExplosive(m);
+    meta.isHazard        = isHazardElement(m);
+    meta.isAnti          = isAntimatter(m);
+    meta.repelledGravity = repelledByGravity(m);
+    return meta;
+}
+
+inline constexpr std::array<MaterialMeta, MaterialTableSize> MaterialRegistry = [] {
+    std::array<MaterialMeta, MaterialTableSize> t{};
+    for (int i = 0; i < MaterialTableSize; ++i) {
+        t[static_cast<std::size_t>(i)] = buildMaterialMeta(static_cast<Material>(i - MaterialTableOffset));
+    }
+    return t;
+}();
+
+inline constexpr const MaterialMeta& materialMeta(Material m) {
+    const int idx = materialId(m) + MaterialTableOffset;
+    if (idx < 0 || idx >= MaterialTableSize) return MaterialRegistry[MaterialTableOffset];
+    return MaterialRegistry[static_cast<std::size_t>(idx)];
+}
+
+// Compile-time consistency checks over the unified MaterialRegistry.
+inline constexpr bool validateMaterialRegistry() {
+    for (int i = 0; i < MaterialTableSize; ++i) {
+        const auto m = static_cast<Material>(i - MaterialTableOffset);
+        if (m == Material{}) continue;
+        const auto& meta = MaterialRegistry[static_cast<std::size_t>(i)];
+        if (meta.phys.density <= 0.0f) return false;
+        if (meta.thermal.specificHeat <= 0.0f) return false;
+        if (meta.isSeed && meta.isFuseableFlag) return false;
+        if (meta.isElectronics && !meta.isFuseableFlag) return false;
+        if (meta.isGasGiant && meta.phase != MaterialPhase::Gas) return false;
+    }
+    return true;
+}
+static_assert(validateMaterialRegistry(), "MaterialRegistry invariant violation in Types.hpp");
 
 // A packed, generation-counted handle. Zero is reserved for an empty grid cell.
 // Low 32 bits store (slot + 1); high 32 bits store the slot generation.

@@ -873,6 +873,7 @@ private:
     void stepTerraformMicrobe(Organism& org);
     void stepRainbowFlowerMetabolism(Organism& org);
     void stepDecomposerMetabolism(Organism& org);
+    void stepOrganismMetabolism(Organism& org, const SpeciesSpec& spec, bool allMet);
     void stepBalloon(Organism& org);
     void popBalloonLayer(Organism& org);
     bool tryShiftBalloon(Organism& org, int dx, int dy);

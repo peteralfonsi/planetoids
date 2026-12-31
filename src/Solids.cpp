@@ -692,11 +692,6 @@ void Simulation::updateSolids() {
     static thread_local std::vector<std::uint8_t> movedThisTick;
     movedThisTick.assign(initialCount, 0);
     static thread_local std::vector<ParticleHandle> reactionSnapshot;
-    auto isFuseableExplosive = [](Material m) {
-        return m == Material::Dest || m == Material::Fireworks ||
-               m == Material::ChaffBomb || m == Material::Cluster ||
-               m == Material::Flashbang;
-    };
     for (std::size_t ci = 0; ci < initialCount && ci < solidClusters_.size(); ++ci) {
         if (movedThisTick[ci]) continue;
         if (solidClusters_[ci].needsSplit) {

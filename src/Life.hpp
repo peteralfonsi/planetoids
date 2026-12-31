@@ -61,39 +61,6 @@ inline constexpr int rainbowFlowerColorIndex(SpeciesId sp) {
     return isRainbowFlower(sp) ? (static_cast<int>(sp) - static_cast<int>(SpeciesId::RedFlower)) : 0;
 }
 
-inline constexpr SpeciesId seedTargetSpecies(Material m) {
-    switch (m) {
-        case Material::GrassSeed:        return SpeciesId::Grass;
-        case Material::TreeSeed:         return SpeciesId::Tree;
-        case Material::KelpSeed:         return SpeciesId::Kelp;
-        case Material::Spore:            return SpeciesId::Mushroom;
-        case Material::MossSeed:         return SpeciesId::Moss;
-        case Material::MoldSpore:        return SpeciesId::Mold;
-        case Material::YeastSpore:       return SpeciesId::Yeast;
-        case Material::MethanSpore:      return SpeciesId::Methanogen;
-        case Material::ThermoSpore:      return SpeciesId::Thermophile;
-        case Material::SerpSpore:        return SpeciesId::Serpentinizer;
-        case Material::CarbSpore:        return SpeciesId::Carbonate;
-        case Material::CryoSpore:        return SpeciesId::CryoLichen;
-        case Material::BurrowerEgg:      return SpeciesId::Burrower;
-        case Material::VineSeed:         return SpeciesId::DeepVine;
-        case Material::CoreSpore:        return SpeciesId::CoreEater;
-        case Material::BlackDaisySeed:   return SpeciesId::BlackDaisy;
-        case Material::WhiteDaisySeed:   return SpeciesId::WhiteDaisy;
-        case Material::RedFlowerSeed:    return SpeciesId::RedFlower;
-        case Material::OrangeFlowerSeed: return SpeciesId::OrangeFlower;
-        case Material::YellowFlowerSeed: return SpeciesId::YellowFlower;
-        case Material::GreenFlowerSeed:  return SpeciesId::GreenFlower;
-        case Material::BlueFlowerSeed:   return SpeciesId::BlueFlower;
-        case Material::PurpleFlowerSeed: return SpeciesId::PurpleFlower;
-        case Material::PodSeed:          return SpeciesId::PitcherPod;
-        case Material::FleshSeed:        return SpeciesId::Fleshflower;
-        case Material::BalloonSpore:     return SpeciesId::Balloon;
-        case Material::PlastSpore:       return SpeciesId::Plastivore;
-        default:                         return SpeciesId::None;
-    }
-}
-
 enum class RequirementKind : std::uint8_t {
     None = 0,
     TemperatureRange,  // Body temperature must stay within [minTemp, maxTemp]
@@ -232,6 +199,10 @@ struct SpeciesSpec {
     int moveRestMax = 110;
     int moveBurstMin = 25;
     int moveBurstMax = 65;
+    bool usesLight = false;        // Displays Light/IR bank in hoverover UI & tracks photon energy
+    bool absorbsPhotons = false;   // Credited on absorbed photons in creditOrganismPhoton()
+    bool reflectsPhotons = false;  // Credited on reflected photons (WhiteDaisy)
+    bool isEmbeddedGround = false; // Rooted via any body pixel touching ground (Moss, Mold, DeepVine)
 };
 
 inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
@@ -374,6 +345,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
         case SpeciesId::Moss: {
             SpeciesSpec s{};
             s.id = SpeciesId::Moss;
+            s.isEmbeddedGround = true;
             s.name = "Moss";
             s.description = "Moss: varied subsurface root-curtain that sponges tiny amounts of Water/Steam to weather rock into fertile Soil. (Shift-click to tune)";
             s.lifeViewColor = {54, 178, 92};
@@ -407,6 +379,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
         case SpeciesId::Mold: {
             SpeciesSpec s{};
             s.id = SpeciesId::Mold;
+            s.isEmbeddedGround = true;
             s.name = "Mold";
             s.description = "Mold: hardy decomposer colonies that digest Wood/Rot (or impregnate soil into fungus) and weep rare Water.";
             s.lifeViewColor = {196, 224, 92};
@@ -682,6 +655,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
         case SpeciesId::DeepVine: {
             SpeciesSpec s{};
             s.id = SpeciesId::DeepVine;
+            s.isEmbeddedGround = true;
             s.name = "Deep-Root Vine";
             s.description = "Deep-Root Vine: tunnels a deep taproot toward heat and pipes warmth up to its surface leaves.";
             s.lifeViewColor = {72, 232, 162};
@@ -740,6 +714,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
         case SpeciesId::BlackDaisy: {
             SpeciesSpec s{};
             s.id = SpeciesId::BlackDaisy;
+            s.usesLight = true; s.absorbsPhotons = true;
             s.name = "Black Daisy";
             s.description = "Black Daisy: dark-petaled flower that absorbs starlight and conducts heat into the ground.";
             s.lifeViewColor = {104, 96, 134};
@@ -772,6 +747,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
         case SpeciesId::WhiteDaisy: {
             SpeciesSpec s{};
             s.id = SpeciesId::WhiteDaisy;
+            s.usesLight = true; s.absorbsPhotons = true; s.reflectsPhotons = true;
             s.name = "White Daisy";
             s.description = "White Daisy: bright-petaled flower that reflects incoming radiation to keep its planet cool.";
             s.lifeViewColor = {248, 250, 224};
@@ -804,6 +780,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
         case SpeciesId::RedFlower: {
             SpeciesSpec s{};
             s.id = SpeciesId::RedFlower;
+            s.usesLight = true; s.absorbsPhotons = true;
             s.name = "Red Flower";
             s.description = "Red Flower: reduces Rust (boosted by IR/light) into Iron + Oxygen and occasionally fruits Thermite.";
             s.lifeViewColor = {236, 62, 68};
@@ -850,6 +827,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
         case SpeciesId::YellowFlower: {
             SpeciesSpec s{};
             s.id = SpeciesId::YellowFlower;
+            s.usesLight = true; s.absorbsPhotons = true;
             s.name = "Yellow Flower";
             s.description = "Yellow Flower: volcanic bloom feeding on Sulfuric Acid (boosted by IR/light) to produce Sulfur, Oxygen, and buoyant Phosphor, with rare Gold flecks.";
             s.lifeViewColor = {246, 220, 56};
@@ -873,6 +851,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
         case SpeciesId::GreenFlower: {
             SpeciesSpec s{};
             s.id = SpeciesId::GreenFlower;
+            s.usesLight = true; s.absorbsPhotons = true;
             s.name = "Green Flower";
             s.description = "Green Flower: crystalline emerald bloom that detoxifies Chlorine/Acid into O2/Water + Salt snow, or solar-desalinates Brine using absorbed light, with rare Soap.";
             s.lifeViewColor = {58, 224, 114};
@@ -919,6 +898,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
         case SpeciesId::PurpleFlower: {
             SpeciesSpec s{};
             s.id = SpeciesId::PurpleFlower;
+            s.usesLight = true; s.absorbsPhotons = true;
             s.name = "Purple Flower";
             s.description = "Purple Flower: cryo-world bloom consuming Ammonia (any phase, boosted by IR/light) into N2 + H2 with endothermic cooling, and rare Anar.";
             s.lifeViewColor = {188, 92, 246};
@@ -942,6 +922,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
         case SpeciesId::PitcherPod: {
             SpeciesSpec s{};
             s.id = SpeciesId::PitcherPod;
+            s.usesLight = true; s.absorbsPhotons = true;
             s.name = "Pitcher Pod";
             s.description = "Pitcher Pod: bulbous launcher plant that violently fires soap bubbles packed with its seeds (and ~2/3 nearby hitchhikers) into space.";
             s.lifeViewColor = {244, 82, 184};
@@ -985,6 +966,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
         case SpeciesId::Plastivore: {
             SpeciesSpec s{};
             s.id = SpeciesId::Plastivore;
+            s.usesLight = true; s.absorbsPhotons = true;
             s.name = "Plastivore";
             s.description = "Plastivore: phototrophic plastic/soap-eating microbe; uses absorbed photon energy (IR+) to break down Plastic or Soap into Soil + O2/CO2/Methane.";
             s.lifeViewColor = {92, 244, 212};
@@ -1206,6 +1188,35 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             return SpeciesSpec{};
     }
 }
+
+// Derived at compile time directly from SpeciesSpec::seedMaterial (single source of truth).
+inline constexpr std::array<SpeciesId, MaterialTableSize> SeedToSpeciesTable = [] {
+    std::array<SpeciesId, MaterialTableSize> t{};
+    for (std::size_t s = 1; s < static_cast<std::size_t>(SpeciesId::Count); ++s) {
+        const auto sp = static_cast<SpeciesId>(s);
+        const Material sm = speciesSpec(sp).seedMaterial;
+        if (sm != Material{}) {
+            const int idx = materialId(sm) + MaterialTableOffset;
+            if (idx >= 0 && idx < MaterialTableSize) t[static_cast<std::size_t>(idx)] = sp;
+        }
+    }
+    return t;
+}();
+
+inline constexpr SpeciesId seedTargetSpecies(Material m) {
+    const int idx = materialId(m) + MaterialTableOffset;
+    if (idx < 0 || idx >= MaterialTableSize) return SpeciesId::None;
+    return SeedToSpeciesTable[static_cast<std::size_t>(idx)];
+}
+
+inline constexpr bool validateSeedMapping() {
+    for (int i = 0; i < MaterialTableSize; ++i) {
+        const auto m = static_cast<Material>(i - MaterialTableOffset);
+        if (isSeedMaterial(m) != (seedTargetSpecies(m) != SpeciesId::None)) return false;
+    }
+    return true;
+}
+static_assert(validateSeedMapping(), "isSeedMaterial() in Types.hpp is out of sync with SpeciesSpec::seedMaterial in Life.hpp");
 
 struct OrganismInspectInfo {
     std::uint32_t id = 0;

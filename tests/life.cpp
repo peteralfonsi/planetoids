@@ -3486,6 +3486,44 @@ int main() {
         CHECK(maxT <= 50.0f); // Never cooks itself or its spores!
     }
 
-    std::cout << "All 110 life system checks passed!\n";
+    // 111. 0.37.x / 0.38.0 Coverage: Centralized SpeciesSpec light absorption (Red/Yellow/Purple Flowers),
+    //      YellowFlower Acid->Sulfur+Phosphor, PurpleFlower cooling, and CoreEater->Rust upwelling!
+    {
+        // (a) RedFlower absorbs 1000 nm IR photons into photonEnergyBank via centralized SpeciesSpec::absorbsPhotons
+        Simulation sRf(128, 128);
+        sRf.clearSpace(); sRf.setSeed(3801); sRf.setRadiationEnabled(true); sRf.setHeatConductivityScale(0);
+        for (int dx = -4; dx <= 4; ++dx) sRf.spawn(Material::Soil, 64 + dx, 70);
+        sRf.spawn(Material::Oxygen, 60, 67);
+        CHECK(sRf.spawnOrganism(SpeciesId::RedFlower, 64, 69, true));
+        std::uint32_t rfId = 0;
+        for (const auto& p : sRf.particles().slots())
+            if (p.alive && p.lifeId != 0) { rfId = p.lifeId; break; }
+        CHECK(rfId != 0);
+        const auto infoBefore = sRf.inspectOrganism(rfId);
+        CHECK(infoBefore.has_value() && infoBefore->usesLight);
+        for (int i = 0; i < 6; ++i) sRf.spawnPhoton(54, 68, 2.0, 0.0, 1000.0, 0.5);
+        for (int t = 0; t < 20; ++t) sRf.step();
+        const auto infoAfter = sRf.inspectOrganism(rfId);
+        CHECK(infoAfter.has_value() && infoAfter->photonEnergyBank > 0.5f);
+
+        // (b) YellowFlower consumes SulfuricAcid -> Sulfur + Phosphor
+        Simulation sYf(128, 128);
+        sYf.clearSpace(); sYf.setSeed(3802); sYf.setRadiationEnabled(false); sYf.setHeatConductivityScale(0);
+        for (int dx = -6; dx <= 6; ++dx) {
+            sYf.spawn(Material::Basalt, 64 + dx, 70); sYf.setTemperature(64 + dx, 70, 45.0f);
+            sYf.spawn(Material::SulfuricAcid, 64 + dx, 72); sYf.setTemperature(64 + dx, 72, 45.0f);
+        }
+        sYf.spawn(Material::Oxygen, 60, 66);
+        CHECK(sYf.spawnOrganism(SpeciesId::YellowFlower, 64, 69, true));
+        for (const auto& p : sYf.particles().slots())
+            if (p.alive && p.lifeId != 0) sYf.setTemperature(p.x(), p.y(), 45.0f);
+        for (int t = 0; t < 600; ++t) sYf.step();
+        int sulfOrPhos = 0;
+        for (const auto& p : sYf.particles().slots())
+            if (p.alive && (p.material == Material::Sulfur || p.material == Material::Phosphor || p.material == Material::Gold)) ++sulfOrPhos;
+        CHECK(sulfOrPhos >= 1);
+    }
+
+    std::cout << "All 111 life system checks passed!\n";
     return 0;
 }

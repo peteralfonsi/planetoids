@@ -13,6 +13,9 @@ set(SIM_SOURCES
     src/ChunkGrid.cpp
     src/WorldGrid.cpp
     src/Simulation.cpp
+    src/sim/Electronics.cpp
+    src/sim/Explosives.cpp
+    src/sim/Exotics.cpp
     src/Thermal.cpp
     src/Radiation.cpp
     src/Gravity.cpp
@@ -30,6 +33,11 @@ set(SIM_SOURCES
     src/Reactions.cpp
     src/Membrane.cpp
     src/Life.cpp
+    src/life/PlantGrowth.cpp
+    src/life/Microbes.cpp
+    src/life/Metabolism.cpp
+    src/life/Reproduction.cpp
+    src/life/Balloons.cpp
     src/Animals.cpp
     src/History.cpp
     src/Mechanisms.cpp

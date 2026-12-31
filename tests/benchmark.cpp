@@ -64,6 +64,32 @@ int main(int argc,char** argv) {
 #endif
     std::cout << '\n';
     // Two independent concentrations, then their first contact and mixing.
+    if (argc>1 && std::string_view(argv[1])=="--brems") {
+        sim::Simulation brems(2048, 2048);
+        brems.clearSpace();
+        brems.setSeed(3761);
+        brems.setRadiationEnabled(true);
+        const int cx = 1024, cy = 1024;
+        for (int dy = -90; dy <= 90; ++dy)
+            for (int dx = -90; dx <= 90; ++dx)
+                if (dx * dx + dy * dy <= 90 * 90) {
+                    const Material m = ((dx * 7 + dy * 13) % 15 == 0) ? Material::Bremsstrahlite
+                                     : (dx * dx + dy * dy <= 38 * 38) ? Material::Iron : Material::Basalt;
+                    if (brems.spawn(m, cx + dx, cy + dy)) brems.setTemperature(cx + dx, cy + dy, 8500.0f);
+                }
+        const std::array<sim::Cell, 5> others{{{cx - 380, cy - 160}, {cx + 400, cy + 120}, {cx - 100, cy + 400}, {cx + 180, cy - 380}, {cx - 360, cy + 280}}};
+        for (sim::Cell c : others)
+            for (int dy = -52; dy <= 52; ++dy)
+                for (int dx = -52; dx <= 52; ++dx)
+                    if (dx * dx + dy * dy <= 52 * 52) {
+                        const Material m = (dx * dx + dy * dy <= 20 * 20) ? Material::Iron
+                                         : (dx * dx + dy * dy <= 44 * 44) ? Material::Basalt : Material::Water;
+                        if (brems.spawn(m, c.x + dx, c.y + dy)) brems.setTemperature(c.x + dx, c.y + dy, 20.0f);
+                    }
+        measure("Brems cloud", brems, 200);
+        std::cout << "Live photons: " << brems.photons().size() << '\n';
+        return 0;
+    }
     const bool large = argc>1 && std::string_view(argv[1])=="--large";
     const int radius = large ? 96 : 48;
     sim::Simulation liquids(10240,10240);

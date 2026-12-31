@@ -2,6 +2,27 @@
 
 ## 0.37 Mechanisms, Biosphere & Performance
 
+### 0.37.8
+- **Unified Material Registry & Single-Source Seed Mapping** (`src/Types.hpp`, `src/Life.hpp`, `src/Thermal.cpp`, `src/Radiation.cpp`):
+  - Added compile-time O(1) `MaterialRegistry` (`materialMeta(Material)`) in `Types.hpp` unifying phase, physics, thermal, optical, fracture, electrical, and hazard traits with `static_assert` invariants (`validateMaterialRegistry()`), replacing duplicated local lookup tables in `Thermal.cpp` and `Radiation.cpp`.
+  - Replaced the hand-maintained `seedTargetSpecies()` switch in `Life.hpp` with a compile-time `SeedToSpeciesTable` derived directly from `SpeciesSpec::seedMaterial`, guarded by `static_assert(validateSeedMapping())` so `isSeedMaterial()` and `SpeciesSpec` can never drift out of sync.
+- **Life & UI Modular Splits** (`CMakeLists.txt`, `src/Life.cpp`, `src/life/`, `src/main.cpp`, `src/ui/`):
+  - Extracted `src/life/Metabolism.cpp` (942 lines) and `src/life/Reproduction.cpp` (464 lines), trimming `Life.cpp` (`2,939 → 2,274` lines) and `Microbes.cpp` (`1,220 → 505` lines).
+  - Extracted `src/ui/DebugAndMenus.hpp` (`DebugPanel`, `sidebar`, `ScenarioMenu`), `src/ui/PhotonRenderer.hpp` (`drawPhotonsAndTrails`), and `src/ui/HoverCard.hpp` (`drawLifeInspectorCard`), trimming `main.cpp` (`2,614 → 1,872` lines).
+
+### 0.37.7
+- **Centralized Species & Material Metadata** (`src/Life.hpp`, `src/Life.cpp`, `src/Types.hpp`, `src/Solids.cpp`, `src/Radiation.cpp`, `src/Simulation.cpp`):
+  - Added declarative `usesLight`, `absorbsPhotons`, `reflectsPhotons`, and `isEmbeddedGround` flags to `SpeciesSpec`, replacing scattered per-species whitelists in `inspectOrganism()`, `creditOrganismPhoton()`, and root-contact checks.
+  - Centralized `isFuseableExplosive(Material)`, `isHazardElement(Material)`, and `hazardElementName(Material)` in `Types.hpp`, removing duplicated hazard/explosive whitelists across `Solids.cpp`, `Radiation.cpp`, and `Simulation.cpp`.
+- **Modular Subdirectory Refactor** (`CMakeLists.txt`, `src/sim/`, `src/life/`, `src/ui/`):
+  - Split `Simulation.cpp` (5,835 → 1,496 lines) into `src/sim/Explosives.cpp`, `src/sim/Electronics.cpp`, and `src/sim/Exotics.cpp`.
+  - Split `Life.cpp` (6,347 → 2,939 lines) into `src/life/PlantGrowth.cpp`, `src/life/Microbes.cpp`, and `src/life/Balloons.cpp`.
+  - Extracted `drawBlackbodyAuras()` and `drawGasAuras()` from `main.cpp` into `src/ui/WorldOverlays.hpp`.
+  - Kept all core flat data structures (`ParticlePool`, `ChunkGrid`, `Simulation`, `Organism`/`Animal` structs) unchanged for zero-overhead performance.
+- **Test Coverage & Brems Benchmark** (`tests/reactions.cpp`, `tests/life.cpp`, `tests/benchmark.cpp`):
+  - Added Check 57 (`MoltenPlutonium`/`GaseousPlutonium` phase transitions, `Iron + Soil/Brine → Rust`, `Iron` Haber-Bosch, deep-buried `Rot → Oil/Plastic`) and Check 111 (`RedFlower` 1000 nm IR absorption via `SpeciesSpec`, `YellowFlower` `SulfuricAcid → Sulfur/Phosphor`).
+  - Added `--brems` benchmark mode to `planetoid-bench` (67.9k-particle hot Brems cloud + 5 nearby planetoids).
+
 ### 0.37.6
 - **Molten & Gaseous Plutonium** (`src/Types.hpp`, `src/Simulation.cpp`, `src/Radiation.cpp`, `src/Palette.hpp`):
   - Added `MoltenPlutonium` (melts at `640 °C`, density `3.20`) and `GaseousPlutonium` (boils at `3228 °C`, density `0.36`) with green-teal liquid/vapor visuals, phase-menu support, and full fission/neutron-capture continuity across all three phases.

@@ -92,7 +92,7 @@ void runVacuumSlice(Photon* photons, const std::int16_t* ownerData,
                                     mat != Material::Antihydrogen && !isGasGiantGas(mat) &&
                                     !(p.wavelength >= 2000.0f &&
                                       (mat == Material::CO2 || mat == Material::Methane || mat == Material::Steam))) {
-                                    const auto optics = opticalProperties(mat);
+                                    const auto& optics = materialMeta(mat).optical;
                                     const float trans = optics.transmission;
                                     const float scat = optics.scattering;
                                     if (trans > 0.0f || scat > 0.0f) {
@@ -1287,20 +1287,8 @@ void Simulation::advanceRadiation() {
                                 matter->aux1 = 0;
                                 neutroniumHandles_.push_back(mh);
                             }
-                            if (targetMat == Material::Bremsstrahlite || targetMat == Material::Cryolite ||
-                                targetMat == Material::Calorite || targetMat == Material::Brimstone ||
-                                targetMat == Material::Plutonium || targetMat == Material::Neutronium ||
-                                targetMat == Material::Chronite || targetMat == Material::Strangelet ||
-                                isAntimatter(targetMat)) {
-                                const char* tname =
-                                    targetMat == Material::Bremsstrahlite ? "Bremsstrahlite" :
-                                    targetMat == Material::Cryolite       ? "Cryolite" :
-                                    targetMat == Material::Calorite       ? "Calorite" :
-                                    targetMat == Material::Brimstone      ? "Brimstone" :
-                                    targetMat == Material::Plutonium      ? "Plutonium" :
-                                    targetMat == Material::Neutronium     ? "Neutronium" :
-                                    targetMat == Material::Chronite       ? "Chronite" :
-                                    targetMat == Material::Strangelet     ? "Strangelet" : "Antimatter";
+                            if (isHazardElement(targetMat)) {
+                                const char* tname = hazardElementName(targetMat);
                                 recordHistory(exclusiveBodyAt(x, y), HistoryCategory::Hazard,
                                               "ntrans:" + std::to_string(static_cast<int>(targetMat)),
                                               std::string(tname) + " formed by neutron transmutation",
@@ -1459,7 +1447,7 @@ void Simulation::advanceRadiation() {
                     break;
                 }
             }
-            auto optics=opticalProperties(matter->material);
+            auto optics = materialMeta(matter->material).optical;
             // Greenhouse gases (CO2, Methane, Steam) selectively absorb outgoing thermal infrared
             // (>= 2000 nm) while staying transparent to incoming visible/near-IR starlight!
             if (p.wavelength >= 2000.0f) {

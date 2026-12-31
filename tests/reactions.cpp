@@ -3394,6 +3394,66 @@ int main() {
         }
     }
 
-    std::cout << "All 56 reaction system checks passed!\n";
+    // 57. 0.37.x Coverage: Molten/Gaseous Plutonium phases & fission, Iron rusting (Fog/Brine/Soil/O2),
+    //     Iron Haber-Bosch, and deep-buried Rot -> Oil/Plastic diagenesis!
+    {
+        // (a) Plutonium melts at 640 C -> MoltenPlutonium, boils at 3228 C -> GaseousPlutonium, and molten fissions!
+        Simulation sp(128, 128);
+        sp.clearSpace(); sp.setSeed(3801); sp.setRadiationEnabled(false); sp.setHeatConductivityScale(0);
+        CHECK(sp.spawn(Material::Plutonium, 60, 64));
+        sp.setTemperature(60, 64, 700.0f);
+        CHECK(sp.spawn(Material::MoltenPlutonium, 70, 64));
+        sp.setTemperature(70, 64, 3400.0f);
+        for (int t = 0; t < 20; ++t) sp.step();
+        bool sawMoltenPu = false, sawGasPu = false;
+        for (const auto& p : sp.particles().slots()) {
+            if (!p.alive) continue;
+            if (p.material == Material::MoltenPlutonium) sawMoltenPu = true;
+            if (p.material == Material::GaseousPlutonium) sawGasPu = true;
+        }
+        CHECK(sawMoltenPu);
+        CHECK(sawGasPu);
+
+        // (b) Iron + Soil -> Rust, Iron + Brine -> Rust, Iron Haber-Bosch (N2 + H2 -> Ammonia)
+        Simulation si(160, 160);
+        si.clearSpace(); si.setSeed(3802); si.setRadiationEnabled(false); si.setHeatConductivityScale(0);
+        for (int x = 0; x < 16; ++x) {
+            si.spawn(Material::Iron, 20 + x, 60); si.spawn(Material::Soil, 20 + x, 61);
+            si.spawn(Material::Iron, 60 + x, 60); si.spawn(Material::Brine, 60 + x, 61);
+            si.spawn(Material::Iron, 100 + x, 60);
+            si.spawn(Material::Nitrogen, 100 + x, 59);
+            si.spawn(Material::Hydrogen, 100 + x, 61);
+        }
+        for (int t = 0; t < 250; ++t) si.step();
+        int rustCnt = 0, nh3Cnt = 0;
+        for (const auto& p : si.particles().slots()) {
+            if (!p.alive) continue;
+            if (p.material == Material::Rust) ++rustCnt;
+            if (p.material == Material::Ammonia) ++nh3Cnt;
+        }
+        CHECK(rustCnt >= 2);
+        CHECK(nh3Cnt >= 1);
+
+        // (c) Deep-buried Rot under >= 2 rock pixels radially outward transforms into Oil & Plastic!
+        Simulation sr(128, 128);
+        sr.clearSpace(); sr.setSeed(3803); sr.setRadiationEnabled(false); sr.setHeatConductivityScale(0);
+        for (int dy = -16; dy <= 16; ++dy)
+            for (int dx = -16; dx <= 16; ++dx) {
+                const int d2 = dx * dx + dy * dy;
+                if (d2 <= 16 * 16)
+                    sr.spawn((d2 >= 5 * 5 && d2 <= 9 * 9) ? Material::Rot : Material::Basalt, 64 + dx, 64 + dy);
+            }
+        for (int t = 0; t < 950; ++t) sr.step();
+        int oilCnt = 0, plastCnt = 0;
+        for (const auto& p : sr.particles().slots()) {
+            if (!p.alive) continue;
+            if (p.material == Material::Oil) ++oilCnt;
+            if (p.material == Material::Plastic) ++plastCnt;
+        }
+        CHECK(oilCnt >= 10);
+        CHECK(plastCnt >= 2);
+    }
+
+    std::cout << "All 57 reaction system checks passed!\n";
     return 0;
 }

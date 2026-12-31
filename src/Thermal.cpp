@@ -476,12 +476,6 @@ void Simulation::updatePhases() {
     if (coolStep == 4 && (tickCount_ & 3U) != 0) return;
     if (coolStep == 3 && (tickCount_ % 3U) != 0) return;
     if (coolStep == 2 && (tickCount_ & 1U) != 0) return;
-    static constexpr auto table = [] {
-        std::array<ThermalProperties, ThermalTypes> t{};
-        for (int i = 0; i < ThermalTypes; ++i)
-            t[i] = thermalProperties(static_cast<Material>(i - ThermalOffset));
-        return t;
-    }();
     bool foundLava = false;
     auto& slots = particles_.slots();
     const std::size_t n = slots.size();
@@ -497,7 +491,7 @@ void Simulation::updatePhases() {
         }
         const auto original = p.material;
         if (original == Material::Lava) foundLava = true;
-        auto spec = table[static_cast<std::size_t>(materialId(original) + ThermalOffset)];
+        auto spec = materialMeta(original).thermal;
         if (!vacuumFields_.empty() && original != Material::VacuumSeed &&
             original != Material::Adamantite && original != Material::Grail &&
             original != Material::Chronite && original != Material::BlackHole &&
@@ -534,7 +528,7 @@ void Simulation::updatePhases() {
                 result = spec.heatInto;
             } else {
                 const auto origin = p.phaseOrigin == Material{} ? Material::Basalt : p.phaseOrigin;
-                const float freeze = table[static_cast<std::size_t>(materialId(origin) + ThermalOffset)].heatPoint;
+                const float freeze = materialMeta(origin).thermal.heatPoint;
                 if (p.temperature < freeze + 50) p.coolingTicks += coolStep;
                 else p.coolingTicks = 0;
                 if (p.temperature < freeze) result = p.coolingTicks < 25 ? Material::Obsidian : origin;
