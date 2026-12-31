@@ -144,6 +144,11 @@ public:
         const Chunk* c = chunks_[static_cast<std::size_t>((y >> 6) * chunksWide_ + (x >> 6))].get();
         return (c && c->occupied > 0) ? c->cells.data() : nullptr;
     }
+    const Material* chunkMaterials(int x, int y) const {
+        if (!inBounds(x, y)) return nullptr;
+        const Chunk* c = chunks_[static_cast<std::size_t>((y >> 6) * chunksWide_ + (x >> 6))].get();
+        return (c && c->occupied > 0) ? c->materials.data() : nullptr;
+    }
     bool sleeping(int x, int y) const;
     std::size_t sleepingCount() const;
     std::uint64_t revision() const { return revision_; }

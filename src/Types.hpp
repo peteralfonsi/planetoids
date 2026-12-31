@@ -40,6 +40,10 @@ enum class Material : std::int16_t {
     Strangelet=79, Spaghetti=80, BlackHole=81, WhiteHole=82,
     Antisand=83, Antiwater=84, Antihydrogen=85, VacuumSeed=86, Brimstone=87,
     Dest=88, Fireworks=89, ChaffBomb=90, Chaff=91, Cluster=92, Flashbang=93, Plutonium=94, Neutronium=95, Lightning=96, Fog=97,
+    Conduit=99, TeslaCoil=100, Battery=101,
+    Electrode=102, PressurePlate=103, Beacon=104, Emitter=105, SolarCell=106,
+    TempSensor=107, Peltier=108, Thruster=109, Repeater=110,
+    Sanctuary=111, Switch=112,
     FrozenOil=-1, MoltenIron=-2, MoltenGold=-3, MoltenGlass=-4,
     MoltenPumice=-5, MoltenQuartz=-6, MoltenAnar=-7, MoltenCarbon=-8,
     MoltenSlurry=-9, MoltenClay=-10, MoltenGrail=-11,
@@ -70,17 +74,22 @@ enum class Material : std::int16_t {
     RedFlowerSeed=-82, OrangeFlowerSeed=-83, YellowFlowerSeed=-84,
     GreenFlowerSeed=-85, BlueFlowerSeed=-86, PurpleFlowerSeed=-87,
     PodSeed=-88, BalloonSpore=-89, PlastSpore=-90, FleshSeed=-91,
+    MoltenPlutonium=-92, GaseousPlutonium=-93,
 };
-// Photon & Neutron live in the radiation layer, not the material grid.
+// Photon, Neutron, and Spark live outside the material grid (radiation / electrical overlay).
 // Reserve their IDs so materials cannot reuse them.
 inline constexpr int PhotonElementId = 24;
 inline constexpr int NeutronElementId = 78;
+inline constexpr int SparkElementId = 98;
 // Exclusive upper bound (max positive Material ID + 1) so MaterialCount + (-MinMaterialId) covers all IDs.
-inline constexpr int MaterialCount = 98;
-static_assert(static_cast<int>(Material::Fog) < MaterialCount,
+inline constexpr int MaterialCount = 113;
+static_assert(static_cast<int>(Material::Switch) < MaterialCount,
               "MaterialCount must be strictly greater than the highest positive Material ID");
-inline constexpr int MinMaterialId = -91;
+inline constexpr int MinMaterialId = -93;
 inline constexpr int materialId(Material m) { return static_cast<int>(m); }
+inline constexpr bool isPlutonium(Material m) {
+    return m == Material::Plutonium || m == Material::MoltenPlutonium || m == Material::GaseousPlutonium;
+}
 inline constexpr bool repelledByGravity(Material m) {
     return m == Material::Anar || m == Material::MoltenAnar || m == Material::GaseousAnar;
 }
@@ -94,7 +103,8 @@ inline constexpr bool isSolid(Material material) {
 }
 
 inline constexpr bool isGas(Material material) {
-    if (material == Material::GaseousPlatinum || material == Material::GaseousAcid ||
+    if (material == Material::GaseousPlatinum || material == Material::GaseousPlutonium ||
+        material == Material::GaseousAcid ||
         material == Material::GaseousSoap || material == Material::GaseousMercury ||
         material == Material::GaseousSalt || material == Material::GaseousEthanol ||
         (material <= Material::GaseousOil && material >= Material::GaseousGrail)) return true;
@@ -123,7 +133,7 @@ inline constexpr bool isGasGiantGas(Material material) {
 
 inline constexpr bool isLiquid(Material material) {
     if (material == Material::Water || material == Material::Antiwater || material == Material::Oil || material == Material::Lava ||
-        material == Material::MoltenGallium || material == Material::MoltenPlatinum ||
+        material == Material::MoltenGallium || material == Material::MoltenPlatinum || material == Material::MoltenPlutonium ||
         material == Material::Nitroglycerin || material == Material::SulfuricAcid ||
         material == Material::Soap || material == Material::Glue ||
         material == Material::Mercury || material == Material::Brine ||
@@ -181,7 +191,7 @@ inline constexpr MaterialProperties properties(Material material) {
         case Material::MoltenSlurry: return {1.2f,.45f,.2f,0,.03f};
         case Material::MoltenGrail: return {2.7f,.45f,.2f,0,.03f};
         case Material::Oil:         return {0.65f, 0.42f, 0.20f, 0, 0.05f};
-        case Material::Iron:        return {3.50f, 0.85f, 0.28f, 38};
+        case Material::Iron:        return {3.30f, 0.85f, 5.00f, 38};
         case Material::Sand:        return {1.80f, 0.72f, 0.28f, 30};
         case Material::Clay:        return {2.10f, 0.65f, 0.35f, 90};
         case Material::Slurry:      return {1.40f, 0.55f, 0.20f, 9};
@@ -227,8 +237,8 @@ inline constexpr MaterialProperties properties(Material material) {
         case Material::Glue: return {1.18f, 0.42f, 0.35f, 0.0f, 0.04f};
         case Material::FrozenGlue: return {1.22f, 0.65f, 1.6f, 34.0f};
         case Material::Sponge: return {0.62f, 0.78f, 2.4f, 44.0f};
-        case Material::Phosphor: return {2.35f, 0.72f, 2.2f, 34.0f};
-        case Material::MoltenPhosphor: return {2.25f, 0.45f, 0.22f, 0.0f, 0.05f};
+        case Material::Phosphor: return {1.15f, 0.72f, 0.55f, 34.0f};
+        case Material::MoltenPhosphor: return {1.10f, 0.45f, 0.22f, 0.0f, 0.05f};
         case Material::Fuse: return {1.05f, 0.76f, 2.5f, 42.0f};
         case Material::Mirror: return {2.60f, 0.72f, 2.4f, 34.0f};
         case Material::MoltenMirror: return {2.50f, 0.45f, 0.22f, 0.0f, 0.05f};
@@ -265,7 +275,7 @@ inline constexpr MaterialProperties properties(Material material) {
         case Material::WhitePetal: return {0.65f, 0.78f, 2.4f, 44.0f};
         case Material::BlackDaisySeed: return {1.30f, 0.98f, 6.0f, 89.0f};
         case Material::WhiteDaisySeed: return {1.30f, 0.98f, 6.0f, 89.0f};
-        case Material::Rust: return {1.52f, 0.72f, 3.8f, 42.0f};
+        case Material::Rust: return {1.48f, 0.72f, 2.4f, 42.0f};
         case Material::RedFlowerSeed:
         case Material::OrangeFlowerSeed:
         case Material::YellowFlowerSeed:
@@ -304,10 +314,26 @@ inline constexpr MaterialProperties properties(Material material) {
         case Material::Chaff:     return {0.14f, 0.22f, 0.05f, 18.0f, 0.45f};
         case Material::Cluster:   return {1.80f, 0.74f, 0.25f, 30.0f};
         case Material::Flashbang: return {1.60f, 0.72f, 0.25f, 30.0f};
-        case Material::Plutonium: return {3.50f, 0.74f, 100.0f, 34.0f};
+        case Material::Plutonium: return {3.30f, 0.74f, 100.0f, 34.0f};
+        case Material::MoltenPlutonium: return {3.20f, 0.45f, 0.20f, 0.0f, 0.04f};
+        case Material::GaseousPlutonium: return {0.36f, 0.35f, 0.0f, 0.0f, 0.0f};
         case Material::Neutronium: return {85.0f, 0.76f, 100.0f, 36.0f};
         case Material::Lightning:  return {0.02f, 0.30f, 0.0f, 0.0f, 0.0f};
         case Material::Fog:        return {0.095f, 0.34f, 0.0f, 0.0f, 0.0f};
+        case Material::Conduit:       return {3.40f, 0.80f, 18.0f, 38.0f};
+        case Material::TeslaCoil:     return {4.20f, 0.80f, 20.0f, 38.0f};
+        case Material::Battery:       return {2.80f, 0.78f, 16.0f, 36.0f};
+        case Material::Electrode:     return {4.40f, 0.80f, 20.0f, 38.0f};
+        case Material::PressurePlate: return {3.60f, 0.80f, 18.0f, 38.0f};
+        case Material::Beacon:        return {3.20f, 0.80f, 18.0f, 38.0f};
+        case Material::Emitter:       return {3.80f, 0.80f, 18.0f, 38.0f};
+        case Material::SolarCell:     return {2.60f, 0.78f, 16.0f, 36.0f};
+        case Material::TempSensor:    return {3.30f, 0.80f, 18.0f, 38.0f};
+        case Material::Peltier:       return {3.70f, 0.80f, 18.0f, 38.0f};
+        case Material::Thruster:      return {4.10f, 0.80f, 20.0f, 38.0f};
+        case Material::Repeater:      return {3.50f, 0.80f, 18.0f, 38.0f};
+        case Material::Sanctuary:     return {3.60f, 0.80f, 20.0f, 38.0f};
+        case Material::Switch:        return {3.40f, 0.80f, 18.0f, 38.0f};
         case Material::MoltenGallium: return {1.70f, 0.45f, 0.20f, 0.0f, 0.05f};
         case Material::LiquidOxygen: return {1.14f, 0.48f, 0.24f, 0.0f, 0.08f};
         case Material::SolidOxygen: return {1.43f, 0.65f, 1.2f, 30.0f};
@@ -397,7 +423,9 @@ inline constexpr ThermalProperties thermalProperties(Material m) {
         case Material::Chaff:     return {18.f,.5f,1538,-274,Material::MoltenIron};
         case Material::Cluster:   return {1.5f,.8f};
         case Material::Flashbang: return {1.4f,.8f};
-        case Material::Plutonium: return {22.f,.14f,10001,-274,{},{},20.f};
+        case Material::Plutonium: return {22.f,.14f,640,-274,Material::MoltenPlutonium,{},20.f};
+        case Material::MoltenPlutonium: return {18.f,.18f,3228,640,Material::GaseousPlutonium,Material::Plutonium,700.f};
+        case Material::GaseousPlutonium: return {.08f,.18f,10001,3228,{},Material::MoltenPlutonium,3350.f};
         case Material::Neutronium: return {26.f,.25f,10001,-274,{},{},20.f};
         case Material::Lightning:  return {1.0f,.5f,10001,-274,{},{},1800.f};
         case Material::Fog:        return {.04f,2.0f,100.f,0.f,Material::Steam,Material::Ice,20.f};
@@ -475,7 +503,7 @@ inline constexpr ThermalProperties thermalProperties(Material m) {
         case Material::Nova: return {.5f,1.0f,10001,-274,{},{},20.f};
         case Material::Quake: return {.5f,1.0f,10001,-274,{},{},20.f};
         case Material::Thermite: return {.8f,1.2f,10001,-274,{},{},20.f};
-        case Material::Frost: return {.65f,1.8f,10001,-274,{},{},-120.f};
+        case Material::Frost: return {.65f,1.8f,10001,-274,{},{},20.f};
         case Material::Wood: return {.08f,1.70f,500,-274,Material::Carbon,{},20.f};
         case Material::Platinum: return {71.6f,.133f,1768,-274,Material::MoltenPlatinum,{},20.f};
         case Material::MoltenPlatinum: return {55.f,.18f,3825,1768,Material::GaseousPlatinum,Material::Platinum,1850.f};
@@ -554,6 +582,20 @@ inline constexpr ThermalProperties thermalProperties(Material m) {
         case Material::Plasma: return {.80f,60.0f,10001,-274,{},{},8000.f};
         case Material::Oil: return {.15f,1.9f,300,-30,Material::GaseousOil,Material::FrozenOil};
         case Material::Iron: return {80.f,.45f,1538,-274,Material::MoltenIron};
+        case Material::Conduit: return {95.f,.42f,1450,-274,Material::MoltenIron,{},20.f};
+        case Material::TeslaCoil: return {110.f,.45f,1800,-274,Material::MoltenIron,{},20.f};
+        case Material::Battery: return {18.f,.90f,380,-274,Material::SulfuricAcid,{},20.f};
+        case Material::Electrode: return {120.f,.45f,2200,-274,Material::MoltenIron,{},20.f};
+        case Material::PressurePlate: return {65.f,.50f,1450,-274,Material::MoltenIron,{},20.f};
+        case Material::Beacon: return {55.f,.55f,1350,-274,Material::MoltenIron,{},20.f};
+        case Material::Emitter: return {75.f,.50f,1600,-274,Material::MoltenIron,{},20.f};
+        case Material::SolarCell: return {45.f,.70f,1400,-274,Material::MoltenGlass,{},20.f};
+        case Material::TempSensor: return {60.f,.55f,1500,-274,Material::MoltenIron,{},20.f};
+        case Material::Peltier: return {85.f,.55f,1650,-274,Material::MoltenIron,{},20.f};
+        case Material::Thruster: return {95.f,.48f,1850,-274,Material::MoltenIron,{},20.f};
+        case Material::Repeater: return {90.f,.45f,1500,-274,Material::MoltenIron,{},20.f};
+        case Material::Sanctuary: return {75.f,.45f,1750,-274,Material::MoltenPlatinum,{},20.f};
+        case Material::Switch: return {85.f,.45f,1450,-274,Material::MoltenIron,{},20.f};
         case Material::Gold: return {317.f,.129f,1064,-274,Material::MoltenGold};
         case Material::Sand: return {2.f,.83f,1700,-274,Material::MoltenGlass};
         case Material::Sandstone: return {2.f,.83f,1400,-274,Material::Lava};
@@ -752,9 +794,104 @@ inline constexpr float fractureStrength(Material m) {
             return 95.0f;
         case Material::Neutronium:
             return 30.0f;
+        case Material::Conduit:
+            return 90.0f;
+        case Material::TeslaCoil:
+        case Material::Electrode:
+        case Material::Thruster:
+            return 220.0f;
+        case Material::PressurePlate:
+        case Material::Beacon:
+        case Material::Emitter:
+        case Material::SolarCell:
+        case Material::TempSensor:
+        case Material::Peltier:
+        case Material::Repeater:
+        case Material::Switch:
+            return 120.0f;
+        case Material::Sanctuary:
+            return 160.0f;
+        case Material::Battery:
+            return 55.0f;
         default:
             return 42.0f;
     }
+}
+
+inline constexpr bool isElectronicsMaterial(Material m) {
+    return m == Material::Conduit || m == Material::TeslaCoil || m == Material::Battery ||
+           m == Material::Electrode || m == Material::PressurePlate || m == Material::Beacon ||
+           m == Material::Emitter || m == Material::SolarCell || m == Material::TempSensor ||
+           m == Material::Peltier || m == Material::Thruster || m == Material::Repeater ||
+           m == Material::Sanctuary || m == Material::Switch;
+}
+
+// Electrical resistance per conductive pixel (0.0f = non-conductive insulator).
+// Moving through a pixel subtracts resistance (scaled by 1.414 on diagonals) from Spark strength
+// and imparts mild Joule heating proportional to resistance.
+inline constexpr float sparkResistance(Material m) {
+    switch (m) {
+        case Material::Conduit:
+            return 0.5f;
+        case Material::Gold:
+        case Material::MoltenGold:
+        case Material::Platinum:
+        case Material::MoltenPlatinum:
+        case Material::TeslaCoil:
+        case Material::Battery:
+        case Material::Electrode:
+        case Material::PressurePlate:
+        case Material::Beacon:
+        case Material::Emitter:
+        case Material::SolarCell:
+        case Material::TempSensor:
+        case Material::Peltier:
+        case Material::Thruster:
+        case Material::Repeater:
+        case Material::Sanctuary:
+        case Material::Switch:
+            return 1.0f;
+        case Material::Iron:
+        case Material::MoltenIron:
+        case Material::Mercury:
+        case Material::FrozenMercury:
+        case Material::Gallium:
+        case Material::MoltenGallium:
+            return 2.0f;
+        case Material::Lead:
+        case Material::MoltenLead:
+        case Material::Iridium:
+        case Material::MoltenIridium:
+        case Material::Osmium:
+        case Material::MoltenOsmium:
+        case Material::Plutonium:
+            return 2.5f;
+        case Material::Brine:
+        case Material::SulfuricAcid:
+        case Material::Carbon:
+        case Material::Chaff:
+        case Material::Rust:
+            return 3.5f;
+        default:
+            return 0.0f;
+    }
+}
+
+inline constexpr bool isConductive(Material m) {
+    return sparkResistance(m) > 0.0f;
+}
+
+// Conduit (insulated wire) only conducts to itself and other Electronics elements,
+// never shorting into adjacent Iron/Gold/Brine/etc.
+// Switch ONLY conducts signal to/from Conduit and Switch (and only when enabled, checked in updateSparks);
+// fused Iron and fused Rust act as Switch ON/OFF control inputs rather than signal conductors.
+inline constexpr bool canSparkConduct(Material from, Material to) {
+    if (!isConductive(from) || !isConductive(to)) return false;
+    if (from == Material::Switch) return to == Material::Switch || to == Material::Conduit;
+    if (to == Material::Switch) return from == Material::Switch || from == Material::Conduit;
+    if (from == Material::Conduit) return isElectronicsMaterial(to);
+    if (to == Material::Conduit) return isElectronicsMaterial(from);
+    return true;
 }
 
 inline int clampLiquidSearchDistance(int distance) {

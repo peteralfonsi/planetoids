@@ -939,6 +939,83 @@ const std::array<ReactionRule, RxCount>& makeReactionTable() {
                 .outcome = { .kind = ReactionOutcomeKind::Erase },
             },
         };
+        t[RxIronRustFog] = ReactionRule{
+            .id = RxIronRustFog,
+            .name = "Iron + Fog corrosion -> Rust",
+            .primary = Material::Iron,
+            .chancePerMille = 3,
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::Transform,
+                .matA = Material::Rust,
+                .detachFused = false,
+            },
+            .reagent1 = {
+                .match = ReagentMatch::Exact,
+                .material = Material::Fog,
+                .radius = 1,
+                .outcome = { .kind = ReactionOutcomeKind::Keep },
+            },
+        };
+        t[RxIronRustBrine] = ReactionRule{
+            .id = RxIronRustBrine,
+            .name = "Iron + Brine rapid corrosion -> Rust",
+            .primary = Material::Iron,
+            .chancePerMille = 4,
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::Transform,
+                .matA = Material::Rust,
+                .detachFused = false,
+            },
+            .reagent1 = {
+                .match = ReagentMatch::Exact,
+                .material = Material::Brine,
+                .radius = 1,
+                .outcome = { .kind = ReactionOutcomeKind::Keep },
+            },
+        };
+        t[RxIronRustO2] = ReactionRule{
+            .id = RxIronRustO2,
+            .name = "Iron + Oxygen slow dry oxidation -> Rust",
+            .primary = Material::Iron,
+            .chancePerMille = 1,
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::Transform,
+                .matA = Material::Rust,
+                .detachFused = false,
+            },
+            .reagent1 = {
+                .match = ReagentMatch::Exact,
+                .material = Material::Oxygen,
+                .radius = 1,
+                .outcome = { .kind = ReactionOutcomeKind::Erase },
+            },
+        };
+        t[RxIronRustSoil] = ReactionRule{
+            .id = RxIronRustSoil,
+            .name = "Iron + Soil damp corrosion -> Rust",
+            .primary = Material::Iron,
+            .chancePerMille = 3,
+            .primaryOutcome = {
+                .kind = ReactionOutcomeKind::Transform,
+                .matA = Material::Rust,
+                .detachFused = false,
+            },
+            .reagent1 = {
+                .match = ReagentMatch::Exact,
+                .material = Material::Soil,
+                .radius = 1,
+                .outcome = { .kind = ReactionOutcomeKind::Keep },
+            },
+        };
+        t[RxIronHaber] = ReactionRule{
+            .id = RxIronHaber,
+            .name = "Iron Haber-Bosch (N2 + H2 -> Ammonia)",
+            .primary = Material::Iron,
+            .chancePerMille = 12,
+            .primaryOutcome = { .kind = ReactionOutcomeKind::Keep, .deltaTemp = 8.0f },
+            .reagent1 = { .match = ReagentMatch::Exact, .material = Material::Nitrogen, .radius = 2, .outcome = { .kind = ReactionOutcomeKind::Transform, .matA = Material::Ammonia, .deltaTemp = 8.0f } },
+            .reagent2 = { .match = ReagentMatch::Exact, .material = Material::Hydrogen, .radius = 2, .outcome = { .kind = ReactionOutcomeKind::Transform, .matA = Material::Ammonia, .deltaTemp = 8.0f } },
+        };
 
         // --- Volcanic outgassing & hydrothermal reactions ---
         // Standalone Limestone thermal calcination (>= 825 C): decomposes into CO2 (65%) or Sand (35%)
@@ -1156,11 +1233,11 @@ const std::array<MaterialRuleBucket, MatIndexSpan>& activeRuleIndex() {
     return idx;
 }
 
-// Precomputed circular offset tables for radii 1..4 (radius 1 = 8-connected neighbors).
+// Precomputed circular offset tables for radii 1..20 (radius 1 = 8-connected neighbors).
 const std::vector<Cell>& ringOffsets(int radius) {
-    static const std::array<std::vector<Cell>, 5> rings = [] {
-        std::array<std::vector<Cell>, 5> r{};
-        for (int rad = 1; rad <= 4; ++rad) {
+    static const std::array<std::vector<Cell>, 21> rings = [] {
+        std::array<std::vector<Cell>, 21> r{};
+        for (int rad = 1; rad <= 20; ++rad) {
             const int r2Max = (rad == 1) ? 2 : (rad * rad + 1);
             for (int dy = -rad; dy <= rad; ++dy) {
                 for (int dx = -rad; dx <= rad; ++dx) {
@@ -1174,7 +1251,7 @@ const std::vector<Cell>& ringOffsets(int radius) {
         }
         return r;
     }();
-    return rings[std::clamp(radius, 1, 4)];
+    return rings[static_cast<std::size_t>(std::clamp(radius, 1, 20))];
 }
 
 bool matchesReagent(const ReagentSpec& spec, const Particle& q) {
@@ -1209,7 +1286,7 @@ const ReactionRule* reactionById(int id) {
 
 bool materialHasActiveReactions(Material m) {
     if (m == Material::Sponge || m == Material::Quartz || m == Material::Water || m == Material::Steam ||
-        isSeedMaterial(m) || m == Material::Rot) return true;
+        m == Material::GaseousAcid || isSeedMaterial(m) || m == Material::Rot) return true;
     const int slot = materialId(m) + MatIndexOffset;
     if (slot < 0 || slot >= MatIndexSpan) return false;
     return activeRuleIndex()[static_cast<std::size_t>(slot)].count > 0;
@@ -1496,12 +1573,52 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
         }
         particle.countdown -= dec;
         if (particle.countdown <= 0) {
+            const std::int16_t finishedId = particle.pendingReaction;
             particle.pendingReaction = RxNone;
             particle.countdown = -1;
+            // 0.37.3 Deep-buried Rot diagenesis: Rot buried beneath >= 2 pixels of rock radially
+            // outward transforms into 50% Oil, 15% Plastic, or 35% Soil instead of pure Soil!
+            if (finishedId == RxRotToSoil && particle.material == Material::Rot && particle.owner >= 0) {
+                const int px = particle.x(), py = particle.y();
+                const FieldSample g = gravityAt(float(px) + 0.5f, float(py) + 0.5f);
+                if (g.strength > 0.01f) {
+                    const float gm = std::max(1e-4f, std::hypot(g.x, g.y));
+                    const float ux = -g.x / gm, uy = -g.y / gm;
+                    int rockAbove = 0;
+                    for (int step = 1; step <= 4; ++step) {
+                        const int ox = px + int(std::lround(ux * float(step)));
+                        const int oy = py + int(std::lround(uy * float(step)));
+                        if (!planetoid_.grid.inBounds(ox, oy)) break;
+                        const auto* oq = particles_.get(planetoid_.grid.at(ox, oy));
+                        if (!oq || isFreeGas(*oq)) continue;
+                        if (oq->material == Material::Basalt || oq->material == Material::Granite ||
+                            oq->material == Material::Sandstone || oq->material == Material::Limestone ||
+                            oq->material == Material::Olivine || oq->material == Material::Quartz ||
+                            oq->material == Material::Clay || oq->material == Material::Iron ||
+                            oq->material == Material::Rust) {
+                            ++rockAbove;
+                        }
+                    }
+                    if (rockAbove >= 2) {
+                        const unsigned roll = rng_() % 100U;
+                        const Material outMat = (roll < 50U) ? Material::Oil
+                                              : ((roll < 65U) ? Material::Plastic : Material::Soil);
+                        particle.material = outMat;
+                        particle.mass = defaultParticleMass(outMat);
+                        planetoid_.grid.layer(particle.owner).replace(particle.local.x, particle.local.y, handle, outMat);
+                        planetoid_.grid.disturb(px, py, particle.owner);
+                        ++visualRevision_;
+                        return true;
+                    }
+                }
+            }
             if (pendingRule) {
                 return applyReactionOutcome(handle, particle, pendingRule->primaryOutcome, pendingRule);
             }
         } else {
+            if (particle.pendingReaction == RxRotToSoil && (particle.countdown & 15) == 0) {
+                planetoid_.grid.layer(particle.owner).disturb(particle.local.x, particle.local.y);
+            }
             if (particle.material == Material::Fire || particle.material == Material::Plasma) {
                 ++visualRevision_;
             }
@@ -1710,6 +1827,105 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
         }
     }
 
+    // 1b4. 0.35.3 Volcanic ash/soot plume lightning: large, airborne/turbulent Soot clouds
+    //      (e.g. volcanic eruptions or massive fires — never static soot sitting on the ground,
+    //      even if hot on a Calorite world!) discharge!
+    if (particle.material == Material::Soot && particle.solidGroup == 0 &&
+        ((tickCount_ + static_cast<std::uint64_t>(handle)) & 31U) == 0U &&
+        lightningBolts_.size() < 24 &&
+        (lastCloudLightningTick_ == 0ULL || tickCount_ >= lastCloudLightningTick_ + 16ULL)) {
+        const int px = particle.x(), py = particle.y();
+        const bool active = (particle.blockedTicks == 0) ||
+                            (std::hypot(particle.vx, particle.vy) >= 0.25f) ||
+                            (std::abs(pressure_.sample(px, py).p) >= 1.5f);
+        if (active) {
+            bool exposed = false;
+            for (Cell d : {Cell{1,0}, Cell{-1,0}, Cell{0,1}, Cell{0,-1}}) {
+                const int nx = px + d.x, ny = py + d.y;
+                if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                const ParticleHandle nh = planetoid_.grid.at(nx, ny);
+                if (!nh) { exposed = true; break; }
+                if (const auto* nq = particles_.get(nh); nq && isFreeGas(*nq)) { exposed = true; break; }
+            }
+            if (exposed) {
+                int sootCnt = 0, smokeCnt = 0, hotMix = 0;
+                for (int dy = -6; dy <= 6; dy += 2) {
+                    for (int dx = -6; dx <= 6; dx += 2) {
+                        if ((dx == 0 && dy == 0) || dx * dx + dy * dy > 36) continue;
+                        const int nx = px + dx, ny = py + dy;
+                        if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                        if (const auto* q = particles_.get(planetoid_.grid.at(nx, ny))) {
+                            if (q->material == Material::Soot) ++sootCnt;
+                            else if (q->material == Material::Smoke) ++smokeCnt;
+                            else if (q->material == Material::Steam || q->material == Material::Fog ||
+                                     q->material == Material::Fire || q->material == Material::Lava ||
+                                     q->material == Material::Pumice) ++hotMix;
+                        }
+                    }
+                }
+                const int ashDensity = sootCnt + smokeCnt;
+                const int plumeScore = ashDensity + std::min(6, hotMix / 2);
+                if (sootCnt >= 5 && smokeCnt >= 3 && ashDensity >= 8 && plumeScore >= 10) {
+                    const int boltChance = std::min(220, (plumeScore - 9) * 22);
+                    if (int(rng_() % 10000U) < boltChance) {
+                        const int boltRad = (plumeScore >= 15) ? 5 : 4;
+                        const float boltInt = (plumeScore >= 15) ? 0.55f : 0.42f;
+                        spawnLightningBolt(px, py, boltRad, -1.0f, -1.0f, boltInt);
+                        lastCloudLightningTick_ = tickCount_;
+                    }
+                }
+            }
+        }
+    }
+
+    // 1b5. 0.36.2 Acid & Gaseous Acid corrode Electronics into Rust!
+    if (particle.material == Material::SulfuricAcid || particle.material == Material::GaseousAcid) {
+        const int px = particle.x(), py = particle.y();
+        constexpr Cell dirs[4] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        ParticleHandle hitH = 0;
+        int hitX = 0, hitY = 0;
+        for (Cell d : dirs) {
+            const int nx = px + d.x, ny = py + d.y;
+            if (!planetoid_.grid.inBounds(nx, ny)) continue;
+            const ParticleHandle nh = planetoid_.grid.at(nx, ny);
+            const auto* nq = nh ? particles_.get(nh) : nullptr;
+            if (nq && isElectronicsMaterial(nq->material)) {
+                hitH = nh; hitX = nx; hitY = ny; break;
+            }
+        }
+        if (hitH) {
+            const unsigned chance = (particle.material == Material::SulfuricAcid) ? 60U : 30U;
+            if ((rng_() % 1000U) < chance) {
+                if (auto* nq = particles_.get(hitH)) {
+                    if (nq->solidGroup != 0) detachFromSolidGroup(hitH, *nq);
+                    nq->material = Material::Rust;
+                    nq->mass = defaultParticleMass(Material::Rust);
+                    nq->sparkStrength = 0.0f;
+                    nq->sparkCooldown = 0;
+                    nq->aux0 = nq->aux1 = 0;
+                    nq->temperature = std::min(MaxTemperature, nq->temperature + 25.0f);
+                    planetoid_.grid.layer(nq->owner).replace(nq->local.x, nq->local.y, hitH, Material::Rust);
+                    planetoid_.grid.markThermalDirty(hitX, hitY, nq->owner);
+                    planetoid_.grid.disturb(hitX, hitY, nq->owner);
+                    scheduleUnfused(hitH, *nq);
+                    if ((rng_() & 1U) == 0U) {
+                        particle.material = Material::Hydrogen;
+                        particle.mass = defaultParticleMass(Material::Hydrogen);
+                        initGasState(particle);
+                        planetoid_.grid.layer(particle.owner).replace(particle.local.x, particle.local.y, handle, Material::Hydrogen);
+                        planetoid_.grid.disturb(px, py, particle.owner);
+                    } else {
+                        eraseAt(px, py);
+                    }
+                    thermalActive_ = true;
+                    ++thermalRevision_;
+                    ++visualRevision_;
+                    return true;
+                }
+            }
+        }
+    }
+
     // 1c. Non-living Leaf/Petal/Fungus/Wood decays -> Rot; Rot decomposes -> Soil; Seeds/Spores germinate or rot if crowded!
     if ((particle.material == Material::Leaf || particle.material == Material::Fungus ||
          particle.material == Material::BlackPetal || particle.material == Material::WhitePetal ||
@@ -1812,8 +2028,10 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
                 particle.material == Material::PodSeed || particle.material == Material::FleshSeed ||
                 particle.material == Material::BalloonSpore ||
                 particle.material == Material::PlastSpore) && particle.lifeId == 0) {
-        // Check every 8 ticks (< SleepTicks=24) so active spores never sleep mid-germination!
-        if (((tickCount_ + static_cast<std::uint64_t>(handle)) & 7U) == 0U) {
+        // Active germinating seeds (aux0 > 0) check every 8 ticks; on large worlds (>15k scheduled),
+        // settled dormant seeds check every 32 ticks to eliminate late-game Powder slowdown!
+        const std::uint64_t seedMask = (particle.aux0 == 0 && scheduled_.size() > 15000 && particle.blockedTicks >= 8) ? 31U : 7U;
+        if (((tickCount_ + static_cast<std::uint64_t>(handle)) & seedMask) == 0U) {
             const int px = particle.x(), py = particle.y();
             const Material m = particle.material;
             SpeciesId targetSp = SpeciesId::None;
@@ -1839,12 +2057,17 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
             else if (m == Material::BalloonSpore)     { targetSp = SpeciesId::Balloon;      minT = -40.0f; maxT = 110.0f; }
             else if (m == Material::PlastSpore)       { targetSp = SpeciesId::Plastivore;   minT = -30.0f; maxT = 75.0f; }
 
-            const bool tempOk = (particle.temperature >= minT && particle.temperature <= maxT);
+            const bool inSanc = !sanctuaryFields_.empty() && inActiveSanctuary(px, py);
+            const bool tempOk = inSanc || (particle.temperature >= minT && particle.temperature <= maxT);
             bool groundOk = false, envOk = false;
             auto hasNear = [&](int rad, auto pred) {
                 const int r2 = rad * rad;
-                for (int dy = -rad; dy <= rad; ++dy) {
-                    for (int dx = -rad; dx <= rad; ++dx) {
+                const int step = (rad >= 8 && scheduled_.size() > 15000) ? 2 : 1;
+                const std::uint64_t shift = (seedMask == 31U) ? 5ULL : 3ULL;
+                const int offX = (step == 2) ? int((tickCount_ >> shift) & 1ULL) : 0;
+                const int offY = (step == 2) ? int((tickCount_ >> (shift + 1ULL)) & 1ULL) : 0;
+                for (int dy = -rad + offY; dy <= rad; dy += step) {
+                    for (int dx = -rad + offX; dx <= rad; dx += step) {
                         if (dx * dx + dy * dy > r2 || (dx == 0 && dy == 0)) continue;
                         const int nx = px + dx, ny = py + dy;
                         if (!planetoid_.grid.inBounds(nx, ny)) continue;
@@ -1888,7 +2111,9 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
                 }
             }
             if (groundOk) {
-                if (m == Material::MethanSpore) {
+                if (inSanc && m != Material::BurrowerEgg) {
+                    envOk = true;
+                } else if (m == Material::MethanSpore) {
                     envOk = hasNear(12, [](const Particle& q) { return q.material == Material::CO2 || q.material == Material::Hydrogen; });
                 } else if (m == Material::ThermoSpore) {
                     envOk = hasNear(12, [](const Particle& q) { return q.material == Material::Oxygen || q.material == Material::Hydrogen; });
@@ -1913,7 +2138,8 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
                         return q.lifeId != 0 && (sp == SpeciesId::BlackDaisy || sp == SpeciesId::WhiteDaisy || isRainbowFlower(sp));
                     });
                     const bool foodOk = (m != Material::OrangeFlowerSeed) || hasNear(18, [](const Particle& q) {
-                        return q.lifeId == 0 && q.membraneId == 0 && q.material == Material::Methane;
+                        return q.lifeId == 0 && q.membraneId == 0 &&
+                               (q.material == Material::Methane || q.material == Material::Oil);
                     });
                     envOk = hasAtmo && !crowded && foodOk;
                 } else if (m == Material::PodSeed) {
@@ -1982,8 +2208,30 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
                         return q.lifeId != 0 && static_cast<SpeciesId>(q.lifeSpecies) == SpeciesId::Plastivore;
                     });
                     envOk = exposed && !crowded;
+                } else if (m == Material::BurrowerEgg) {
+                    // 0.36.2 Burrower population cap: don't hatch if another Burrower is within 10 px
+                    // or if this planetoid already hosts >= 10 living Burrowers!
+                    const bool nearBurr = hasNear(10, [](const Particle& q) {
+                        return q.lifeId != 0 && static_cast<SpeciesId>(q.lifeSpecies) == SpeciesId::Burrower;
+                    });
+                    if (nearBurr) {
+                        envOk = false;
+                    } else {
+                        const std::uint64_t hereBody = exclusiveBodyAt(px, py);
+                        int worldBurr = 0;
+                        for (const auto& o : organisms_) {
+                            if (!o.alive || o.species != SpeciesId::Burrower || o.body.empty()) continue;
+                            const auto* op = particles_.get(o.body[0]);
+                            if (!op) continue;
+                            if (hereBody != 0 ? (exclusiveBodyAt(op->x(), op->y()) == hereBody)
+                                              : ((op->x() - px) * (op->x() - px) + (op->y() - py) * (op->y() - py) <= 80 * 80)) {
+                                if (++worldBurr >= 10) break;
+                            }
+                        }
+                        envOk = (worldBurr < 10);
+                    }
                 } else {
-                    // BurrowerEgg & CoreSpore wake up anywhere on suitable ground/temp!
+                    // CoreSpore wakes up anywhere on suitable ground/temp!
                     envOk = true;
                 }
             }
@@ -2048,7 +2296,8 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
     } else if (particle.material == Material::YeastSpore && particle.lifeId == 0) {
         // Hardy panspermia spore: survives vacuum & extreme cold; wakes up as Yeast when warm,
         // near Soil/Rot, and Ethanol concentration is safe!
-        if (((tickCount_ + static_cast<std::uint64_t>(handle)) & 7U) == 0U) {
+        const std::uint64_t yeastMask = (particle.aux0 == 0 && scheduled_.size() > 15000 && particle.blockedTicks >= 8) ? 31U : 7U;
+        if (((tickCount_ + static_cast<std::uint64_t>(handle)) & yeastMask) == 0U) {
             const int px = particle.x(), py = particle.y();
             const bool tempOk = (particle.temperature >= 2.0f && particle.temperature <= 46.0f);
             bool soilOk = false, ethOk = true;
@@ -2087,9 +2336,10 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
     } else if ((particle.material == Material::GrassSeed || particle.material == Material::TreeSeed ||
                 particle.material == Material::KelpSeed || particle.material == Material::Spore ||
                 particle.material == Material::MossSeed || particle.material == Material::MoldSpore) && particle.lifeId == 0) {
-        // Check germination & crowding deterministically every 8 ticks (staggered by handle,
-        // guaranteed < SleepTicks=24 so active seeds never accidentally sleep mid-countdown).
-        if (((tickCount_ + static_cast<std::uint64_t>(handle)) & 7U) == 0U) {
+        // Active germinating seeds (aux0 > 0) check every 8 ticks; on large worlds (>15k scheduled),
+        // settled dormant seeds check every 32 ticks to eliminate late-game Powder slowdown!
+        const std::uint64_t seedMask = (particle.aux0 == 0 && scheduled_.size() > 15000 && particle.blockedTicks >= 8) ? 31U : 7U;
+        if (((tickCount_ + static_cast<std::uint64_t>(handle)) & seedMask) == 0U) {
             const bool isTree = (particle.material == Material::TreeSeed);
             const bool isKelp = (particle.material == Material::KelpSeed);
             const bool isSpore = (particle.material == Material::Spore);
@@ -2120,7 +2370,8 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
             }
             if (liveAdj >= 3 || (liveAdj >= 2 && openAdj == 0)) {
                 if (!isTree && particle.material != Material::GrassSeed) {
-                    if (++particle.aux1 >= 18) return rotSeed();
+                    const int rotLim = (seedMask == 31U) ? 5 : 18;
+                    if (++particle.aux1 >= rotLim) return rotSeed();
                     planetoid_.grid.layer(particle.owner).disturb(particle.local.x, particle.local.y);
                 }
                 return false;
@@ -2147,7 +2398,8 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
                 if (tooClose) {
                     particle.aux0 = 0;
                     if (!isTree && !isGrass) {
-                        if (++particle.aux1 >= 120) return rotSeed();
+                        const int rotLim = (seedMask == 31U) ? 30 : 120;
+                        if (++particle.aux1 >= rotLim) return rotSeed();
                         planetoid_.grid.layer(particle.owner).disturb(particle.local.x, particle.local.y);
                     }
                     return false;
@@ -2170,7 +2422,8 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
                 }
                 if (nearSame) {
                     particle.aux0 = 0;
-                    if (++particle.aux1 >= 18) return rotSeed();
+                    const int rotLim = (seedMask == 31U) ? 5 : 18;
+                    if (++particle.aux1 >= rotLim) return rotSeed();
                     planetoid_.grid.layer(particle.owner).disturb(particle.local.x, particle.local.y);
                     return false;
                 }
@@ -2179,7 +2432,8 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
 
             const float minT = isMold ? -50.0f : (isTree || isSpore) ? -30.0f : isMoss ? -15.0f : -5.0f;
             const float maxT = isMold ? 80.0f : (isKelp || isMoss) ? 45.0f : 50.0f;
-            const bool tempOk = (particle.temperature >= minT && particle.temperature <= maxT);
+            const bool inSanc2 = !sanctuaryFields_.empty() && inActiveSanctuary(px, py);
+            const bool tempOk = inSanc2 || (particle.temperature >= minT && particle.temperature <= maxT);
             bool groundOk = false, envOk = false;
             if (tempOk) {
                 // Must be touching ground (8-connected) so the sprouted plant starts rooted!
@@ -2198,7 +2452,9 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
                 }
             }
             if (groundOk) {
-                if (isKelp) {
+                if (inSanc2) {
+                    envOk = true;
+                } else if (isKelp) {
                     // Kelp must be submerged in Water or Brine (within 2 px).
                     for (int dy = -2; dy <= 2 && !envOk; ++dy) {
                         for (int dx = -2; dx <= 2 && !envOk; ++dx) {
@@ -2210,9 +2466,13 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
                         }
                     }
                 } else if (isMold) {
-                    // Mold tolerates any gas atmosphere within 12 px!
-                    for (int dy = -12; dy <= 12 && !envOk; ++dy) {
-                        for (int dx = -12; dx <= 12 && !envOk; ++dx) {
+                    // Mold tolerates any gas atmosphere within 12 px (stride-2 on large worlds)!
+                    const int step = (scheduled_.size() > 15000) ? 2 : 1;
+                    const std::uint64_t shift = (seedMask == 31U) ? 5ULL : 3ULL;
+                    const int offX = (step == 2) ? int((tickCount_ >> shift) & 1ULL) : 0;
+                    const int offY = (step == 2) ? int((tickCount_ >> (shift + 1ULL)) & 1ULL) : 0;
+                    for (int dy = -12 + offY; dy <= 12 && !envOk; dy += step) {
+                        for (int dx = -12 + offX; dx <= 12 && !envOk; dx += step) {
                             if (dx * dx + dy * dy > 144) continue;
                             const int nx = px + dx, ny = py + dy;
                             if (!planetoid_.grid.inBounds(nx, ny)) continue;
@@ -2223,8 +2483,12 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
                 } else {
                     const int atmoR = (isTree || isSpore) ? 12 : 10;
                     const int atmoR2 = atmoR * atmoR;
-                    for (int dy = -atmoR; dy <= atmoR && !envOk; ++dy) {
-                        for (int dx = -atmoR; dx <= atmoR && !envOk; ++dx) {
+                    const int step = (scheduled_.size() > 15000) ? 2 : 1;
+                    const std::uint64_t shift = (seedMask == 31U) ? 5ULL : 3ULL;
+                    const int offX = (step == 2) ? int((tickCount_ >> shift) & 1ULL) : 0;
+                    const int offY = (step == 2) ? int((tickCount_ >> (shift + 1ULL)) & 1ULL) : 0;
+                    for (int dy = -atmoR + offY; dy <= atmoR && !envOk; dy += step) {
+                        for (int dx = -atmoR + offX; dx <= atmoR && !envOk; dx += step) {
                             if (dx * dx + dy * dy > atmoR2) continue;
                             const int nx = px + dx, ny = py + dy;
                             if (!planetoid_.grid.inBounds(nx, ny)) continue;
@@ -2314,8 +2578,10 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
         }
     };
 
+    const bool platBoosted = (particle.material == Material::Platinum && particle.aux1 > 0);
     auto findReagent = [&](const ReagentSpec& spec, ParticleHandle exclude) -> ParticleHandle {
-        if (spec.radius == 1) {
+        const int effRadius = platBoosted ? std::min(20, (int(spec.radius) + 3) * 4) : int(spec.radius);
+        if (effRadius == 1) {
             if (!r1Ready) populateR1();
             if (r1Count == 0) return 0;
             const int start = static_cast<int>(rng_() % static_cast<unsigned>(r1Count));
@@ -2331,12 +2597,20 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
             }
             return 0;
         }
-        const auto& offsets = ringOffsets(spec.radius);
+        const auto& offsets = ringOffsets(effRadius);
         if (offsets.empty()) return 0;
-        const bool useFast = (fastLayer != nullptr && spec.radius <= 3);
-        const std::size_t start = rng_() % offsets.size();
-        for (std::size_t i = 0; i < offsets.size(); ++i) {
-            const Cell d = offsets[(start + i) % offsets.size()];
+        const bool useFast = (fastLayer != nullptr && effRadius <= 3);
+        const std::size_t nOff = offsets.size();
+        const std::size_t maxProbes = (effRadius > 5) ? std::min<std::size_t>(nOff, 72) : nOff;
+        const std::size_t start = rng_() % nOff;
+        const std::size_t stride = (effRadius > 5 && nOff > maxProbes)
+            ? std::max<std::size_t>(1, nOff / maxProbes)
+            : 1;
+        for (std::size_t i = 0; i < maxProbes; ++i) {
+            const std::size_t idx = (effRadius > 5 && i < 16)
+                ? i
+                : ((start + i * stride) % nOff);
+            const Cell d = offsets[idx];
             const int nx = px + d.x, ny = py + d.y;
             if (!planetoid_.grid.inBounds(nx, ny)) continue;
             if (useFast) {
@@ -2361,10 +2635,13 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
     for (std::uint8_t ri = 0; ri < bucket.count; ++ri) {
         const ReactionRule& rule = table[static_cast<std::size_t>(bucket.ids[ri])];
         if (particle.temperature < rule.minTemp || particle.temperature > rule.maxTemp) continue;
+        const int baseChance = platBoosted
+            ? std::min(950, int(rule.chancePerMille) * 6)
+            : int(rule.chancePerMille);
         if (ts == 1.0f) {
-            if (rule.chancePerMille < 1000 && (rng_() % 1000U) >= rule.chancePerMille) continue;
+            if (baseChance < 1000 && int(rng_() % 1000U) >= baseChance) continue;
         } else {
-            const double effChance = std::clamp(double(rule.chancePerMille) * double(ts), 0.0, 1000.0);
+            const double effChance = std::clamp(double(baseChance) * double(ts), 0.0, 1000.0);
             if (effChance < 1000.0) {
                 const double roll = double(rng_()) * (1000.0 / 4294967296.0);
                 if (roll >= effChance) continue;

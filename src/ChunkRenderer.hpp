@@ -187,6 +187,21 @@ struct ChunkImage {
                     color = {255, 248, 195, 255};
                 } else if (p->material == sim::Material::Fireworks && p->aux1 == 1) {
                     color = {255, 224, 110, 255};
+                } else if (p->material == sim::Material::Switch) {
+                    const int v = int(p->visualSeed & 15U) - 8;
+                    if (p->aux0 != 0) {
+                        color = {static_cast<unsigned char>(std::clamp(58 + v / 2, 0, 255)),
+                                 static_cast<unsigned char>(std::clamp(214 + v, 0, 255)),
+                                 static_cast<unsigned char>(std::clamp(88 + v / 2, 0, 255)), 255};
+                    } else {
+                        color = {static_cast<unsigned char>(std::clamp(206 + v, 0, 255)),
+                                 static_cast<unsigned char>(std::clamp(56 + v / 2, 0, 255)),
+                                 static_cast<unsigned char>(std::clamp(58 + v / 2, 0, 255)), 255};
+                    }
+                } else if (p->material == sim::Material::Platinum && p->aux1 > 0) {
+                    color.r = static_cast<unsigned char>(std::min(255, int(color.r) + 28));
+                    color.g = static_cast<unsigned char>(std::min(255, int(color.g) + 42));
+                    color.b = static_cast<unsigned char>(std::min(255, int(color.b) + 55));
                 }
             }
             if (showLife) {
@@ -224,12 +239,20 @@ struct ChunkImage {
                 color.a = 255;
             }
             if(showIncandescent && !temperature && !showLife && p->material!=sim::Material::Fire) color=blackbodyTint(color,p->temperature);
+            if (!temperature && !showLife && p->sparkStrength > 0.0f) {
+                const float f = std::clamp(p->sparkStrength / 100.0f, 0.25f, 1.0f);
+                const float blend = 0.35f + 0.58f * f;
+                color.r = static_cast<unsigned char>(std::clamp(int(std::lround(color.r + (255.0f - color.r) * blend)), 0, 255));
+                color.g = static_cast<unsigned char>(std::clamp(int(std::lround(color.g + (242.0f - color.g) * blend)), 0, 255));
+                color.b = static_cast<unsigned char>(std::clamp(int(std::lround(color.b + (110.0f - color.b) * blend)), 0, 255));
+                color.a = 255;
+            }
             const int at = (y-r.y+1)*Width + x-r.x+1;
             pixels[at+Side] = color;
-            animated |= p->material == sim::Material::Adamantite || p->material == sim::Material::Quartz || p->material == sim::Material::Glass || p->material == sim::Material::Obsidian || p->material == sim::Material::Iridium || p->material == sim::Material::Osmium || p->material == sim::Material::Fire || p->material == sim::Material::Plasma || p->material == sim::Material::Nova || p->material == sim::Material::Frost || p->material == sim::Material::Gallium || p->material == sim::Material::Calorite || p->material == sim::Material::Brimstone || p->material == sim::Material::Dest || p->material == sim::Material::ChaffBomb || p->material == sim::Material::Chaff || p->material == sim::Material::Flashbang || p->material == sim::Material::Chronite || p->material == sim::Material::CosmicDust || p->material == sim::Material::Strangelet || sim::isAntimatter(p->material);
+            animated |= (p->sparkStrength > 0.0f) || p->material == sim::Material::Switch || (p->material == sim::Material::Platinum && p->aux1 > 0) || p->material == sim::Material::Adamantite || p->material == sim::Material::Quartz || p->material == sim::Material::Glass || p->material == sim::Material::Obsidian || p->material == sim::Material::Iridium || p->material == sim::Material::Osmium || p->material == sim::Material::Fire || p->material == sim::Material::Plasma || p->material == sim::Material::Nova || p->material == sim::Material::Frost || p->material == sim::Material::Gallium || p->material == sim::Material::Calorite || p->material == sim::Material::Brimstone || p->material == sim::Material::Dest || p->material == sim::Material::ChaffBomb || p->material == sim::Material::Chaff || p->material == sim::Material::Flashbang || p->material == sim::Material::Chronite || p->material == sim::Material::CosmicDust || p->material == sim::Material::Strangelet || sim::isAntimatter(p->material);
             if (!sim::isLiquidLike(*p)) return;
             liquid = true;
-            liquidAnimated |= (p->visualSeed%5)==0;
+            liquidAnimated |= (accents > 0) || ((p->visualSeed % 5) == 0);
             if (!blobs) return;
             for (int dy=-1; dy<=1; ++dy)
                 for (int dx=-1; dx<=1; ++dx)

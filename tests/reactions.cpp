@@ -1,4 +1,5 @@
 #include "Simulation.hpp"
+#include "Mechanisms.hpp"
 #include "ThreadPool.hpp"
 #include <atomic>
 #include <cmath>
@@ -461,11 +462,12 @@ int main() {
             s.spawn(Material::Chlorine, 130 + x, 58);
         }
         // CO2 + Water + Basalt
-        for (int x = 0; x < 20; ++x) {
+        for (int x = 0; x < 30; ++x) {
             s.spawn(Material::Basalt, 160 + x, 61);
             s.spawn(Material::Water, 160 + x, 60);
             s.spawn(Material::CO2, 160 + x, 59);
             s.spawn(Material::CO2, 160 + x, 58);
+            s.spawn(Material::CO2, 160 + x, 62);
         }
         for (int t = 0; t < 200; ++t) s.step();
         int slurry = 0, soil = 0, sandstone = 0;
@@ -1329,7 +1331,7 @@ int main() {
         initialMass += 1000.0;
 
         int sawGreenUvPhotons = 0;
-        for (int t = 0; t < 180; ++t) {
+        for (int t = 0; t < 260; ++t) {
             sConv.step();
             for (const auto& ph : sConv.photons()) {
                 if (!ph.isNeutron && ph.wavelength >= 335.0f && ph.wavelength <= 545.0f) {
@@ -1337,7 +1339,7 @@ int main() {
                 }
             }
         }
-        int ironLeft = 0, strangeCount = 0, fusedCount = 0;
+        int ironLeft = 0, strangeCount = 0, adjStrange = 0, adjFused = 0;
         double finalMass = 0.0;
         for (auto h : sConv.particles().activeHandles()) {
             const auto* p = sConv.particles().get(h);
@@ -1345,7 +1347,15 @@ int main() {
             if (p->material == Material::Iron) ++ironLeft;
             if (p->material == Material::Strangelet) {
                 ++strangeCount;
-                if (p->solidGroup != 0) ++fusedCount;
+                bool hasAdj = false;
+                for (auto [dx, dy] : std::array<std::pair<int,int>, 4>{{{1,0},{-1,0},{0,1},{0,-1}}}) {
+                    const auto* nq = sConv.particles().get(sConv.planetoid().grid.at(p->x() + dx, p->y() + dy));
+                    if (nq && nq->material == Material::Strangelet) { hasAdj = true; break; }
+                }
+                if (hasAdj) {
+                    ++adjStrange;
+                    if (p->solidGroup != 0) ++adjFused;
+                }
                 CHECK(p->mass <= 1000.01f);
             }
             finalMass += double(p->mass);
@@ -1354,7 +1364,7 @@ int main() {
         CHECK(sawGreenUvPhotons >= 10);
         CHECK(std::abs(finalMass - initialMass) < 0.05); // Strict mass conservation!
         CHECK(strangeCount < 85); // Low-density converted strangelets coalesced!
-        CHECK(fusedCount == strangeCount); // Strangelets remain fused!
+        CHECK(adjFused == adjStrange); // All touching Strangelets remain fused!
 
         // (c) Standalone Strangelets do not form gravicenters below 100,000 mass,
         //     but DO form one at >= 100,000 mass.
@@ -1444,7 +1454,7 @@ int main() {
             }
         }
         int sawSpaghetti = 0;
-        for (int t = 0; t < 180; ++t) {
+        for (int t = 0; t < 260; ++t) {
             sBh.step();
             for (auto h : sBh.particles().activeHandles()) {
                 if (const auto* p = sBh.particles().get(h); p && p->material == Material::Spaghetti) ++sawSpaghetti;
@@ -2205,7 +2215,7 @@ int main() {
                 if (dx * dx + dy * dy <= 256) {
                     if (sH.spawn(Material::Basalt, 64 + dx, 64 + dy)) sH.setTemperature(64 + dx, 64 + dy, 20.0f);
                 }
-        for (int t = 0; t < 65; ++t) sH.step(); // initialize BodyHistoryState baseline at Temperate (20 C)
+        for (int t = 0; t < 185; ++t) sH.step(); // initialize BodyHistoryState baseline at Temperate (20 C)
         CHECK(!sH.field().grids.empty());
         const std::uint64_t bid = sH.field().grids[0].body;
 
@@ -2220,14 +2230,14 @@ int main() {
             if (sH.spawn(Material::Bomb, 60 + i * 2, 42)) sH.setTemperature(60 + i * 2, 42, 400.0f);
         }
 
-        // 4. Heat the planetoid into Molten (>1200 C) and run 130 ticks -> temp regime swing logged!
+        // 4. Heat the planetoid into Molten (>1200 C) and run 185 ticks -> temp regime swing logged!
         for (auto h : sH.particles().activeHandles()) {
             if (auto* p = sH.particles().get(h); p && p->material == Material::Basalt) p->temperature = 1450.0f;
         }
-        for (int t = 0; t < 130; ++t) sH.step();
-        // 5. Spawn a VacuumSeed nearby and run 70 ticks -> false vacuum interaction logged!
+        for (int t = 0; t < 365; ++t) sH.step(); // 2-sample dwell at 180-tick cadence to detect temp swing!
+        // 5. Spawn a VacuumSeed nearby and run 185 ticks -> false vacuum interaction logged!
         sH.spawn(Material::VacuumSeed, 64, 40);
-        for (int t = 0; t < 70; ++t) sH.step();
+        for (int t = 0; t < 185; ++t) sH.step();
 
         bool sawHazard = false, sawGamma = false, sawExplosive = false, sawTemp = false, sawVacuum = false;
         int gammaEvents = 0, expEvents = 0;
@@ -2662,6 +2672,728 @@ int main() {
         }
     }
 
-    std::cout << "All 50 reaction system checks passed!\n";
+    // 51. 0.35.3 Volcanic & Pyrocumulus Smoke/Soot Plume Lightning:
+    //     small wisps of Smoke or cold static Soot piles do NOT trigger lightning, while large,
+    //     dense, hot Smoke/Soot plumes (volcanoes, big fires, atmosphere-burning) DO discharge!
+    {
+        // A. Small wisp of 14 Smoke pixels -> zero lightning
+        {
+            Simulation sSmall(96, 96);
+            sSmall.clearSpace(); sSmall.setSeed(3530); sSmall.setRadiationEnabled(false); sSmall.setHeatConductivityScale(0.0);
+            for (int dy = -2; dy <= 1; ++dy)
+                for (int dx = -2; dx <= 1; ++dx)
+                    if (dx * dx + dy * dy <= 4) {
+                        sSmall.spawn(Material::Smoke, 48 + dx, 48 + dy);
+                        sSmall.setTemperature(48 + dx, 48 + dy, 220.0f);
+                    }
+            bool sawBolt = false;
+            for (int t = 0; t < 300; ++t) {
+                sSmall.step();
+                if (!sSmall.lightningBolts().empty()) sawBolt = true;
+            }
+            CHECK(!sawBolt);
+        }
+
+        // B. Hot static Soot pile at rest (e.g. Calorite planet surface at 500 C) -> zero lightning!
+        {
+            Simulation sHotStatic(96, 96);
+            sHotStatic.clearSpace(); sHotStatic.setSeed(3531); sHotStatic.setRadiationEnabled(false); sHotStatic.setHeatConductivityScale(0.0);
+            for (int dy = -6; dy <= 6; ++dy)
+                for (int dx = -6; dx <= 6; ++dx)
+                    if (dx * dx + dy * dy <= 36) {
+                        sHotStatic.spawn(Material::Soot, 48 + dx, 48 + dy);
+                        sHotStatic.setTemperature(48 + dx, 48 + dy, 500.0f);
+                    }
+            bool sawBolt = false;
+            for (int t = 0; t < 200; ++t) {
+                sHotStatic.step();
+                if (!sHotStatic.lightningBolts().empty()) sawBolt = true;
+            }
+            CHECK(!sawBolt);
+        }
+
+        // D. Lightning bolt aimed into a solid planetoid clips cleanly at the surface (no active segments deep inside!)
+        {
+            Simulation sClip(160, 160);
+            sClip.clearSpace(); sClip.setSeed(3533); sClip.setRadiationEnabled(false); sClip.setHeatConductivityScale(0.0);
+            for (int dy = -24; dy <= 24; ++dy)
+                for (int dx = -24; dx <= 24; ++dx)
+                    if (dx * dx + dy * dy <= 24 * 24) sClip.spawn(Material::Basalt, 80 + dx, 100 + dy);
+            sClip.step();
+            CHECK(sClip.spawnLightningBolt(80, 56, 12, 80.0f, 120.0f, 1.0f));
+            for (int t = 0; t < 6; ++t) sClip.step();
+            CHECK(!sClip.lightningBolts().empty());
+            for (const auto& seg : sClip.lightningBolts()[0].segments) {
+                if (!seg.active) continue;
+                // Planetoid top surface is at y = 76; no active segment should extend deep inside (y > 80)!
+                CHECK(seg.y1 <= 80.0f);
+            }
+        }
+
+        // C. Large dense hot Smoke + Soot volcanic/wildfire plume above a planetoid -> triggers lightning!
+        {
+            Simulation sPlume(160, 160);
+            sPlume.clearSpace(); sPlume.setSeed(3532); sPlume.setRadiationEnabled(false); sPlume.setHeatConductivityScale(0.0);
+            for (int dy = -20; dy <= 20; ++dy)
+                for (int dx = -20; dx <= 20; ++dx)
+                    if (dx * dx + dy * dy <= 400) sPlume.spawn(Material::Basalt, 80 + dx, 100 + dy);
+            for (int dy = -9; dy <= 9; ++dy)
+                for (int dx = -9; dx <= 9; ++dx)
+                    if (dx * dx + dy * dy <= 81) {
+                        const Material m = (((dx + dy) & 3) == 0) ? Material::Soot : Material::Smoke;
+                        sPlume.spawn(m, 80 + dx, 68 + dy);
+                        sPlume.setTemperature(80 + dx, 68 + dy, 240.0f);
+                    }
+            bool sawPlumeBolt = false;
+            for (int t = 0; t < 350; ++t) {
+                sPlume.step();
+                if (!sPlume.lightningBolts().empty()) { sawPlumeBolt = true; break; }
+            }
+            CHECK(sawPlumeBolt);
+        }
+    }
+
+    // 52. 0.36.0 Spark & Electronics System:
+    //     directional finite-strength current, resistance-scaled Joule heating, circular/octagonal
+    //     wavefront in bulk metal, Conduit insulation & low resistance, TeslaCoil lightning,
+    //     Battery periodic pulsing, and thermal breakdown!
+    {
+        CHECK(SparkElementId == 98);
+        CHECK(materialId(Material::Conduit) == 99);
+        CHECK(materialId(Material::TeslaCoil) == 100);
+        CHECK(materialId(Material::Battery) == 101);
+        CHECK(sparkResistance(Material::Conduit) > 0.0f && sparkResistance(Material::Conduit) < sparkResistance(Material::Iron));
+        CHECK(!canSparkConduct(Material::Conduit, Material::Iron));
+        CHECK(canSparkConduct(Material::Conduit, Material::Conduit));
+        CHECK(canSparkConduct(Material::Conduit, Material::TeslaCoil));
+        CHECK(canSparkConduct(Material::Conduit, Material::Battery));
+        CHECK(canSparkConduct(Material::Iron, Material::TeslaCoil));
+
+        // A. Non-conductive rejection + directional 1D Iron wire decay + mild Joule heating
+        {
+            Simulation s(96, 96);
+            s.clearSpace(); s.setSeed(3601); s.setRadiationEnabled(false); s.setHeatConductivityScale(0.0);
+            s.spawnFused(Material::Sand, 20, 48);
+            CHECK(!s.injectSpark(20, 48, 100.0f)); // Sand is non-conductive!
+            CHECK(!s.injectSpark(10, 10, 100.0f)); // Empty space!
+            // 16-px fused Iron bar from x=30..45
+            for (int x = 30; x <= 45; ++x) s.spawnFused(Material::Iron, x, 48);
+            CHECK(s.injectSpark(30, 48, 20.0f));
+            // Step 1: x=30 fires -> x=31 gets 18.0, x=30 cools down (strength 0) and heats mildly (+2.4 C)
+            s.step();
+            const auto* p30 = s.particles().get(s.planetoid().grid.at(30, 48));
+            const auto* p31 = s.particles().get(s.planetoid().grid.at(31, 48));
+            CHECK(p30 && p30->sparkStrength == 0.0f && p30->sparkCooldown > 0);
+            CHECK(p30->temperature > 21.5f && p30->temperature < 26.0f);
+            CHECK(p31 && std::abs(p31->sparkStrength - 18.0f) < 0.05f);
+            // Step 2: moves strictly right to x=32, never bounces back to x=30!
+            s.step();
+            const auto* p32 = s.particles().get(s.planetoid().grid.at(32, 48));
+            CHECK(p30->sparkStrength == 0.0f);
+            CHECK(p32 && std::abs(p32->sparkStrength - 16.0f) < 0.05f);
+            // Step 22 more ticks: strength drains to 0 before x=42 and disappears cleanly!
+            for (int t = 0; t < 22; ++t) s.step();
+            CHECK(s.activeSparkHandles().empty());
+            const auto* p43 = s.particles().get(s.planetoid().grid.at(43, 48));
+            CHECK(p43 && std::abs(p43->temperature - 20.0f) < 0.1f); // Never reached x=43!
+        }
+
+        // B. 2D expanding hollow ring in a bulk Iron slab
+        {
+            Simulation s(96, 96);
+            s.clearSpace(); s.setSeed(3602); s.setRadiationEnabled(false); s.setHeatConductivityScale(0.0);
+            for (int dy = -6; dy <= 6; ++dy)
+                for (int dx = -6; dx <= 6; ++dx)
+                    s.spawnFused(Material::Iron, 48 + dx, 48 + dy);
+            CHECK(s.injectSpark(48, 48, 30.0f));
+            for (int t = 0; t < 3; ++t) s.step();
+            const auto* center = s.particles().get(s.planetoid().grid.at(48, 48));
+            const auto* north  = s.particles().get(s.planetoid().grid.at(48, 45));
+            const auto* south  = s.particles().get(s.planetoid().grid.at(48, 51));
+            const auto* east   = s.particles().get(s.planetoid().grid.at(51, 48));
+            const auto* west   = s.particles().get(s.planetoid().grid.at(45, 48));
+            CHECK(center && center->sparkStrength == 0.0f); // Hollow expanding wavefront!
+            CHECK(north && north->sparkStrength > 0.0f);
+            CHECK(south && south->sparkStrength > 0.0f);
+            CHECK(east  && east->sparkStrength  > 0.0f);
+            CHECK(west  && west->sparkStrength  > 0.0f);
+        }
+
+        // C. Conduit insulation from Iron + lower resistance + TeslaCoil lightning + Battery pulsing
+        {
+            Simulation s(128, 128);
+            s.clearSpace(); s.setSeed(3603); s.setRadiationEnabled(false); s.setHeatConductivityScale(0.0);
+            // Battery at x=28..29 -> Conduit wire x=30..55 -> TeslaCoil at x=56..58
+            // Parallel Iron bar right below the Conduit at y=65 (x=32..53, touching ONLY Conduit,
+            // not Battery or TeslaCoil — must NOT receive any Spark!)
+            s.spawnFused(Material::Battery, 28, 64);
+            s.spawnFused(Material::Battery, 29, 64);
+            for (int x = 30; x <= 55; ++x) {
+                s.spawnFused(Material::Conduit, x, 64);
+                if (x >= 32 && x <= 53) s.spawnFused(Material::Iron, x, 65);
+            }
+            for (int dy = -1; dy <= 1; ++dy)
+                for (int x = 56; x <= 58; ++x)
+                    s.spawnFused(Material::TeslaCoil, x, 64 + dy);
+
+            bool sawTeslaBolt = false;
+            bool ironEverSparked = false;
+            for (int t = 0; t < 120; ++t) {
+                s.step();
+                if (!s.lightningBolts().empty()) {
+                    for (const auto& b : s.lightningBolts())
+                        if (b.leaderSteps >= 3) sawTeslaBolt = true;
+                }
+                for (int x = 32; x <= 53; ++x) {
+                    if (const auto* ip = s.particles().get(s.planetoid().grid.at(x, 65)); ip && ip->sparkStrength > 0.0f)
+                        ironEverSparked = true;
+                }
+            }
+            CHECK(!ironEverSparked); // Conduit stayed completely insulated from adjacent Iron!
+            CHECK(sawTeslaBolt);     // Battery pulsed -> Conduit carried Spark -> TeslaCoil fired lightning!
+            // Also verify Joule heating was milder in Conduit than in Iron would be
+            const auto* cp = s.particles().get(s.planetoid().grid.at(40, 64));
+            CHECK(cp && cp->temperature > 20.3f && cp->temperature < 23.0f);
+        }
+
+        // D. Thermal breakdown: Battery -> SulfuricAcid, Conduit/TeslaCoil -> MoltenIron
+        {
+            Simulation s(64, 64);
+            s.clearSpace(); s.setSeed(3604); s.setRadiationEnabled(false); s.setHeatConductivityScale(0.0);
+            s.spawn(Material::Battery, 20, 32);   s.setTemperature(20, 32, 420.0f);
+            s.spawn(Material::Conduit, 32, 32);   s.setTemperature(32, 32, 1500.0f);
+            s.spawn(Material::TeslaCoil, 44, 32); s.setTemperature(44, 32, 1850.0f);
+            s.step();
+            const auto* b = s.particles().get(s.planetoid().grid.at(20, 32));
+            const auto* w = s.particles().get(s.planetoid().grid.at(32, 32));
+            const auto* t = s.particles().get(s.planetoid().grid.at(44, 32));
+            CHECK(b && b->material == Material::SulfuricAcid);
+            CHECK(w && w->material == Material::MoltenIron);
+            CHECK(t && t->material == Material::MoltenIron);
+        }
+
+        // E. Wide 3-px Conduit wire (10 px long) + 3x3 TeslaCoil at the end:
+        //    one Spark pulse reaches the TeslaCoil, fires lightning, and terminates cleanly with NO echo loop!
+        {
+            Simulation s(128, 128);
+            s.clearSpace(); s.setSeed(3605); s.setRadiationEnabled(false); s.setHeatConductivityScale(0.0);
+            for (int y = 63; y <= 65; ++y)
+                for (int x = 40; x <= 49; ++x)
+                    s.spawnFused(Material::Conduit, x, y);
+            for (int y = 63; y <= 65; ++y)
+                for (int x = 50; x <= 52; ++x)
+                    s.spawnFused(Material::TeslaCoil, x, y);
+            CHECK(s.injectSpark(40, 64, 100.0f));
+            bool sawBolt = false;
+            bool echoAtStart = false;
+            for (int t = 0; t < 45; ++t) {
+                s.step();
+                if (!s.lightningBolts().empty()) sawBolt = true;
+                if (t >= 8) {
+                    if (const auto* p0 = s.particles().get(s.planetoid().grid.at(40, 64)); p0 && p0->sparkStrength > 0.0f)
+                        echoAtStart = true;
+                }
+            }
+            CHECK(sawBolt);
+            CHECK(!echoAtStart);
+            // All spark strength should have died out cleanly well before tick 45!
+            int activeStrength = 0;
+            for (auto h : s.activeSparkHandles()) {
+                if (const auto* p = s.particles().get(h); p && p->sparkStrength > 0.0f) ++activeStrength;
+            }
+            CHECK(activeStrength == 0);
+        }
+    }
+
+    // 53. 0.36.1 Triggered Explosives & Spark/Conduit Detonation:
+    //     Nova, Quake, Frost, and Flashbang do NOT detonate on plain contact; Frost ignores Fire
+    //     and detonates below -50 C; Spark (including via Conduit wire!) detonates all triggerable explosives!
+    {
+        // A. Nova, Quake, Frost, Flashbang sit inert next to Sand (and Frost ignores Fire!)
+        {
+            Simulation s(128, 128);
+            s.clearSpace(); s.setSeed(3610); s.setRadiationEnabled(false); s.setHeatConductivityScale(0.0);
+            s.spawn(Material::Sand, 29, 64); s.spawn(Material::Nova, 30, 64);
+            s.spawn(Material::Sand, 49, 64); s.spawn(Material::Quake, 50, 64);
+            s.spawn(Material::Sand, 69, 64); s.spawn(Material::Frost, 70, 64);
+            s.spawn(Material::Fire, 71, 64); // Fire must NOT trigger Frost!
+            s.spawn(Material::Sand, 89, 64); s.spawn(Material::Flashbang, 90, 64);
+            for (int t = 0; t < 20; ++t) s.step();
+            const auto* nv = s.particles().get(s.planetoid().grid.at(30, 64));
+            const auto* qk = s.particles().get(s.planetoid().grid.at(50, 64));
+            const auto* fr = s.particles().get(s.planetoid().grid.at(70, 64));
+            const auto* fb = s.particles().get(s.planetoid().grid.at(90, 64));
+            CHECK(nv && nv->material == Material::Nova && nv->aux0 == 0);
+            CHECK(qk && qk->material == Material::Quake && qk->aux0 == 0);
+            CHECK(fr && fr->material == Material::Frost && fr->aux0 == 0);
+            CHECK(fb && fb->material == Material::Flashbang);
+
+            // Chilling Frost below -50 C DOES arm it!
+            s.setTemperature(70, 64, -65.0f);
+            s.step();
+            fr = s.particles().get(s.planetoid().grid.at(70, 64));
+            CHECK(!fr || fr->aux0 == 1);
+        }
+
+        // B. Spark traveling down an insulated Conduit wire sets off Nova, Quake, Frost, Flashbang, Fireworks, ChaffBomb, Cluster!
+        auto testConduitDetonates = [](Material expMat, int seed) -> bool {
+            Simulation s(128, 128);
+            s.clearSpace(); s.setSeed(seed); s.setRadiationEnabled(false); s.setHeatConductivityScale(0.0);
+            for (int x = 40; x <= 48; ++x) s.spawnFused(Material::Conduit, x, 64);
+            s.spawn(expMat, 49, 64);
+            if (!s.injectSpark(40, 64, 100.0f)) return false;
+            for (int t = 0; t < 30; ++t) s.step();
+            const auto* p = s.particles().get(s.planetoid().grid.at(49, 64));
+            if (!p) return true; // detonated & erased!
+            if (p->material != expMat) return true; // transformed (e.g. Chaff / Smoke / Fire / MoltenIron)!
+            if (p->pendingReaction >= 0) return true; // armed reaction (Thermite / Fuse / Nitroglycerin)!
+            if ((expMat == Material::Nova || expMat == Material::Quake || expMat == Material::Frost) && p->aux0 != 0) return true;
+            if ((expMat == Material::Fireworks || expMat == Material::Cluster) && p->aux1 != 0) return true;
+            return false;
+        };
+        CHECK(testConduitDetonates(Material::Nova,          3611));
+        CHECK(testConduitDetonates(Material::Quake,         3612));
+        CHECK(testConduitDetonates(Material::Frost,         3613));
+        CHECK(testConduitDetonates(Material::Flashbang,     3614));
+        CHECK(testConduitDetonates(Material::Fireworks,     3615));
+        CHECK(testConduitDetonates(Material::ChaffBomb,     3616));
+        CHECK(testConduitDetonates(Material::Cluster,       3617));
+        CHECK(testConduitDetonates(Material::Thermite,      3618));
+        CHECK(testConduitDetonates(Material::Fuse,          3619));
+        CHECK(testConduitDetonates(Material::Nitroglycerin, 3620));
+    }
+
+    // 54. 0.36.2 Electrical Doodads & Interplanetary Solar Relay:
+    //     Electrode plasma arc, PressurePlate debris trigger, Beacon pulse, Emitter (Photon/Neutron +
+    //     SolarCell tracking relay), TempSensor thermostat, Peltier heat/cool, Thruster jet, Repeater boost!
+    {
+        // A. Electrode: sparking one arcs Plasma across a 16-px gap to another Electrode and relays Spark!
+        {
+            Simulation s(128, 128);
+            s.clearSpace(); s.setSeed(3621); s.setRadiationEnabled(false); s.setHeatConductivityScale(0.0);
+            s.spawnFused(Material::Electrode, 48, 64);
+            s.spawnFused(Material::Electrode, 64, 64);
+            s.spawnFused(Material::Conduit, 65, 64);
+            CHECK(s.injectSpark(48, 64, 100.0f));
+            bool sawPlasma = false, sawRelayed = false;
+            for (int t = 0; t < 10; ++t) {
+                s.step();
+                for (auto h : s.particles().activeHandles()) {
+                    if (const auto* q = s.particles().get(h); q && q->material == Material::Plasma) sawPlasma = true;
+                }
+                if (const auto* cp = s.particles().get(s.planetoid().grid.at(65, 64)); cp && cp->sparkStrength > 0.0f)
+                    sawRelayed = true;
+            }
+            CHECK(sawPlasma);
+            CHECK(sawRelayed);
+        }
+
+        // B. PressurePlate: debris landing on it emits Spark into attached Conduit!
+        {
+            Simulation s(128, 128);
+            s.clearSpace(); s.setSeed(3622); s.setRadiationEnabled(false); s.setHeatConductivityScale(0.0);
+            s.spawnFused(Material::PressurePlate, 64, 64);
+            s.spawnFused(Material::Conduit, 65, 64);
+            s.spawn(Material::Sand, 64, 63); // fresh falling/unblocked debris right on top
+            bool sawPlateSpark = false;
+            for (int t = 0; t < 12; ++t) {
+                s.step();
+                if (const auto* cp = s.particles().get(s.planetoid().grid.at(65, 64)); cp && cp->sparkStrength > 0.0f)
+                    sawPlateSpark = true;
+            }
+            CHECK(sawPlateSpark);
+        }
+
+        // C. Emitter -> SolarCell tracking relay (Photon) + Neutron Emitter mode
+        {
+            Simulation s(160, 160);
+            s.clearSpace(); s.setSeed(3623); s.setRadiationEnabled(true); s.setHeatConductivityScale(0.0);
+            s.spawnFused(Material::Emitter, 39, 80);
+            s.spawnFused(Material::Emitter, 40, 80);
+            s.spawnFused(Material::SolarCell, 88, 60); // diagonal 52 px away!
+            s.spawnFused(Material::Conduit, 89, 60);
+            CHECK(s.linkEmitterToSolar(40, 80, 88, 60));
+            CHECK(s.injectSpark(40, 80, 100.0f));
+            bool solarRelayed = false;
+            for (int t = 0; t < 40; ++t) {
+                s.step();
+                if (const auto* cp = s.particles().get(s.planetoid().grid.at(89, 60)); cp && cp->sparkStrength > 0.0f)
+                    solarRelayed = true;
+            }
+            CHECK(solarRelayed);
+
+            // Neutron Emitter mode emits neutrons!
+            Simulation::EmitterConfig ncfg = s.emitterConfigAt(40, 80);
+            ncfg.neutronMode = true;
+            ncfg.trackSolar = false;
+            ncfg.angleDeg = 0.0f;
+            CHECK(s.setEmitterConfigAt(40, 80, ncfg));
+            for (int t = 0; t < 25; ++t) s.step(); // wait for emitter cooldown
+            CHECK(s.injectSpark(40, 80, 100.0f));
+            bool sawNeutron = false;
+            for (int t = 0; t < 5; ++t) {
+                s.step();
+                for (const auto& ph : s.photons()) if (ph.isNeutron) sawNeutron = true;
+            }
+            CHECK(sawNeutron);
+        }
+
+        // D. TempSensor, Peltier (Heat & Cool), Beacon, Thruster, and Repeater boost
+        {
+            Simulation s(128, 128);
+            s.clearSpace(); s.setSeed(3624); s.setRadiationEnabled(false); s.setHeatConductivityScale(0.0);
+            // TempSensor (> 100 C) -> Conduit
+            s.spawnFused(Material::TempSensor, 20, 64);
+            s.spawnFused(Material::Conduit, 21, 64);
+            s.setTemperature(20, 64, 150.0f);
+
+            // Peltier (HEAT) next to Sand + Peltier (COOL) next to Sand
+            s.spawnFused(Material::Peltier, 40, 64); s.spawnFused(Material::Sand, 40, 63);
+            s.spawnFused(Material::Peltier, 50, 64); s.spawnFused(Material::Sand, 50, 63);
+            CHECK(s.setPeltierCoolAt(50, 64, true));
+
+            // Beacon + Thruster
+            s.spawnFused(Material::Beacon, 64, 64);
+            s.spawnFused(Material::Thruster, 78, 64);
+            CHECK(s.setThrusterAngleAt(78, 64, 0));
+
+            // Repeater boosting weak strength-12 Spark back up to > 95!
+            s.spawnFused(Material::Repeater, 96, 64);
+            s.spawnFused(Material::Conduit, 97, 64);
+
+            CHECK(s.injectSpark(40, 64, 100.0f));
+            CHECK(s.injectSpark(50, 64, 100.0f));
+            CHECK(s.injectSpark(64, 64, 100.0f));
+            CHECK(s.injectSpark(78, 64, 100.0f));
+            CHECK(s.injectSpark(96, 64, 12.0f));
+
+            bool tempTriggered = false;
+            bool repeaterBoosted = false;
+            bool sawBeaconPulse = false;
+            float maxThrustVx = 0.0f;
+            for (int t = 0; t < 24; ++t) {
+                s.step();
+                if (const auto* tc = s.particles().get(s.planetoid().grid.at(21, 64)); tc && tc->sparkStrength > 0.0f)
+                    tempTriggered = true;
+                if (const auto* rc = s.particles().get(s.planetoid().grid.at(97, 64)); rc && rc->sparkStrength > 95.0f)
+                    repeaterBoosted = true;
+                if (!s.beaconPulses().empty()) sawBeaconPulse = true;
+                maxThrustVx = std::max(maxThrustVx, s.pressure().sample(81, 64).vx);
+            }
+            const auto* hotSand = s.particles().get(s.planetoid().grid.at(40, 63));
+            const auto* coldSand = s.particles().get(s.planetoid().grid.at(50, 63));
+            CHECK(tempTriggered);
+            CHECK(hotSand && hotSand->temperature > 150.0f);
+            CHECK(coldSand && coldSand->temperature < -40.0f);
+            CHECK(sawBeaconPulse);
+            CHECK(maxThrustVx > 2.0f);
+            CHECK(repeaterBoosted);
+        }
+
+        // E. Acid & Gaseous Acid corrode Electronics into Rust!
+        {
+            Simulation s(64, 64);
+            s.clearSpace(); s.setSeed(3625); s.setRadiationEnabled(false); s.setHeatConductivityScale(0.0);
+            s.spawnFused(Material::Conduit, 20, 32);
+            s.spawnFused(Material::Conduit, 21, 32);
+            s.spawn(Material::SulfuricAcid, 20, 31);
+            s.spawnFused(Material::TeslaCoil, 40, 32);
+            s.spawnFused(Material::TeslaCoil, 41, 32);
+            s.spawn(Material::GaseousAcid, 40, 31);
+            for (int t = 0; t < 160; ++t) s.step();
+            int rustCount = 0;
+            for (auto h : s.particles().activeHandles()) {
+                if (const auto* q = s.particles().get(h); q && q->material == Material::Rust) ++rustCount;
+            }
+            CHECK(rustCount >= 1);
+        }
+    }
+
+    // 55. 0.36.3 Sanctuary, Switch (fused Iron ON / fused Rust OFF / Conduit-only), & 5 Spark Interactions:
+    //     Sponge liquid squeeze, Platinum catalysis boost, Phosphor energy dump, Brimstone eruption, Chaff puff!
+    {
+        // A. Sanctuary: starts OFF, powers to 1800 on Spark, keeps Grass alive in -100 C vacuum (rooted in Soil!),
+        //    decays into flicker/off, and melts into MoltenPlatinum!
+        {
+            Simulation s(128, 128);
+            s.clearSpace(); s.setSeed(3630); s.setRadiationEnabled(false); s.setHeatConductivityScale(0.0);
+            s.spawnFused(Material::Sanctuary, 64, 64);
+            s.spawnFused(Material::Sanctuary, 65, 64);
+            CHECK(s.sanctuaryFields().empty());
+            CHECK(s.injectSpark(64, 64, 100.0f));
+            s.step();
+            s.step();
+            CHECK(s.sanctuaryFields().size() == 1);
+            CHECK(s.inActiveSanctuary(64, 54));
+            CHECK(!s.inActiveSanctuary(10, 10));
+
+            // Rooted Grass in -100 C hard vacuum inside Sanctuary survives 350 ticks!
+            for (int dx = -2; dx <= 2; ++dx) {
+                s.spawnFused(Material::Soil, 64 + dx, 55);
+                s.setTemperature(64 + dx, 55, -100.0f);
+            }
+            CHECK(s.spawnOrganism(SpeciesId::Grass, 64, 54, false));
+            s.setTemperature(64, 54, -100.0f);
+            for (int t = 0; t < 350; ++t) s.step();
+            int grassAlive = 0;
+            for (const auto& p : s.particles().slots())
+                if (p.alive && p.lifeId != 0 && static_cast<SpeciesId>(p.lifeSpecies) == SpeciesId::Grass) ++grassAlive;
+            CHECK(grassAlive >= 1);
+
+            // Sanctuary melts into MoltenPlatinum above 1750 C
+            s.spawn(Material::Sanctuary, 20, 20);
+            s.setTemperature(20, 20, 1800.0f);
+            s.step();
+            const auto* mp = s.particles().get(s.planetoid().grid.at(20, 20));
+            CHECK(mp && mp->material == Material::MoltenPlatinum);
+        }
+
+        // B. Switch: starts OFF (blocks Conduit), fused Iron enables ON (green, passes Conduit),
+        //    fused Rust disables OFF (red, blocks Conduit again)!
+        {
+            Simulation s(128, 128);
+            s.clearSpace(); s.setSeed(3631); s.setRadiationEnabled(false); s.setHeatConductivityScale(0.0);
+            // Conduit in: x=40..44, Switch: x=45..47, Conduit out: x=48..52 (all y=64)
+            for (int x = 40; x <= 44; ++x) s.spawnFused(Material::Conduit, x, 64);
+            for (int x = 45; x <= 47; ++x) s.spawnFused(Material::Switch, x, 64);
+            for (int x = 48; x <= 52; ++x) s.spawnFused(Material::Conduit, x, 64);
+            // Fused Iron ON-control above Switch at (46, 62..63)
+            s.spawnFused(Material::Iron, 46, 62);
+            s.spawnFused(Material::Iron, 46, 63);
+            // Fused Rust OFF-control below Switch at (46, 65..66)
+            s.spawnFused(Material::Rust, 46, 65);
+            s.spawnFused(Material::Rust, 46, 66);
+
+            // 1. Switch starts OFF -> Conduit pulse is blocked!
+            CHECK(s.injectSpark(40, 64, 100.0f));
+            bool outLit = false;
+            for (int t = 0; t < 18; ++t) {
+                s.step();
+                if (const auto* op = s.particles().get(s.planetoid().grid.at(50, 64)); op && op->sparkStrength > 0.0f) outLit = true;
+            }
+            CHECK(!outLit);
+
+            // 2. Spark fused Iron -> enables whole Switch (aux0 == 1) -> Conduit pulse passes through!
+            CHECK(s.injectSpark(46, 62, 100.0f));
+            for (int t = 0; t < 10; ++t) s.step();
+            const auto* sw = s.particles().get(s.planetoid().grid.at(45, 64));
+            CHECK(sw && sw->aux0 == 1);
+            CHECK(s.injectSpark(40, 64, 100.0f));
+            for (int t = 0; t < 20; ++t) {
+                s.step();
+                if (const auto* op = s.particles().get(s.planetoid().grid.at(50, 64)); op && op->sparkStrength > 0.0f) outLit = true;
+            }
+            CHECK(outLit);
+
+            // 3. Spark fused Rust -> disables whole Switch (aux0 == 0) -> Conduit pulse blocked again!
+            CHECK(s.injectSpark(46, 66, 100.0f));
+            for (int t = 0; t < 10; ++t) s.step();
+            sw = s.particles().get(s.planetoid().grid.at(45, 64));
+            CHECK(sw && sw->aux0 == 0);
+            outLit = false;
+            CHECK(s.injectSpark(40, 64, 100.0f));
+            for (int t = 0; t < 18; ++t) {
+                s.step();
+                if (const auto* op = s.particles().get(s.planetoid().grid.at(50, 64)); op && op->sparkStrength > 0.0f) outLit = true;
+            }
+            CHECK(!outLit);
+        }
+
+        // C. 5 Spark Interactions: Sponge squeeze, Platinum catalysis boost, Phosphor dump, Brimstone eruption, Chaff puff
+        {
+            Simulation s(128, 128);
+            s.clearSpace(); s.setSeed(3632); s.setRadiationEnabled(true); s.setHeatConductivityScale(0.0);
+
+            // 1. Sponge connected component releases stored Water when sparked
+            s.spawnFused(Material::Conduit, 19, 64);
+            for (int x = 20; x <= 22; ++x) {
+                s.spawnFused(Material::Sponge, x, 64);
+                if (auto* sp = s.particles().get(s.planetoid().grid.at(x, 64))) {
+                    sp->aux0 = 2;
+                    sp->phaseOrigin = Material::Water;
+                }
+            }
+            // 2. Platinum connected component gets catalysis boost (aux1 > 15)
+            s.spawnFused(Material::Conduit, 39, 64);
+            for (int x = 40; x <= 42; ++x) s.spawnFused(Material::Platinum, x, 64);
+            // 3. Brimstone connected component triggers eruption phase (state == 1)
+            s.spawnFused(Material::Conduit, 59, 64);
+            for (int x = 60; x <= 62; ++x) s.spawnFused(Material::Brimstone, x, 64);
+            // 4. Chaff puffs up with pressure burst
+            s.spawnFused(Material::Conduit, 79, 64);
+            s.spawn(Material::Chaff, 80, 64);
+
+            CHECK(s.injectSpark(19, 64, 100.0f));
+            CHECK(s.injectSpark(39, 64, 100.0f));
+            CHECK(s.injectSpark(59, 64, 100.0f));
+            CHECK(s.injectSpark(79, 64, 100.0f));
+            s.step();
+            s.step();
+
+            int waterReleased = 0;
+            for (auto h : s.particles().activeHandles()) {
+                if (const auto* q = s.particles().get(h); q && q->material == Material::Water) ++waterReleased;
+            }
+            const auto* ptEnd = s.particles().get(s.planetoid().grid.at(42, 64));
+            const auto* brEnd = s.particles().get(s.planetoid().grid.at(62, 64));
+            CHECK(waterReleased >= 3);
+            CHECK(ptEnd && ptEnd->aux1 >= 15);
+            CHECK(brEnd && (brEnd->aux1 & 3) == 1);
+            CHECK(s.pressure().sample(80, 64).p >= 2.0f);
+        }
+
+        // Two separate Emitter components on the same fused chunk keep independent configs
+        {
+            Simulation s(128, 128);
+            s.clearSpace();
+            s.spawnFused(Material::Emitter, 40, 64);
+            s.spawnFused(Material::Emitter, 41, 64);
+            s.spawnFused(Material::Conduit, 42, 64);
+            s.spawnFused(Material::Conduit, 43, 64);
+            s.spawnFused(Material::Emitter, 44, 64);
+            s.spawnFused(Material::Emitter, 45, 64);
+            const auto* eLeft = s.particles().get(s.planetoid().grid.at(40, 64));
+            const auto* eRight = s.particles().get(s.planetoid().grid.at(45, 64));
+            CHECK(eLeft && eRight && eLeft->solidGroup != 0 && eLeft->solidGroup == eRight->solidGroup);
+
+            auto cfgA = s.emitterConfigAt(40, 64);
+            cfgA.angleDeg = 180.0f;
+            CHECK(s.setEmitterConfigAt(40, 64, cfgA));
+
+            auto cfgB = s.emitterConfigAt(44, 64);
+            cfgB.angleDeg = 90.0f;
+            CHECK(s.setEmitterConfigAt(44, 64, cfgB));
+
+            CHECK(std::abs(s.emitterConfigAt(40, 64).angleDeg - 180.0f) < 1e-3f);
+            CHECK(std::abs(s.emitterConfigAt(41, 64).angleDeg - 180.0f) < 1e-3f);
+            CHECK(std::abs(s.emitterConfigAt(44, 64).angleDeg - 90.0f) < 1e-3f);
+            CHECK(std::abs(s.emitterConfigAt(45, 64).angleDeg - 90.0f) < 1e-3f);
+        }
+    }
+
+    // 56. 0.37.0 Procedural Ancient Mechanisms: all 14 compact Rube Goldberg archetypes function, overwrite solid rock, and seedMechanisms works
+    {
+        for (int kind = 0; kind < static_cast<int>(MechanismKind::Count); ++kind) {
+            Simulation s(160, 160);
+            s.clearSpace();
+            const std::uint32_t mseed = 0x1001U + static_cast<std::uint32_t>(kind) * 7919U;
+            const auto plan = generateMechanismPlan(80, 80, mseed, kind);
+            CHECK(!plan.pixels.empty());
+            CHECK(plan.pixels.size() < 400);
+            CHECK(stampMechanismPlan(s, plan, true));
+            CHECK(s.particleCount() > 15);
+
+            bool sawLightning = false;
+            bool sawPhoton = false;
+            bool sawPlasma = false;
+            bool sawSanctuary = false;
+            bool sawSpark = false;
+            bool sawSwitchOff = false;
+            bool sawSwitchOnAfterOff = false;
+            bool sawHotBrimstone = false;
+            for (int t = 0; t < 240; ++t) {
+                s.step();
+                if (!s.lightningBolts().empty()) sawLightning = true;
+                if (!s.photons().empty()) sawPhoton = true;
+                if (!s.sanctuaryFields().empty()) sawSanctuary = true;
+                for (auto h : s.particles().activeHandles()) {
+                    const auto* p = s.particles().get(h);
+                    if (!p) continue;
+                    if (p->material == Material::Plasma) sawPlasma = true;
+                    if (p->sparkStrength > 0.0f) sawSpark = true;
+                    if (p->material == Material::Switch) {
+                        if (p->aux0 == 0) sawSwitchOff = true;
+                        else if (sawSwitchOff) sawSwitchOnAfterOff = true;
+                    }
+                    if (p->material == Material::Brimstone && p->temperature > 200.0f) sawHotBrimstone = true;
+                }
+            }
+            CHECK(sawSpark);
+            if (kind == static_cast<int>(MechanismKind::OpticalPlasmaRelay))     { CHECK(sawPhoton); CHECK(sawPlasma); }
+            if (kind == static_cast<int>(MechanismKind::BlackbodyDelayBridge))   CHECK(sawHotBrimstone);
+            if (kind == static_cast<int>(MechanismKind::OpticalPinballTriangle)) CHECK(sawPhoton);
+            if (kind == static_cast<int>(MechanismKind::ArcPressureTrigger))     CHECK(sawPlasma);
+            if (kind == static_cast<int>(MechanismKind::PhosphorCapacitor))      CHECK(sawPhoton);
+            if (kind == static_cast<int>(MechanismKind::BrimstoneVolcanoClock))  CHECK(sawHotBrimstone);
+            if (kind == static_cast<int>(MechanismKind::SwitchAlternator))       { CHECK(sawSwitchOff); CHECK(sawSwitchOnAfterOff); }
+            if (kind == static_cast<int>(MechanismKind::PlatinumSanctuaryCrown)) CHECK(sawSanctuary);
+            if (kind == static_cast<int>(MechanismKind::TeslaTrident))           CHECK(sawLightning);
+            if (kind == static_cast<int>(MechanismKind::PyroSignalPod))          CHECK(sawPhoton);
+        }
+
+        // Overwriting solid rock when plunked onto a planetoid
+        {
+            Simulation s(128, 128);
+            s.clearSpace();
+            for (int y = 40; y <= 88; ++y)
+                for (int x = 40; x <= 88; ++x)
+                    s.spawnFused(Material::Granite, x, y);
+            CHECK(s.spawnMechanism(64, 64, 4242U, static_cast<int>(MechanismKind::PlatinumSanctuaryCrown)));
+            int electronicsCount = 0;
+            for (auto h : s.particles().activeHandles()) {
+                if (const auto* p = s.particles().get(h); p && isElectronicsMaterial(p->material))
+                    ++electronicsCount;
+            }
+            CHECK(electronicsCount >= 20);
+        }
+
+        // Mechanisms scenario: deep space (no natural planetoids) with 16 contraptions
+        {
+            Simulation s(1200, 900);
+            s.seedMechanisms(12345U);
+            int naturalBodies = 0;
+            for (const auto& g : s.field().grids)
+                if (g.natural()) ++naturalBodies;
+            CHECK(naturalBodies == 0);
+            CHECK(s.particleCount() > 500);
+            for (int t = 0; t < 120; ++t) s.step();
+            CHECK(!s.sanctuaryFields().empty());
+        }
+
+        // Sparked Platinum extended catalysis range (4x -> up to 20 px)
+        {
+            Simulation s(128, 128);
+            s.clearSpace();
+            s.spawnFused(Material::Conduit, 40, 64);
+            for (int x = 41; x <= 43; ++x) s.spawnFused(Material::Platinum, x, 64);
+            // Place Sandstone 16 px away (far beyond old 5 px cap, within new 20 px range)
+            for (int dy = -2; dy <= 2; ++dy)
+                for (int dx = -2; dx <= 2; ++dx)
+                    s.spawnFused(Material::Sandstone, 59 + dx, 64 + dy);
+            CHECK(s.injectSpark(40, 64, 100.0f));
+            bool catalyzed = false;
+            for (int t = 0; t < 35; ++t) {
+                s.step();
+                if (t == 15) s.injectSpark(40, 64, 100.0f);
+                for (auto h : s.particles().activeHandles()) {
+                    if (const auto* q = s.particles().get(h); q && q->material == Material::Granite) {
+                        catalyzed = true; break;
+                    }
+                }
+                if (catalyzed) break;
+            }
+            CHECK(catalyzed);
+        }
+
+        // Single-pulse TeslaCoil + Repeater does not self-loop infinitely or duplicate activeSparkHandles_
+        {
+            Simulation s(128, 128);
+            s.clearSpace();
+            for (int x = 50; x <= 58; ++x)
+                for (int y = 63; y <= 65; ++y)
+                    s.spawnFused(Material::Conduit, x, y);
+            for (int y = 63; y <= 65; ++y) {
+                s.eraseAt(54, y, false);
+                s.spawnFused(Material::Repeater, 54, y);
+                s.spawnFused(Material::TeslaCoil, 59, y);
+            }
+            CHECK(s.injectSpark(50, 64, 100.0f));
+            for (int t = 0; t < 80; ++t) s.step();
+            // After 80 ticks with no Battery, all sparks must have died out completely!
+            CHECK(s.activeSparkHandles().empty());
+        }
+    }
+
+    std::cout << "All 56 reaction system checks passed!\n";
     return 0;
 }

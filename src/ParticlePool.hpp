@@ -63,6 +63,10 @@ struct Particle {
     // Pending delayed/countdown reaction rule ID (-1 = none).
     std::int16_t pendingReaction = -1;
     float temperature = AmbientTemperature;
+    // Electrical Spark overlay state (0.36.0): strength > 0 carries active directional current;
+    // sparkCooldown > 0 is the brief refractory window preventing backward bounce.
+    float sparkStrength = 0.0f;
+    std::uint8_t sparkCooldown = 0;
     std::uint32_t lifetime = 0;
     std::uint32_t visualSeed = 0;
     std::int32_t aux0 = 0;

@@ -45,6 +45,16 @@ bool Simulation::tryTranslation(int id, int dx, int dy) {
         population += region.count;
         const int x = region.x + g.local->offset.x;
         const int y = region.y + g.local->offset.y;
+        // Pre-filter other grids that can actually overlap this 64x64 chunk before the 64-row loop.
+        std::vector<const ChunkGrid*> overlapGrids;
+        for (const auto& other : field().grids) {
+            if (&other == &g || !other.local || other.local->occupiedCount() == 0) continue;
+            const int ox0 = other.local->offset.x, oy0 = other.local->offset.y;
+            if (x + 65 < ox0 || x - 1 > ox0 + other.local->width() ||
+                y + 65 < oy0 || y - 1 > oy0 + other.local->height()) continue;
+            overlapGrids.push_back(other.local.get());
+        }
+        const bool checkFree = world.free.occupiedCount() > 0;
         for (int row = 0; row < 64; ++row) {
             const auto bits = region.rows[row];
             if (!bits) continue;
@@ -74,12 +84,11 @@ bool Simulation::tryTranslation(int id, int dx, int dy) {
                     rim.push_back({h,dest,p.carryX,p.carryY});
                 }
             }
-            std::uint64_t hits = world.free.occupiedCount() ? world.free.rowBits(x+dx,y+row+dy) : 0ULL;
-            for (const auto& other : field().grids) {
-                if (&other == &g) continue;
-                const int ox = x - other.local->offset.x;
-                const int oy = y + row - other.local->offset.y;
-                hits |= other.local->rowBits(ox+dx,oy+dy) | other.local->rowBits(ox-dx,oy-dy);
+            std::uint64_t hits = checkFree ? world.free.rowBits(x+dx,y+row+dy) : 0ULL;
+            for (const ChunkGrid* oLayer : overlapGrids) {
+                const int ox = x - oLayer->offset.x;
+                const int oy = y + row - oLayer->offset.y;
+                hits |= oLayer->rowBits(ox+dx,oy+dy) | oLayer->rowBits(ox-dx,oy-dy);
             }
             for (auto mask = bits & hits; mask; mask &= mask-1)
                 contacts.push_back({region.x+std::countr_zero(mask),region.y+row});
@@ -161,13 +170,15 @@ void Simulation::translateContact(int id, int dx, int dy) {
     auto& layer = *g.local;
     struct Step { ParticleHandle h; int x,y,mx,my; };
     std::vector<Step> steps;
+    steps.reserve(layer.occupiedCount());
+    const bool hasNearbyGrid = g.nearby.size() > 1 || (g.nearby.empty() && field().grids.size() > 1);
     layer.regions([&](const ChunkGrid::Region& region) {
         region.each([&](int lx, int ly, ParticleHandle h) {
             const int x = lx + layer.offset.x, y = ly + layer.offset.y;
             auto* p = particles_.get(h);
             const auto [mx,my] = inheritedStep(g,*p,dx,dy);
             if (!mx && !my) return;
-            if (field().grids.size() > 1 && h != g.anchor && !layer.at(lx+mx,ly+my)) {
+            if (hasNearbyGrid && h != g.anchor && !layer.at(lx+mx,ly+my)) {
                 int tx = lx-mx, ty = ly-my;
                 while (layer.at(tx,ty)) { tx -= mx; ty -= my; }
                 const auto* rear = particles_.get(world.at(layer.offset.x+tx,layer.offset.y+ty));
@@ -203,6 +214,7 @@ void Simulation::translateContact(int id, int dx, int dy) {
     }
 
     std::vector<ParticleHandle> members;
+    members.reserve(layer.occupiedCount());
     layer.regions([&](const ChunkGrid::Region& region) {
         region.each([&](int, int, ParticleHandle h) { members.push_back(h); });
     });

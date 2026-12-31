@@ -10,16 +10,16 @@
 int main() {
     using namespace sim;
 
-    // 1. Mixed-material welding & MaxSolidClusterSize (128) cap.
+    // 1. Mixed-material welding & MaxSolidClusterSize (512) cap.
     {
-        Simulation s(256, 256);
+        Simulation s(640, 128);
         s.seedCenter();
-        // Paint a 160-pixel fused bar (mixed Basalt + Soil + Olivine)
-        for (int i = 0; i < 160; ++i) {
+        // Paint a 550-pixel fused bar (mixed Basalt + Soil + Olivine)
+        for (int i = 0; i < 550; ++i) {
             const Material m = (i % 3 == 0) ? Material::Basalt : (i % 3 == 1 ? Material::Soil : Material::Olivine);
             CHECK(s.spawnFused(m, 40 + i, 60));
         }
-        CHECK(s.solidClusterCount() == 2); // capped at 128 + 32
+        CHECK(s.solidClusterCount() == 2); // capped at 512 + 38
     }
 
     // 2. Balanced overhang (T-shaped tree) rests stably on a planet without crumbling.
@@ -199,7 +199,7 @@ int main() {
         for (int y = -11; y <= 11; ++y)
             for (int x = -11; x <= 11; ++x)
                 if (x * x + y * y <= 11 * 11) s.spawnFused(Material::Gold, 128 + x, 195 + y);
-        CHECK(s.solidClusterCount() >= 3);
+        CHECK(s.solidClusterCount() >= 1);
         for (int t = 0; t < 45; ++t) s.step();
         double sumY = 0.0;
         int count = 0;
@@ -441,6 +441,120 @@ int main() {
         CHECK(sawOrbitingMoon);
     }
 
-    std::cout << "All 17 fused solid checks passed!\n";
+    // 18. Fuzz test: random configurations of 2-6 heavy fused chunks under self-gravity
+    //     must settle cleanly without persistent jostling, vibrating, or oscillating!
+    {
+        static constexpr Material HeavyMats[] = {
+            Material::Iron, Material::Osmium, Material::Granite, Material::Basalt, Material::Gold, Material::Lead
+        };
+        for (int trial = 0; trial < 20; ++trial) {
+            Simulation s(256, 256);
+            s.clearSpace();
+            s.setSeed(5000U + static_cast<std::uint32_t>(trial) * 97U);
+            s.setRadiationEnabled(false);
+            s.setHeatConductivityScale(0.0);
+
+            std::uint32_t rng = 0xCAFE0001U + static_cast<std::uint32_t>(trial) * 2654435761U;
+            auto nextR = [&]() -> std::uint32_t {
+                rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+                return rng;
+            };
+
+            const int numChunks = 2 + int(nextR() % 5U); // 2..6 fused chunks
+            // Spawn chunks at varied angles/distances around (128, 128) so they clump & form a gravicenter!
+            for (int k = 0; k < numChunks; ++k) {
+                const float ang = (6.2831853f * float(k) / float(numChunks)) + float(int(nextR() % 40U) - 20) * 0.01f;
+                const float rad = (trial % 3 == 0) ? float(6 + int(nextR() % 8U)) : float(9 + int(nextR() % 14U));
+                const int cx = 128 + int(std::lround(std::cos(ang) * rad));
+                const int cy = 128 + int(std::lround(std::sin(ang) * rad));
+                const int rx = 3 + int(nextR() % 4U); // 3..6
+                const int ry = 3 + int(nextR() % 4U);
+                const Material mat = HeavyMats[nextR() % std::size(HeavyMats)];
+                for (int dy = -ry; dy <= ry; ++dy) {
+                    for (int dx = -rx; dx <= rx; ++dx) {
+                        if ((dx * dx * ry * ry + dy * dy * rx * rx) > rx * rx * ry * ry) continue;
+                        const int px = cx + dx, py = cy + dy;
+                        if (s.planetoid().grid.inBounds(px, py) && !s.planetoid().grid.at(px, py)) {
+                            s.spawnFused(mat, px, py);
+                        }
+                    }
+                }
+            }
+            // Optionally add a small loose rubble patch on half the trials
+            if (trial % 2 == 1) {
+                for (int dy = -4; dy <= 4; ++dy)
+                    for (int dx = -4; dx <= 4; ++dx)
+                        if (dx * dx + dy * dy <= 16 && !s.planetoid().grid.at(128 + dx, 128 + dy))
+                            s.spawn(Material::Basalt, 128 + dx, 128 + dy);
+            }
+
+            // Let the configuration fall together and settle (300 ticks)
+            for (int t = 0; t < 300; ++t) s.step();
+
+            // Monitor per-cluster CoM relative to body center (or world center) for 120 ticks
+            struct Track {
+                float startX = 0, startY = 0;
+                float prevX = 0, prevY = 0;
+                float prevDx = 0, prevDy = 0;
+                float pathLen = 0;
+                int reversals = 0;
+                bool init = false;
+            };
+            std::unordered_map<std::uint32_t, Track> tracks;
+
+            for (int t = 0; t < 120; ++t) {
+                s.step();
+                // Compute CoM of each active solidGroup
+                struct Accum { float sx = 0, sy = 0; int n = 0; };
+                std::unordered_map<std::uint32_t, Accum> coms;
+                for (auto h : s.particles().activeHandles()) {
+                    const auto* p = s.particles().get(h);
+                    if (!p || p->solidGroup == 0) continue;
+                    auto& a = coms[p->solidGroup];
+                    a.sx += float(p->x());
+                    a.sy += float(p->y());
+                    ++a.n;
+                }
+                for (const auto& [gid, a] : coms) {
+                    const float mx = a.sx / float(a.n), my = a.sy / float(a.n);
+                    auto& tr = tracks[gid];
+                    if (!tr.init) {
+                        tr.startX = tr.prevX = mx;
+                        tr.startY = tr.prevY = my;
+                        tr.init = true;
+                        continue;
+                    }
+                    const float ddx = mx - tr.prevX, ddy = my - tr.prevY;
+                    const float stepD = std::hypot(ddx, ddy);
+                    if (stepD > 0.05f) {
+                        tr.pathLen += stepD;
+                        if ((tr.prevDx != 0.0f || tr.prevDy != 0.0f) &&
+                            (ddx * tr.prevDx + ddy * tr.prevDy < -0.05f)) {
+                            ++tr.reversals;
+                        }
+                        tr.prevDx = ddx;
+                        tr.prevDy = ddy;
+                    }
+                    tr.prevX = mx;
+                    tr.prevY = my;
+                }
+            }
+
+            // Assert no cluster is persistently jostling/oscillating in place!
+            for (const auto& [gid, tr] : tracks) {
+                if (!tr.init) continue;
+                const float netDisp = std::hypot(tr.prevX - tr.startX, tr.prevY - tr.startY);
+                if (tr.reversals > 3 || (tr.pathLen > 5.0f && tr.pathLen > netDisp * 2.5f + 3.0f)) {
+                    std::cerr << "Fuzz trial " << trial << " gid=" << gid
+                              << " reversals=" << tr.reversals
+                              << " pathLen=" << tr.pathLen
+                              << " netDisp=" << netDisp << "\n";
+                    CHECK(false);
+                }
+            }
+        }
+    }
+
+    std::cout << "All 18 fused solid checks passed!\n";
     return 0;
 }

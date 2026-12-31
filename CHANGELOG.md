@@ -1,6 +1,130 @@
 # Planetoids changelog
 
+## 0.37 Mechanisms, Biosphere & Performance
+
+### 0.37.6
+- **Molten & Gaseous Plutonium** (`src/Types.hpp`, `src/Simulation.cpp`, `src/Radiation.cpp`, `src/Palette.hpp`):
+  - Added `MoltenPlutonium` (melts at `640 °C`, density `3.20`) and `GaseousPlutonium` (boils at `3228 °C`, density `0.36`) with green-teal liquid/vapor visuals, phase-menu support, and full fission/neutron-capture continuity across all three phases.
+- **Hot Brems Gas Cloud Radiation & Drawing Benchmaxxing** (`src/Radiation.cpp`, `src/ChunkGrid.hpp`, `src/main.cpp`):
+  - Parallelized transparent-gas transmission (`80–97%`) and scattering inside `runVacuumSlice()` across all CPU cores (using lock-free `chunkMaterials()` reads and exact `(forcedX, forcedY)` absorption handoff so optical depth is 100% preserved), lowering the parallel threshold from `16k → 2k` photons (**~70% faster** radiation in hot Brems clouds).
+  - Added energy-conserving temperature-tiered packet consolidation: **IR** (`< 2500 K`) consolidates gently above `45k` photons, **Visible** (`2500–5500 K`) above `90k`, and **UV+ / Brems** (`≥ 5500 K`) has **zero** consolidation so high-energy wavefronts stay smooth and full-resolution.
+  - Rewrote `drawBlackbodyAuras()` to scan only visible `hotThermal` chunks (via `r.rows` bitmasks, zero parity flicker) instead of all 250k+ particle slots.
+  - Tightened Normal-view sub-UV photon culling (`zoom < 0.55`), never strided UV+/X-ray/gamma or Neutron draws, switched non-UV storm striding to a stable `p.id` hash, and added hysteresis + EMA smoothing to `nonUvStride`, `softGlow`, and `maxUvGlows` to eliminate threshold-chatter flickering.
+
+### 0.37.5
+- **Element Physical Properties Strip** (`src/Palette.hpp`, `src/main.cpp`):
+  - Added a right-aligned programmatic physical properties readout in the dispense description bar (`density`, `freezing/melting/boiling point` — plus `charring`, `calcining`, `rupture`, `breakdown`, and `ionizing` labels where appropriate), respecting active phase checkboxes and showing parenthetical target names only for distinct materials.
+
+### 0.37.4
+- **Long-Run Ecosystems TPS & Overview Rendering Pass** (`src/Solids.cpp`, `src/Simulation.cpp`, `src/History.cpp`, `src/Life.cpp`, `src/Thermal.cpp`, `src/WorldPixels.hpp`, `src/main.cpp`):
+  - Eliminated 12 ms `Other` spikes by staggering `updatePlanetaryHistory()` to 1 planetoid every 30 ticks on multi-body worlds (every 180 ticks on 1–2 body worlds) with stride-2 sampling on large bodies (`> 12k` cells).
+  - Optimized `updateSolids()` by reusing thread-local buffers and fast-skipping truly sleeping static clusters (`> 64` clusters) on 7 of 8 ticks instead of running reaction scans on every living plant pixel every tick.
+  - Throttled settled cool powder/liquid reactions (`1-in-4` on `> 60k` scheduled), raised settled-powder throttle on `> 100k` scheduled worlds, scaled `heatInterval` to `12` above `200k` particles, precomputed O(1) `(body, species)` sets in `checkSeedArrivals()`, and raised `ReqCheckStride` `4 → 8` above 120 organisms.
+  - Skipped redundant overview `rasterize()` shading once a pixel is opaque, density-scaled `drawGasAuras()` radius/opacity at extreme zoom-out so stray deep-space gas stays constrained, and slowed liquid shimmer cadence `5 Hz → 3 Hz`.
+- **Closed Red Flower + Core-Eater Loop & Photon Bank Fixes** (`src/Density.cpp`, `src/Types.hpp`, `src/Reactions.hpp`, `src/Reactions.cpp`, `src/Life.cpp`):
+  - Lowered `Rust` density to `1.48` (below rock `1.80`, above `Soil` `1.45` so it never uproots `Grass`) with buoyant outward upwelling through denser rock/metal so Core-Eater `Rust` reaches the surface, added `Iron + Soil → Rust` (`RxIronRustSoil`), and tightened `RedFlower` search radius to `20 px`.
+  - Fixed `creditOrganismPhoton()` missing `RedFlower`, `YellowFlower`, and `PurpleFlower` (and `inspectOrganism()` missing `PitcherPod`/`Plastivore`), and added gentle continuous `photonEnergyBank` decay (`-0.0005 / tick`).
+
+### 0.37.3
+- **Ecosystem Tuning & Closed Loops** (`src/Life.hpp`, `src/Life.cpp`, `src/Animals.cpp`, `src/Types.hpp`, `src/Reactions.hpp`, `src/Reactions.cpp`, `src/Simulation.cpp`, `src/Planetoids.cpp`, `src/Membrane.cpp`):
+  - **Burrower**: reduced cave deletion `15% → 3%` (fusing walls only on delete), reduced `Soil` conversion to `30%`, added outer-crust depth bias (`> 9 px` steers outward) and smooth traversal through existing fused tunnels, and tuned reproduction to ~1 egg/lifetime.
+  - **Core-Eater**: slowed metabolism, raised `Rust` waste share `50% → 70%`, and tuned reproduction to ~1–1.5 spores/lifetime.
+  - **Iron / Rust**: raised `Iron` `stratificationResistance` (`0.28 → 5.0`) at density `3.30` (matching `Plutonium`), and added `Iron + Fog`, `Iron + Brine`, and slow dry `Iron + O2 → Rust`.
+  - **Orange Flower & Deep `Rot`**: `OrangeFlower` now also eats `Oil + O2 → CO2 + Water`; deeply buried `Rot` (`≥ 2` rock px radially outward) stays awake through its countdown and diagenetically converts to `50% Oil`, `15% Plastic`, `35% Soil`.
+  - **Purple Flower & Ammonia**: `PurpleFlower` now consumes any-phase `Ammonia` with a soft IR gate and **cools** gently (`≥ -76 °C`); added `Iron`-catalyzed Haber-Bosch and atmospheric `Lightning` `N2 + H2 → Ammonia`.
+  - **Yellow Flower & Sulfur**: flipped `YellowFlower` to consume `SulfuricAcid`/`GaseousAcid` (soft IR gate) → `Sulfur + O2` + buoyant `Phosphor` (`density 1.15`, spawned near tip); `SulfurCaldera` and hot sulfur worlds now spawn preexisting `SulfuricAcid` lakes.
+  - **Trees, Grass & Bears**: soft-gated photosynthesis (slow dark baseline, faster in starlight/IR), boosted `Tree` hardiness/replacement, and fixed a bug where hungry Bears (`< 35%` hunger) aborted hunts—widening Bear scent/hunt radii, boosting `chaseSpeed`, and granting an immediate bite on kills.
+  - **Panspermia & Bubbles**: bumped Pitcher Pod bubble and Balloon hitchhiker seed pickup chances to ~2/3, and updated bubble membrane wiggle in `Membrane.cpp` to push loose external powder/liquid 1–2 px outward so powder no longer freezes bubbles elongated.
+- **Hoverover Metabolism UI** (`src/Life.hpp`, `src/Life.cpp`, `src/main.cpp`):
+  - Upgraded animal and organism hoverover cards with a dedicated **Metabolism** section showing diet/hunger bonus, a color-coded **Hunger** bar, and a **Light / IR bank** bar for phototrophic species.
+
+### 0.37.2
+- **Subtle Liquid Color Drift** (`src/Palette.hpp`, `src/ChunkRenderer.hpp`, `src/main.cpp`):
+  - Added gentle animated color drift within each liquid's palette to suggest subtle motion even at rest (behind a `Liq flow` toggle in Settings, default ON), and bumped `Mushroom` fallback `Soil+CO2` diet bonus `+380 → +520`.
+
+### 0.37.1
+- **Clean Rising Mushroom Cap Growth** (`src/Life.cpp`):
+  - Reworked `Mushroom` growth so caps grow symmetrically center-out as a rising button cap (`growCapAtScale` + `tryLiftCap` with rollback guard) instead of filling cap pixels randomly after the stalk finishes.
+
+### 0.37.0
+- **Procedural Ancient Mechanisms (`src/Mechanisms.hpp`, `src/Mechanisms.cpp`, `src/Simulation.hpp`, `src/Simulation.cpp`, `src/Palette.hpp`, `src/ElementDescriptions.hpp`, `src/main.cpp`)**:
+  - Added a standalone, reefbuilder-ready `MechanismPlan` generator (`generateMechanismPlan` / `stampMechanismPlan`) producing **14 compact, spindly 3px-wide multi-stage Rube Goldberg contraptions**: `OpticalPlasmaRelay`, `BlackbodyDelayBridge` (Brimstone-heated `Sand` thermal-delay bead glowing into a `SolarCell` + `TempSensor`), `ThermalFlipFlop` (hysteresis `Switch` oscillator with `Iron`/`Rust` control buses), `OpticalPinballTriangle`, `ArcPressureTrigger` (plasma-arc shockwave tripping a `PressurePlate`), `PhosphorCapacitor`, `BrimstoneVolcanoClock`, `SwitchAlternator`, `ChaffShockRelay`, `SpongeCryoCondenser`, `PlatinumSanctuaryCrown`, `NeutronTransmuter`, `TeslaTrident`, and `PyroSignalPod`.
+  - Added staggered per-battery phase offsets (`aux0`), a deep-space **`MECHANISMS`** showcase scenario (16 contraptions, no planetoids), and a **`MECHANISM`** placement tool (overwrites solid pixels).
+- **Electronics & Spark Fixes & QoL** (`src/Simulation.hpp`, `src/Simulation.cpp`, `src/Reactions.cpp`, `src/Brush.hpp`):
+  - Fixed infinite runaway spark loops caused by duplicate handles in `activeSparkHandles_` (unified via `isSparkTrackedParticle()`) and `TeslaCoil` lightning bolts re-sparking their own fused cluster (`sourceSolidGroup`), and nudged `sparkCooldown` `7 → 11` ticks.
+  - Extended sparked `Platinum` catalysis range **4×** (up to `20 px` using near-ring + strided sampling).
+  - Scoped in-world Electronics config setters (`Emitter`, `TempSensor`, `Beacon`, `Peltier`, `Thruster`) to the 8-connected component of that material instead of the entire fused `SolidCluster`, so multiple emitters on the same fused craft can aim independently.
+  - Painting `Conduit` now overwrites existing matter in the brush (except singularities/Grail/VacuumSeed), and painting `Repeater` overwrites `Conduit`.
+- **Fused Solids Self-Gravity Stability** (`src/Solids.cpp`, `tests/solids.cpp`):
+  - Added a Newton's 3rd Law / combined-assembly potential guard in `tryShiftSolidCluster()`, 2D obtuse-angle oscillation damping, and a topple energy guard so touching fused chunks forming a gravicenter settle cleanly without jostling; added a 20-trial self-gravity fuzz test (`tests/solids.cpp`).
+- **Biosphere Fixes** (`src/Life.cpp`, `tests/life.cpp`):
+  - Fixed `Balloon`s dying right as they finished inflating by raising the unbuilt-bulb timeout from `360 → 900` ticks (accounting for the Stage 0 stalk) and lowering completion threshold `40 → 36` px.
+  - Fixed `Methanogen` (and `Thermophile` / `Serpentinizer`) cooking themselves and their spores by clamping `addLocalBioHeat` caps safely below their germination/survival limits (`120°C → 46°C`, `260°C → 210°C`, `160°C → 138°C`).
+- **Neutronium Transmutation & Performance Fixes** (`src/Simulation.cpp`, `src/Thermal.cpp`, `src/ChunkGrid.cpp`, `src/Reactions.cpp`, `src/Radiation.cpp`, `src/Translation.cpp`, `src/Brush.hpp`):
+  - Eliminated per-tick full 200k-particle schedule rebuilds from `eraseAt()`, melting solids (`Thermal.cpp`), and gas-only deep-space chunk wakes (`ChunkGrid.cpp`) — **18× faster** `Sleep / schedule` in `Ecosystems`.
+  - Sped up late-game (200k-tick) `Powder` time by running settled dormant seed/spore checks every 32 ticks with alternating-parity stride-2 atmosphere scans on large worlds (`> 15k` scheduled).
+  - Stopped exponential `ChaffBomb → 15× Chaff → ChaffBomb` particle/mass multiplication under heavy `Neutronium` blasts (`Fireworks`/`Cluster`/`ChaffBomb` transmutation probability `0.50 → 0.015`, `Chaff → ChaffBomb` `0.0`), deferred `refreshChroniteFields()` out of the per-neutron loop, and pre-filtered overlapping grids per chunk in `Translation.cpp`.
+  - Fixed right-click erasing failing on particles and spiking lag when `Photon`/`Neutron` was selected (`Brush.hpp` now always erases particles and clears photons/neutrons in a single O(photons) `erasePhotonsInRadius()` pass).
+
+## 0.36 Electronics & Spark
+
+### 0.36.4
+- **TPS Readout & Frame Pacing** (`src/main.cpp`, `src/Palette.hpp`):
+  - Added a live `TPS` counter right-aligned next to `FPS` in the sidebar.
+  - Removed `FLAG_VSYNC_HINT` (keeping `SetTargetFPS(60)`), added ±`1.5 ms` frame-time snapping around `1×`/`2×` `FixedStep`, and raised the 2nd catch-up step budget from `55%` to `75%` of `FixedStep` to eliminate 0/2-tick judder and sudden half-speed cliffs.
+
+### 0.36.3
+- **`Sanctuary` (`ID 111`, `Electronics`)** (`src/Types.hpp`, `src/Simulation.hpp`, `src/Simulation.cpp`, `src/Life.cpp`, `src/Animals.cpp`, `src/Reactions.cpp`, `src/main.cpp`):
+  - Powered life-support dome that projects a visible green boundary circle (`r = 48 px`); lifts temperature, atmosphere, and hunger/metabolism requirements for plants, seeds, and animals inside it (keeping `RootContact` / ground requirements and material thermal limits).
+  - Runs for `1800` ticks (`20×` Battery cycle) per incoming `Spark`, flickering visibly during the final `900` ticks before shutting off; melts/shatters into `Platinum`.
+- **`Switch` (`ID 112`, `Electronics`)** (`src/Types.hpp`, `src/Simulation.cpp`, `src/WorldPixels.hpp`, `src/main.cpp`):
+  - `Conduit`-only signal gate that glows **green (`ON`)** or **red (`OFF`)**. A `Spark` arriving from **fused `Iron`** enables the whole connected `Switch` component; a `Spark` from **fused `Rust`** (now conductive) disables it; Shift-clicking in the world also toggles it manually.
+- **5 New Spark-Material Interactions** (`src/Simulation.cpp`, `src/Reactions.cpp`, `src/WorldPixels.hpp`):
+  - **`Sponge`** (whole connected component): immediately releases all absorbed liquid when sparked.
+  - **`Platinum`** (whole connected component): electrically boosted for `28` ticks (`>` inter-spark cooldown), extending catalysis range (`+3 px`, up to `5 px`) and multiplying low-probability reaction rates `6×`.
+  - **`Phosphor`** (whole connected component): immediately dumps all stored photon energy in a single burst when sparked.
+  - **`Brimstone`** (whole connected component): immediately triggers an active volcanic eruption phase when sparked.
+  - **`Chaff`**: puffs outward with a small pressure burst and radial kick when sparked.
+
+### 0.36.2
+- **9 New Electrical Doodads & Interplanetary Solar Relays** (`src/Types.hpp`, `src/Simulation.hpp`, `src/Simulation.cpp`, `src/Radiation.cpp`, `src/Animals.cpp`, `src/Palette.hpp`, `src/ToolEditor.hpp`, `src/ElementDescriptions.hpp`, `src/main.cpp`):
+  - **`Electrode` (`102`)**: Arcs a sizzling stream of hot `Plasma` to the nearest clear-LOS `Electrode` within `6–64 px` when sparked, relaying current across the gap.
+  - **`Pressure Plate` (`103`)**: Emits a `100`-strength `Spark` pulse when stepped on by animals or hit by falling debris or blast pressure.
+  - **`Beacon` (`104`)**: Animal attractor/repulsor (Shift-click in dispenser or world to toggle `ATTRACT` / `REPEL`); emits a `60 px` steering pulse when sparked.
+  - **`Emitter` (`105`)**: Triggered `Photon` or `Neutron` beam emitter (Shift-click in dispenser or world to choose Photon/Neutron, angle, wavelength, or **`TRACK SOLAR`** auto-tracking!). Can also be directly linked to a specific orbiting `Solar Cell` with the **`LINK`** tool for live-tracking interplanetary relays.
+  - **`Solar Cell` (`106`)**: Photovoltaic panel that absorbs incoming visible/UV `Photon`s (`< 780 nm`) and converts them into `100`-strength `Spark` pulses.
+  - **`Temp Sensor` (`107`)**: Thermostat (Shift-click in dispenser or world to set threshold `T °C` and `ABOVE > T` / `BELOW < T`) that pulses `Spark` when its temperature crosses the threshold.
+  - **`Peltier` (`108`)**: Electric thermal coil (Shift-click in dispenser or world to toggle `HEAT` / `COOL`) that strongly heats (`+180 °C`) or cools (`-80 °C`) its 3×3 neighborhood when sparked.
+  - **`Thruster` (`109`)**: Electric directional pressure/wind jet (Shift-click for `AUTO` outward or fixed angle `0..359°`) that blows a 6-px plume and imparts reaction recoil to fused craft.
+  - **`Repeater` (`110`)**: Signal amplifier that restores any incoming `Spark` back to full `100` strength after a 2-tick delay with a 24-tick anti-loop cooldown.
+- **Burrower Population & Karst Balance** (`src/Life.hpp`, `src/Life.cpp`, `src/Reactions.cpp`):
+  - Slowed `Burrower` reproduction (`2400–4000` ticks), added living-Burrower crowding caps (`<= 10` per planetoid, no hatching within `10 px` of another Burrower), and reduced permanent cave rock deletion from `35%` to `15%` (skipping large existing cavities) so Burrowers carve natural caves without hollowing out Eden.
+
+### 0.36.1
+- **Spark-Detonated Explosives** (`src/Simulation.hpp`, `src/Simulation.cpp`):
+  - `Spark` (including current carried by insulated `Conduit` wires!) now triggers/ignites all non-contact explosives: `Nova`, `Quake`, `Frost`, `Flashbang`, `Fireworks`, `Chaff Bomb`, `Cluster`, `Thermite`, `Nitroglycerin`, and `Fuse`.
+- **Triggered `Nova`, `Quake`, `Frost`, & `Flashbang`** (`src/Simulation.cpp`, `src/Types.hpp`, `src/ElementDescriptions.hpp`):
+  - `Nova`, `Quake`, `Frost`, and `Flashbang` no longer detonate on plain matter contact:
+    - `Nova`, `Quake`, and `Flashbang` require `Fire`/`Plasma`/`Lava`/high heat, `Spark`, or blast pressure (`|p| >= 16`).
+    - `Frost` now dispenses at room temperature (`20 °C`), ignores `Fire`/heat, and detonates only on deep cold (`< -50 °C`), `Spark`, or blast pressure (`|p| >= 16`).
+
+### 0.36.0
+- **Spark & Electronics System** (`src/Types.hpp`, `src/ParticlePool.hpp`, `src/Simulation.hpp`, `src/Simulation.cpp`, `src/Solids.cpp`, `src/Palette.hpp`, `src/ToolEditor.hpp`, `src/Brush.hpp`, `src/WorldPixels.hpp`, `src/ElementDescriptions.hpp`, `src/main.cpp`):
+  - Added a new **`Electronics`** category in the palette containing **`Spark` (`98`)**, **`Conduit` (`99`)**, **`Tesla Coil` (`100`)**, and **`Battery` (`101`)**.
+  - **Directional Finite-Strength `Spark`**: Placed over conductive materials (does nothing on insulators/empty space) with Shift-click tunable strength (`10–500`, default `100`). Propagates synchronously across 8-connected neighbors with a 3-tick refractory cooldown (forming clean directional pulses in wires and expanding circular/octagonal rings in bulk metal without looping forever), subtracting material resistance (`0.5` Conduit, `1.0` Gold/Platinum/TeslaCoil/Battery, `2.0` Iron/Mercury/Gallium, `2.5` Lead/Iridium/Osmium, `3.5` Brine/Acid/Carbon/Chaff, scaled by `1.414` on diagonals) until reaching `0`. Imparts mild Joule heating proportional to resistance, renders with a strength-fading yellow tint + additive glow, and displays `"Spark (<Material>)"` on hoverover.
+  - **`Conduit` (`99`)**: Low-resistance (`0.5`) insulated wire that conducts `Spark` only to itself and other `Electronics` elements (never shorting into adjacent `Iron`/`Gold`/`Brine`). Breaks/melts into `Iron`/`MoltenIron`.
+  - **`Tesla Coil` (`100`)**: High-durability (`fractureStrength = 220`, melts at `1800 °C` into `MoltenIron`) coil that discharges branching `Lightning` bolts outward when energized by `Spark` (and lightning striking any conductor also injects a `Spark` pulse).
+  - **`Battery` (`101`)**: Power cell that periodically pulses `100`-strength `Spark` into adjacent conductors every `90` ticks; melts/shatters into `SulfuricAcid`.
+  - **Non-Sticky Default-Fused Placement**: Selecting `Conduit`, `Tesla Coil`, or `Battery` automatically enables `FUSED` (uncheck to place as powder) and automatically clears `FUSED` when switching to any other element.
+
 ## 0.35 Lightning & Weather
+
+### 0.35.3
+- **Volcanic & Pyrocumulus Smoke/Soot Lightning** (`src/Gas.cpp`, `src/Reactions.cpp`):
+  - Large, dense, hot or turbulent `Smoke` and airborne `Soot` plumes (from volcanic eruptions, large forest fires, or atmosphere-burning events — boosted by nearby `Steam`/`Fog`/`Fire`/`Lava`/`Pumice`) now accumulate triboelectric charge and discharge branching `Lightning` bolts (`intensity 0.42–0.55`).
+  - Tuned with a high plume-density threshold (`ashDensity >= 11` across a 12-px stride-2 neighborhood) and activity/heat gating so small wisps of smoke or cold settled soot piles do not trigger lightning.
+- **Element Descriptions** (`src/ElementDescriptions.hpp`, `src/Palette.hpp`):
+  - Added centralized `neutronDescription()` and `Material::Lightning` tooltip descriptions.
 
 ### 0.35.2
 - **`Ecosystems` Scenario Gravity Fix** (`src/Planetoids.cpp`):

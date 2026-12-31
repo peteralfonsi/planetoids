@@ -115,6 +115,11 @@ enum ReactionId : std::int16_t {
     RxSootFertilize        = 93,  // Soot + Water (<95 C) -> fertile Soil
     RxLimestoneCalcine     = 94,  // Limestone (>=825 C) -> CO2 (65%) / Sand (35%) thermal calcination
     RxAcidLimestone        = 95,  // SulfuricAcid + Limestone -> vigorous CO2/Water fizz
+    RxIronRustFog          = 96,  // Iron + Fog -> Rust (moisture oxidation, Fog kept)
+    RxIronRustBrine        = 97,  // Iron + Brine -> Rust (accelerated salt-water corrosion, Brine kept)
+    RxIronRustO2           = 98,  // Iron + Oxygen -> Rust (slow dry oxidation, O2 consumed)
+    RxIronHaber            = 99,  // Iron-catalyzed Haber-Bosch (N2 + H2 -> Ammonia)
+    RxIronRustSoil         = 100, // Iron + Soil -> Rust (moist soil corrosion, Soil kept)
     RxCount
 };
 

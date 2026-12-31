@@ -212,13 +212,13 @@ inline const char* elementDescription(sim::Material m) {
         case sim::Material::Bomb:
             return "Bomb: your run-of-the mill explosive.";
         case sim::Material::Nova:
-            return "Nova: implosion charge; draws surroundings inward with negative pressure before a huge blast.";
+            return "Nova: implosion charge triggered by fire, spark, or pressure; draws surroundings inward before a huge blast.";
         case sim::Material::Quake:
-            return "Quake: seismic burrower; tunnels into rock before detonating deep underground.";
+            return "Quake: seismic burrower triggered by fire, spark, or pressure; tunnels into rock before detonating underground.";
         case sim::Material::Thermite:
-            return "Thermite: tunnels furiously through rock into molten iron on ignition.";
+            return "Thermite: tunnels furiously through rock into molten iron on ignition or spark.";
         case sim::Material::Frost:
-            return "Frost: detonates on contact to flash-freeze its surroundings.";
+            return "Frost: cryo-implosion charge triggered by deep cold (< -50 C), spark, or pressure (ignores fire).";
         case sim::Material::Nitroglycerin:
             return "Nitroglycerin: sensitive liquid explosive.";
         case sim::Material::Fuse:
@@ -254,6 +254,36 @@ inline const char* elementDescription(sim::Material m) {
         case sim::Material::Neutronium: 
             return "Neutronium: dense, unstable nuclar matter which decays back into high-intensity neutrons when unfused.";
 
+        // --- Electronics ---
+        case sim::Material::Conduit:
+            return "Conduit: low-resistance insulated wire; conducts Spark only to itself and other Electronics (breaks into Iron).";
+        case sim::Material::TeslaCoil:
+            return "Tesla Coil: robust high-voltage coil; emits branching Lightning bolts when energized by Spark.";
+        case sim::Material::Battery:
+            return "Battery: periodic power cell; pulses Spark into adjacent conductors every 90 ticks (leaks Acid when broken).";
+        case sim::Material::Electrode:
+            return "Electrode: plasma arc terminal; when sparked, arcs sizzling Plasma to the nearest Electrode within 64 px.";
+        case sim::Material::PressurePlate:
+            return "Pressure Plate: sensor pad; emits a Spark pulse when stepped on by animals or hit by falling debris/pressure.";
+        case sim::Material::Beacon:
+            return "Beacon: animal attractor/repulsor; when sparked, steers nearby animals toward or away from it (Shift-click to tune).";
+        case sim::Material::Emitter:
+            return "Emitter: triggered Photon/Neutron cannon; set angle or auto-track a Solar Cell for relays (Shift-click or LINK).";
+        case sim::Material::SolarCell:
+            return "Solar Cell: photovoltaic panel; absorbs visible/UV Photons and converts them into a 100-strength Spark pulse.";
+        case sim::Material::TempSensor:
+            return "Temp Sensor: thermostat; pulses Spark when its temperature crosses a configurable threshold (Shift-click to tune).";
+        case sim::Material::Peltier:
+            return "Peltier: electric thermal coil; heats or cools its 3x3 neighborhood when sparked (Shift-click to toggle).";
+        case sim::Material::Thruster:
+            return "Thruster: electric pressure/wind jet; blows a directional plume and nudges fused craft when sparked (Shift-click to aim).";
+        case sim::Material::Repeater:
+            return "Repeater: signal amplifier; restores any incoming Spark back to full 100 strength with anti-loop cooldown.";
+        case sim::Material::Sanctuary:
+            return "Sanctuary: powered life-support dome; lifts temp, atmo, and hunger limits for life inside its green ring (breaks into Platinum).";
+        case sim::Material::Switch:
+            return "Switch: Conduit-only gate; spark via fused Iron turns ON (green), fused Rust turns OFF (red), or Shift-click to toggle.";
+
         // --- Special ---
         case sim::Material::Adamantite:
             return "Adamantite: immovable, indestructible pinned solid wall.";
@@ -277,6 +307,10 @@ inline const char* neutronDescription() {
     return "Neutron: cyan transmuting particle; shifts hit elements by its offset without changing temp (Shift-click to tune).";
 }
 
+inline const char* sparkDescription() {
+    return "Spark: directional electric current that travels through conductors, losing strength to resistance (Shift-click to tune).";
+}
+
 inline const char* toolDescription(int toolIndex) {
     switch (toolIndex) {
         case 0:  return "HEAT: raises temperature of brushed matter.";
@@ -295,7 +329,8 @@ inline const char* toolDescription(int toolIndex) {
         case 13: return "COMET: click and drag to launch an icy comet with a glowing tail.";
         case 14: return "BOULDER: drops a fused solid boulder (Shift-click to choose element & size).";
         case 15: return "CRYSTAL: grows a fused crystal spire (Shift-click to choose element & height).";
-        case 16: return "LINK: click a Black Hole then a White Hole to form a wormhole (matter & light entering the BH exit the WH).";
+        case 16: return "LINK: click Black Hole -> White Hole for wormholes, or Emitter -> Solar Cell for tracking relays.";
+        case 17: return "MECHANISM: spawns a procedural ancient electrical contraption (overwrites solid pixels).";
         default: return "";
     }
 }

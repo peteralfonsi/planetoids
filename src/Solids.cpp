@@ -352,6 +352,37 @@ bool Simulation::tryShiftSolidCluster(SolidCluster& cluster, int dx, int dy, flo
         }
     }
 
+    // Newton's 3rd Law & potential-energy guard for gravity-driven shifts inside a gravicenter:
+    // prevents mutually touching fused chunks from pushing each other back and forth across
+    // their shared center of mass or moving uphill away from the gravicenter!
+    if (cluster.owner >= 0 && cluster.owner < int(field().grids.size()) &&
+        std::hypot(cluster.vx, cluster.vy) <= 0.35f) {
+        float combMass = 0.0f, combSx = 0.0f, combSy = 0.0f;
+        for (std::size_t ci : groupIdx) {
+            for (ParticleHandle h : solidClusters_[ci].members) {
+                if (const auto* p = particles_.get(h)) {
+                    combMass += p->mass;
+                    combSx += float(p->x()) * p->mass;
+                    combSy += float(p->y()) * p->mass;
+                }
+            }
+        }
+        if (combMass > 0.001f) {
+            const auto& og = field().grids[cluster.owner];
+            const float combX = combSx / combMass;
+            const float combY = combSy / combMass;
+            const float oldDist = std::hypot(combX - float(og.center.x), combY - float(og.center.y));
+            const float newDist = std::hypot(combX + float(dx) - float(og.center.x),
+                                             combY + float(dy) - float(og.center.y));
+            if (groupIdx.size() > 1) {
+                if (og.mass() > 1.0f && combMass >= og.mass() * 0.40f && oldDist < 6.0f) return false;
+                if (newDist >= oldDist - 0.08f) return false;
+            } else {
+                if (newDist > oldDist + 0.05f) return false;
+            }
+        }
+    }
+
     struct MoveEntry {
         ParticleHandle h;
         int ox, oy, nx, ny;
@@ -439,10 +470,11 @@ bool Simulation::tryShiftSolidCluster(SolidCluster& cluster, int dx, int dy, flo
 
     for (std::size_t ci : groupIdx) {
         auto& mc = solidClusters_[ci];
-        if (dx == -mc.lastShiftX && dy == -mc.lastShiftY && (dx != 0 || dy != 0)) {
+        const int shiftDot = dx * mc.lastShiftX + dy * mc.lastShiftY;
+        if (shiftDot < 0 && (dx != 0 || dy != 0)) {
             ++mc.oscCount;
         } else if (dx != mc.lastShiftX || dy != mc.lastShiftY) {
-            mc.oscCount = 0;
+            mc.oscCount = std::max(0, mc.oscCount - 1);
         }
         mc.lastShiftX = dx;
         mc.lastShiftY = dy;
@@ -520,8 +552,22 @@ bool Simulation::tryToppleSolidCluster(SolidCluster& cluster, int pivX, int pivY
             newDownSum += float(nx - pivX) * gx + float(ny - pivY) * gy;
             moves.push_back({r.h, r.ox, r.oy, nx, ny});
         }
-        // Only topple if the 90° rotation genuinely lowers (or keeps level) the center of mass!
-        if (ok && newDownSum >= oldDownSum - 0.5f * float(raw.size())) {
+        // Only topple if the 90° rotation genuinely lowers (or keeps level) the center of mass,
+        // and inside a gravicenter never topple chunks sitting right at the core or uphill!
+        bool energyOk = (newDownSum >= oldDownSum - 0.5f * float(raw.size()));
+        if (ok && energyOk && cluster.owner >= 0 && cluster.owner < int(field().grids.size())) {
+            const auto& og = field().grids[cluster.owner];
+            float oldCx = 0.0f, oldCy = 0.0f, newCx = 0.0f, newCy = 0.0f;
+            for (const auto& m : moves) {
+                oldCx += float(m.ox); oldCy += float(m.oy);
+                newCx += float(m.nx); newCy += float(m.ny);
+            }
+            const float invN = 1.0f / std::max(1.0f, float(moves.size()));
+            const float oldD = std::hypot(oldCx * invN - float(og.center.x), oldCy * invN - float(og.center.y));
+            const float newD = std::hypot(newCx * invN - float(og.center.x), newCy * invN - float(og.center.y));
+            if (oldD < 4.5f || newD > oldD - 0.15f) energyOk = false;
+        }
+        if (ok && energyOk) {
             found = true;
         }
     }
@@ -643,7 +689,14 @@ void Simulation::updateSolids() {
     const bool hasBlast = !pressure_.blastCells().empty();
     // Iterate by index because splitting/fracturing may push new clusters to solidClusters_.
     const std::size_t initialCount = solidClusters_.size();
-    std::vector<std::uint8_t> movedThisTick(initialCount, 0);
+    static thread_local std::vector<std::uint8_t> movedThisTick;
+    movedThisTick.assign(initialCount, 0);
+    static thread_local std::vector<ParticleHandle> reactionSnapshot;
+    auto isFuseableExplosive = [](Material m) {
+        return m == Material::Dest || m == Material::Fireworks ||
+               m == Material::ChaffBomb || m == Material::Cluster ||
+               m == Material::Flashbang;
+    };
     for (std::size_t ci = 0; ci < initialCount && ci < solidClusters_.size(); ++ci) {
         if (movedThisTick[ci]) continue;
         if (solidClusters_[ci].needsSplit) {
@@ -652,10 +705,22 @@ void Simulation::updateSolids() {
         auto& cluster = solidClusters_[ci];
         if (cluster.members.empty()) continue;
 
+        // 0.37.4 On large scenes (>64 clusters), fast-skip truly sleeping static clusters on 7 of 8 ticks
+        // (no blasts, not drifting in free space, not needing split). Wakes promptly on any blast or 1-in-8 check!
+        const bool largeSolidScene = (initialCount > 64);
+        if (largeSolidScene && cluster.asleep && !hasBlast && cluster.owner >= 0 &&
+            ((tickCount_ + cluster.id) & 7ULL) != 0ULL) {
+            continue;
+        }
+
         // Prune dead handles and compute center of mass, average density, strength, and owner.
         float totalMass = 0.0f, sumX = 0.0f, sumY = 0.0f, sumDensity = 0.0f, sumStrength = 0.0f;
         int owner0 = -999;
         bool mixedOwners = false;
+        bool anyReactive = false;
+        bool anyAnti = false;
+        bool anyExplosive = false;
+        bool anyUrgent = false;
         std::size_t write = 0;
         for (std::size_t i = 0; i < cluster.members.size(); ++i) {
             const ParticleHandle h = cluster.members[i];
@@ -669,29 +734,28 @@ void Simulation::updateSolids() {
             sumY += float(p->y()) * p->mass;
             sumDensity += properties(p->material).density;
             sumStrength += fractureStrength(p->material);
-        }
-        cluster.members.resize(write);
-        // Run generic reactions, antimatter annihilation, & fuseable explosive ignition on fused pixels
-        // since fused pixels are intentionally excluded from scheduled_.
-        {
-            auto isFuseableExplosive = [](Material m) {
-                return m == Material::Dest || m == Material::Fireworks ||
-                       m == Material::ChaffBomb || m == Material::Cluster ||
-                       m == Material::Flashbang;
-            };
-            bool anyReactive = false;
-            bool anyAnti = false;
-            bool anyExplosive = false;
-            for (ParticleHandle h : cluster.members) {
-                if (const auto* p = particles_.get(h)) {
-                    if (p->pendingReaction >= 0 || materialHasActiveReactions(p->material)) anyReactive = true;
-                    if (isAntimatter(p->material)) anyAnti = true;
-                    if (isFuseableExplosive(p->material)) anyExplosive = true;
+            if (p->pendingReaction >= 0 || materialHasActiveReactions(p->material)) {
+                anyReactive = true;
+                if (p->pendingReaction >= 0 || p->temperature >= 180.0f ||
+                    p->material == Material::Platinum || p->material == Material::Sponge ||
+                    p->material == Material::Quartz || p->material == Material::Thermite) {
+                    anyUrgent = true;
                 }
             }
-            if (anyReactive || anyAnti || anyExplosive) {
-                const auto snapshot = cluster.members;
-                for (ParticleHandle h : snapshot) {
+            if (isAntimatter(p->material)) { anyAnti = true; anyUrgent = true; }
+            if (isFuseableExplosive(p->material)) { anyExplosive = true; anyUrgent = true; }
+        }
+        cluster.members.resize(write);
+        if (anyUrgent) cluster.asleep = false;
+        // Run generic reactions, antimatter annihilation, & fuseable explosive ignition on fused pixels
+        // since fused pixels are intentionally excluded from scheduled_.
+        if (anyReactive || anyAnti || anyExplosive) {
+            // For cool, non-urgent fused clusters (e.g. hundreds of living plants), check reactions
+            // on a staggered 1-in-8 cadence when not asleep (sleeping clusters already run 1-in-8 above).
+            const bool runReactions = !largeSolidScene || anyUrgent || cluster.asleep || (((tickCount_ + cluster.id) & 7ULL) == 0ULL);
+            if (runReactions) {
+                reactionSnapshot.assign(cluster.members.begin(), cluster.members.end());
+                for (ParticleHandle h : reactionSnapshot) {
                     auto* p = particles_.get(h);
                     if (!p) continue;
                     if (anyAnti && isAntimatter(p->material) && tryAnnihilate(h, *p)) continue;
@@ -846,6 +910,24 @@ void Simulation::updateSolids() {
                         p->vx = std::clamp(p->vx + pr.vx * 0.45f, -3.0f, 3.0f);
                         p->vy = std::clamp(p->vy + pr.vy * 0.45f, -3.0f, 3.0f);
                         p->blockedTicks = 0;
+                        // Shattered Electronics: Batteries leak SulfuricAcid; Sanctuary breaks into Platinum;
+                        // extreme blasts break Conduit/TeslaCoil/Switch into Iron!
+                        if (p->material == Material::Battery && (rng_() & 1U) == 0U) {
+                            p->material = Material::SulfuricAcid;
+                            p->mass = defaultParticleMass(Material::SulfuricAcid);
+                            planetoid_.grid.layer(p->owner).replace(p->local.x, p->local.y, h, Material::SulfuricAcid);
+                        } else if (p->material == Material::Sanctuary &&
+                                   std::abs(pr.p) * coup >= meanStrength * 1.25f && (rng_() & 1U) == 0U) {
+                            p->material = Material::Platinum;
+                            p->mass = defaultParticleMass(Material::Platinum);
+                            planetoid_.grid.layer(p->owner).replace(p->local.x, p->local.y, h, Material::Platinum);
+                        } else if ((p->material == Material::Conduit || p->material == Material::TeslaCoil ||
+                                    p->material == Material::Switch) &&
+                                   std::abs(pr.p) * coup >= meanStrength * 1.4f && (rng_() % 100U) < 40U) {
+                            p->material = Material::Iron;
+                            p->mass = defaultParticleMass(Material::Iron);
+                            planetoid_.grid.layer(p->owner).replace(p->local.x, p->local.y, h, Material::Iron);
+                        }
                         planetoid_.grid.layer(p->owner).disturb(p->local.x, p->local.y);
                         scheduleUnfused(h, *p);
                         shatteredAny = true;
@@ -881,16 +963,23 @@ void Simulation::updateSolids() {
             const float amag = std::hypot(acc.x, acc.y);
             if (amag > 1e-5f) { gx = acc.x / amag; gy = acc.y / amag; }
         } else {
-            // If this cluster's center of mass is already centered on its own gravicenter
-            // (e.g. a compact fused Strangelet core), damp motion so it doesn't oscillate
-            // back and forth across the 1-pixel gravicenter!
+            // If this cluster's center of mass is already centered on its own gravicenter,
+            // overlaps the gravicenter pixel, or makes up >= 45% of its own gravicenter's mass
+            // within 4 px (e.g. a heavy fused asteroid or pair of touching heavy asteroids),
+            // damp self-pull so it never stutters back and forth across the quantized gravicenter!
             bool atGraviCenter = false;
             if (c.owner >= 0 && c.owner < int(field().grids.size())) {
-                const auto gc = field().grids[c.owner].center;
-                if (std::hypot(comX - float(gc.x), comY - float(gc.y)) < 1.35f) {
+                const auto& og = field().grids[c.owner];
+                const auto gc = og.center;
+                const float distToGc = std::hypot(comX - float(gc.x), comY - float(gc.y));
+                const auto* gcp = planetoid_.grid.inBounds(gc.x, gc.y)
+                    ? particles_.get(planetoid_.grid.at(gc.x, gc.y)) : nullptr;
+                const bool containsGc = (gcp && gcp->solidGroup == c.id);
+                const bool selfDominant = (og.mass() > 1.0f && totalMass >= og.mass() * 0.45f && distToGc < 4.0f);
+                if (distToGc < 1.85f || containsGc || selfDominant) {
                     atGraviCenter = true;
-                    c.motionX *= 0.2f;
-                    c.motionY *= 0.2f;
+                    c.motionX *= 0.1f;
+                    c.motionY *= 0.1f;
                 }
             }
             if (!atGraviCenter && gSample.strength > 0.0f) {
@@ -917,11 +1006,17 @@ void Simulation::updateSolids() {
             if (++c.quietTicks >= 10) { c.asleep = true; c.sleepRevision = planetoid_.grid.revision(); }
             continue;
         }
-        // Damp 1-pixel back-and-forth oscillation between mutually touching chunks (without sleeping in mid-air!).
-        if (c.oscCount >= 2 && dx == -c.lastShiftX && dy == -c.lastShiftY) {
-            c.motionX *= 0.25f;
-            c.motionY *= 0.25f;
-            c.oscCount = 0;
+        // Damp 1-pixel back-and-forth or 2D obtuse-angle oscillation between mutually touching chunks!
+        if (c.oscCount >= 2 && (dx * c.lastShiftX + dy * c.lastShiftY < 0)) {
+            c.motionX = 0.0f;
+            c.motionY = 0.0f;
+            c.vx *= 0.25f;
+            c.vy *= 0.25f;
+            if (++c.quietTicks >= 4) {
+                c.asleep = true;
+                c.sleepRevision = planetoid_.grid.revision();
+                c.oscCount = 0;
+            }
             continue;
         }
 
@@ -930,10 +1025,10 @@ void Simulation::updateSolids() {
             if (dy != 0) c.motionY -= float(dy);
             continue;
         }
-        // Try single-axis component if diagonal step was blocked (unless reversing a 1-px oscillation).
+        // Try single-axis component if diagonal step was blocked (unless reversing an oscillation).
         if (dx != 0 && dy != 0) {
-            const bool allowX = !(c.oscCount >= 2 && dx == -c.lastShiftX && c.lastShiftY == 0);
-            const bool allowY = !(c.oscCount >= 2 && dy == -c.lastShiftY && c.lastShiftX == 0);
+            const bool allowX = !(c.oscCount >= 2 && dx * c.lastShiftX < 0);
+            const bool allowY = !(c.oscCount >= 2 && dy * c.lastShiftY < 0);
             const bool tryXFirst = std::abs(c.motionX) >= std::abs(c.motionY);
             if (tryXFirst && allowX && tryShiftSolidCluster(c, dx, 0, meanDensity, &movedThisTick)) {
                 c.motionX -= float(dx);
@@ -1003,21 +1098,16 @@ void Simulation::updateSolids() {
             continue;
         }
 
-        // tCom is 0.0 relative to (comX, comY). Allow a 1.2-px cantilever margin so
-        // eaves, branches, and crystal overhangs feel solid while lopsided shapes topple or snap!
-        constexpr float BalanceMargin = 1.2f;
-        const bool unbalancedRight = (0.0f > tMax + BalanceMargin);
-        const bool unbalancedLeft  = (0.0f < tMin - BalanceMargin);
-        // Rooted living plants (Grass, Trees) resist sliding down slopes, toppling,
-        // and self-fracturing their own leafy canopies — they only move if the ground
-        // directly underneath them falls away (handled above) or if a blast shatters them!
+        // Electronics clusters get a much wider stability margin and cantilever snap limit
+        // so fused wires, Tesla towers, and satellite dishes resist toppling/snapping (while still breakable).
+        bool hasElectronics = false;
         bool hasLivingPlant = false;
         for (ParticleHandle h : c.members) {
-            if (const auto* p = particles_.get(h); p && p->lifeId != 0) {
-                const auto sp = static_cast<SpeciesId>(p->lifeSpecies);
-                if (sp != SpeciesId::Mold && sp != SpeciesId::Moss) {
-                    hasLivingPlant = true;
-                    break;
+            if (const auto* p = particles_.get(h)) {
+                if (isElectronicsMaterial(p->material)) hasElectronics = true;
+                if (p->lifeId != 0) {
+                    const auto sp = static_cast<SpeciesId>(p->lifeSpecies);
+                    if (sp != SpeciesId::Mold && sp != SpeciesId::Moss) hasLivingPlant = true;
                 }
             }
         }
@@ -1026,8 +1116,14 @@ void Simulation::updateSolids() {
             continue;
         }
 
+        // tCom is 0.0 relative to (comX, comY). Allow a 1.2-px cantilever margin (4.5 px for Electronics!)
+        const float balanceMargin = hasElectronics ? 4.5f : 1.2f;
+        const bool unbalancedRight = (0.0f > tMax + balanceMargin);
+        const bool unbalancedLeft  = (0.0f < tMin - balanceMargin);
+
         if (!unbalancedRight && !unbalancedLeft) {
-            // Even if balanced overall, snap extreme thin cantilevers sticking > 6.5 cells past support.
+            // Even if balanced overall, snap extreme thin cantilevers sticking > 6.5 cells (16.0 for Electronics) past support.
+            const float snapLimit = hasElectronics ? 16.0f : 6.5f;
             float maxOverR = 0.0f, maxOverL = 0.0f;
             for (ParticleHandle h : c.members) {
                 const auto* p = particles_.get(h);
@@ -1036,11 +1132,11 @@ void Simulation::updateSolids() {
                 if (t > tMax) maxOverR = std::max(maxOverR, t - tMax);
                 if (t < tMin) maxOverL = std::max(maxOverL, tMin - t);
             }
-            if (maxOverR > 6.5f) {
+            if (maxOverR > snapLimit) {
                 fractureSolidOverhang(c, tx, ty, comX, comY, tMax + 2.0f, 1);
                 continue;
             }
-            if (maxOverL > 6.5f) {
+            if (maxOverL > snapLimit) {
                 fractureSolidOverhang(c, tx, ty, comX, comY, tMin - 2.0f, -1);
                 continue;
             }
@@ -1067,7 +1163,7 @@ void Simulation::updateSolids() {
             const int sideY = std::clamp(int(std::lround(ty * float(heavySide))), -1, 1);
             const int diagX = std::clamp(sx + sideX, -1, 1);
             const int diagY = std::clamp(sy + sideY, -1, 1);
-            if ((diagX != 0 || diagY != 0) && tryShiftSolidCluster(c, diagX, diagY, meanDensity)) {
+            if ((diagX != 0 || diagY != 0) && tryShiftSolidCluster(c, diagX, diagY, meanDensity, &movedThisTick)) {
                 continue;
             }
         }

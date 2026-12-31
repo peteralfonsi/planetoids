@@ -247,7 +247,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             s.requirementCount = 3;
             s.requirements[0] = {
                 RequirementKind::TemperatureRange, "Temp (-5..50 C)",
-                -5.0f, 50.0f, {}, {}, 0, 90, TempCheckMode::BodyAverage
+                -5.0f, 50.0f, {}, {}, 0, 150, TempCheckMode::BodyAverage
             };
             s.requirements[1] = {
                 RequirementKind::NearbyMaterial, "Atmo (O2/CO2)",
@@ -280,8 +280,8 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             s.seedMaterial = Material::TreeSeed;
             s.requirementCount = 3;
             s.requirements[0] = {
-                RequirementKind::TemperatureRange, "Temp (-30..50 C)",
-                -30.0f, 50.0f, {}, {}, 0, 90, TempCheckMode::BodyAverage
+                RequirementKind::TemperatureRange, "Temp (-32..54 C)",
+                -32.0f, 54.0f, {}, {}, 0, 180, TempCheckMode::BodyAverage
             };
             s.requirements[1] = {
                 RequirementKind::NearbyMaterial, "Atmo (O2/CO2)",
@@ -294,11 +294,11 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             s.metabolism.enabled = false;
             s.metabolism.dietLabel = "None";
             s.dieOnBodyDisruption = true;
-            s.lifespanMin = 10000;
-            s.lifespanMax = 18000;
+            s.lifespanMin = 12000;
+            s.lifespanMax = 22000;
             s.reproduces = true;
-            s.reproMinTicks = 900;
-            s.reproMaxTicks = 1600;
+            s.reproMinTicks = 600;
+            s.reproMaxTicks = 1100;
             s.puffPressure = 2.8f;
             s.puffSpeed = 1.9f;
             return s;
@@ -668,13 +668,13 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             s.metabolism.enabled = true;
             s.metabolism.dietLabel = "Rock/Sand->Soil";
             s.metabolism.foodA = Material::Sandstone;
-            s.metabolism.maxHungerTicks = 2200;
-            s.metabolism.feedBonusTicks = 320;
+            s.metabolism.maxHungerTicks = 3600;
+            s.metabolism.feedBonusTicks = 480;
             s.metabolism.excretes = true;
             s.metabolism.excreteMat = Material::Soil;
             s.dieOnBodyDisruption = false;
             s.lifespanMin = 8000; s.lifespanMax = 15000;
-            s.reproduces = true; s.reproMinTicks = 900; s.reproMaxTicks = 1600;
+            s.reproduces = true; s.reproMinTicks = 7000; s.reproMaxTicks = 12000;
             s.puffPressure = 1.6f; s.puffSpeed = 1.1f;
             s.isMobile = true;
             return s;
@@ -723,16 +723,16 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
                 -40.0f, 420.0f, {}, {}, 0, 150, TempCheckMode::BodyAverage
             };
             s.metabolism.enabled = true;
-            s.metabolism.dietLabel = "Metal->Rock+Heat";
+            s.metabolism.dietLabel = "Metal->Rust/Rock+Heat";
             s.metabolism.foodA = Material::Iron;
             s.metabolism.foodB = Material::Gold;
-            s.metabolism.maxHungerTicks = 2600;
-            s.metabolism.feedBonusTicks = 600;
+            s.metabolism.maxHungerTicks = 4400;
+            s.metabolism.feedBonusTicks = 900;
             s.metabolism.excretes = true;
-            s.metabolism.excreteMat = Material::Sandstone;
+            s.metabolism.excreteMat = Material::Rust;
             s.dieOnBodyDisruption = true;
             s.lifespanMin = 9000; s.lifespanMax = 16000;
-            s.reproduces = true; s.reproMinTicks = 900; s.reproMaxTicks = 1600;
+            s.reproduces = true; s.reproMinTicks = 6500; s.reproMaxTicks = 11500;
             s.puffPressure = 3.0f; s.puffSpeed = 1.8f;
             s.isMobile = true;
             return s;
@@ -805,7 +805,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             SpeciesSpec s{};
             s.id = SpeciesId::RedFlower;
             s.name = "Red Flower";
-            s.description = "Red Flower: slowly reduces Rust into Oxygen (+ Iron) and occasionally fruits Thermite.";
+            s.description = "Red Flower: reduces Rust (boosted by IR/light) into Iron + Oxygen and occasionally fruits Thermite.";
             s.lifeViewColor = {236, 62, 68};
             s.primaryMaterial = Material::Leaf;
             s.secondaryMaterial = Material::FlowerPetal;
@@ -817,7 +817,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             s.metabolism.enabled = true;
             s.metabolism.maxHungerTicks = 2400;
             s.metabolism.feedBonusTicks = 900;
-            s.metabolism.dietLabel = "Rust -> O2 (+Thermite)";
+            s.metabolism.dietLabel = "Rust (+IR) -> Fe+O2 (+Thermite)";
             s.dieOnBodyDisruption = true;
             s.lifespanMin = 5500; s.lifespanMax = 9500;
             s.reproduces = true; s.reproMinTicks = 480; s.reproMaxTicks = 900;
@@ -828,7 +828,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             SpeciesSpec s{};
             s.id = SpeciesId::OrangeFlower;
             s.name = "Orange Flower";
-            s.description = "Orange Flower: methane-oxidizing bloom consuming Methane + O2 into CO2 + Water, occasionally weeping amber Glue.";
+            s.description = "Orange Flower: hydrocarbon-oxidizing bloom consuming Methane or Oil + O2 into CO2 + Water, occasionally weeping amber Glue.";
             s.lifeViewColor = {244, 146, 48};
             s.primaryMaterial = Material::Leaf;
             s.secondaryMaterial = Material::FlowerPetal;
@@ -840,7 +840,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             s.metabolism.enabled = true;
             s.metabolism.maxHungerTicks = 2400;
             s.metabolism.feedBonusTicks = 900;
-            s.metabolism.dietLabel = "CH4+O2 -> CO2+H2O (+Glue)";
+            s.metabolism.dietLabel = "CH4/Oil+O2 -> CO2+H2O (+Glue)";
             s.dieOnBodyDisruption = true;
             s.lifespanMin = 5500; s.lifespanMax = 9500;
             s.reproduces = true; s.reproMinTicks = 480; s.reproMaxTicks = 900;
@@ -851,7 +851,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             SpeciesSpec s{};
             s.id = SpeciesId::YellowFlower;
             s.name = "Yellow Flower";
-            s.description = "Yellow Flower: volcanic bloom feeding on Sulfur to emit Oxygen + Phosphor, with rare Gold flecks.";
+            s.description = "Yellow Flower: volcanic bloom feeding on Sulfuric Acid (boosted by IR/light) to produce Sulfur, Oxygen, and buoyant Phosphor, with rare Gold flecks.";
             s.lifeViewColor = {246, 220, 56};
             s.primaryMaterial = Material::Leaf;
             s.secondaryMaterial = Material::FlowerPetal;
@@ -863,7 +863,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             s.metabolism.enabled = true;
             s.metabolism.maxHungerTicks = 2400;
             s.metabolism.feedBonusTicks = 900;
-            s.metabolism.dietLabel = "Sulfur -> O2+Phos (+Gold)";
+            s.metabolism.dietLabel = "Acid (+IR) -> S+O2+Phos (+Au)";
             s.dieOnBodyDisruption = true;
             s.lifespanMin = 5500; s.lifespanMax = 9500;
             s.reproduces = true; s.reproMinTicks = 480; s.reproMaxTicks = 900;
@@ -920,7 +920,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             SpeciesSpec s{};
             s.id = SpeciesId::PurpleFlower;
             s.name = "Purple Flower";
-            s.description = "Purple Flower: cryo-frontier bloom consuming Ammonia into N2 + H2 + warmth, with rare Anar.";
+            s.description = "Purple Flower: cryo-world bloom consuming Ammonia (any phase, boosted by IR/light) into N2 + H2 with endothermic cooling, and rare Anar.";
             s.lifeViewColor = {188, 92, 246};
             s.primaryMaterial = Material::Leaf;
             s.secondaryMaterial = Material::FlowerPetal;
@@ -932,7 +932,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             s.metabolism.enabled = true;
             s.metabolism.maxHungerTicks = 2400;
             s.metabolism.feedBonusTicks = 900;
-            s.metabolism.dietLabel = "NH3 -> N2+H2+Heat (+Anar)";
+            s.metabolism.dietLabel = "NH3 (+IR) -> N2+H2+Cool (+Anar)";
             s.dieOnBodyDisruption = true;
             s.lifespanMin = 5500; s.lifespanMax = 9500;
             s.reproduces = true; s.reproMinTicks = 480; s.reproMaxTicks = 900;
@@ -943,7 +943,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             SpeciesSpec s{};
             s.id = SpeciesId::PitcherPod;
             s.name = "Pitcher Pod";
-            s.description = "Pitcher Pod: bulbous launcher plant that violently fires soap bubbles packed with its seeds (and ~33% nearby hitchhikers) into space.";
+            s.description = "Pitcher Pod: bulbous launcher plant that violently fires soap bubbles packed with its seeds (and ~2/3 nearby hitchhikers) into space.";
             s.lifeViewColor = {244, 82, 184};
             s.primaryMaterial = Material::Leaf;
             s.secondaryMaterial = Material::FlowerPetal;
@@ -1073,8 +1073,8 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             s.metabolism.dietLabel = "Meat/Bone Hunter (O2->CO2)";
             s.metabolism.foodA = Material::Meat;
             s.metabolism.foodB = Material::Bone;
-            s.metabolism.maxHungerTicks = 4200;
-            s.metabolism.feedBonusTicks = 820;
+            s.metabolism.maxHungerTicks = 5400;
+            s.metabolism.feedBonusTicks = 1050;
             s.dieOnBodyDisruption = true;
             s.hasSprite = true;
             s.lifespanMin = 13000; s.lifespanMax = 21000;
@@ -1221,8 +1221,12 @@ struct OrganismInspectInfo {
     std::array<bool, 4> reqMet{};
     int hungerTimer = 0;
     int maxHungerTicks = 0;
+    int feedBonusTicks = 0;
     int excreteTimer = 0;
+    float photonEnergyBank = 0.0f;
     bool photosynth = false;
+    bool usesLight = false;
+    bool hasFed = false;
     std::uint8_t mutationChance = 0; // 0..50% from consuming mutagenic Glitter
 };
 
@@ -1385,7 +1389,7 @@ inline constexpr AnimalSpec animalSpec(SpeciesId sp) {
         case SpeciesId::Hog:
             return {4, 3, 5, 4, 0.38f, 0.54f, 420, 230, 85, 75, false, true, true, false, false, false, false, false, false, 5};
         case SpeciesId::Bear:
-            return {5, 4, 6, 5, 0.42f, 0.62f, 640, 260, 100, 0, false, false, true, true, false, false, false, false, false, 2};
+            return {5, 4, 6, 5, 0.44f, 0.72f, 680, 260, 100, 0, false, false, true, true, false, false, false, false, false, 2};
         case SpeciesId::Bee:
             return {1, 1, 1, 1, 0.44f, 0.58f, 50, 10, 0, 0, true, true, false, false, true, false, false, false, true, 5};
         case SpeciesId::Fish:

@@ -101,10 +101,13 @@ Texture2D makeBlackbodyAuraTexture() {
 
 void drawBlackbodyAuras(const sim::Simulation& world,PixelWindow window,float zoom,bool interpolate,Texture2D aura) {
     struct HotRegion { float x,y,temperature; };
-    const int spacing=std::max(3,int(std::ceil(8.f/zoom)));
     const float left=window.left,top=window.top;
     const float right=left+window.width*window.stride,bottom=top+window.height*window.stride;
     const float margin=std::max(8.f,8.f/zoom);
+    int spacing=std::max(3,int(std::ceil(8.f/zoom)));
+    const float viewW=(right-left)+2.f*margin;
+    const float viewH=(bottom-top)+2.f*margin;
+    while((viewW/float(spacing))*(viewH/float(spacing))>1200.f) spacing*=2;
     const int minGx=int(std::floor((left-margin)/spacing));
     const int minGy=int(std::floor((top-margin)/spacing));
     const int maxGx=int(std::floor((right+margin)/spacing));
@@ -117,32 +120,44 @@ void drawBlackbodyAuras(const sim::Simulation& world,PixelWindow window,float zo
     static std::vector<int> used;
     if(grid.size()<gridCells) grid.assign(gridCells,HotRegion{0.f,0.f,0.f});
     used.clear();
-    const auto& slots=world.particles().slots();
+    const auto& pool=world.particles();
     const auto& grids=world.field().grids;
-    for(const auto& p:slots) {
-        if(!p.alive || p.temperature<=525.f) continue;
-        const float x=p.x()+.5f,y=p.y()+.5f;
-        if(x<left-margin || x>right+margin || y<top-margin || y>bottom+margin) continue;
-        const int gx=int(std::floor(float(p.x())/spacing))-minGx;
-        const int gy=int(std::floor(float(p.y())/spacing))-minGy;
-        if(gx<0 || gx>=gw || gy<0 || gy>=gh) continue;
-        const int idx=gy*gw+gx;
-        auto& cell=grid[idx];
-        if(cell.temperature==0.f) {
-            used.push_back(idx);
-            cell={x,y,p.temperature};
-            if(interpolate && p.owner>=0) {
-                const auto off=grids[p.owner].displayOffset();
-                cell.x+=off.x; cell.y+=off.y;
+    // 0.37.6 Chunk-culled hotThermal scan: only visits visible chunks that actually contain hot (>150 C)
+    // particles instead of scanning all 250k+ particle slots every frame!
+    auto scanLayer=[&](const sim::ChunkGrid& layer,sim::Vec2 dispOff) {
+        if(!layer.occupiedCount()) return;
+        layer.regions([&](const sim::ChunkGrid::Region& r) {
+            if(!r.count || !r.hotThermal) return;
+            const float wx0=float(r.x+layer.offset.x)+dispOff.x;
+            const float wy0=float(r.y+layer.offset.y)+dispOff.y;
+            if(wx0+sim::ChunkGrid::ChunkSize<left-margin || wx0>right+margin ||
+               wy0+sim::ChunkGrid::ChunkSize<top-margin  || wy0>bottom+margin) return;
+            // Always visit every set bit in r.rows (bitmask scan is O(occupied), so sparse gas
+            // is already super cheap and never flickers between even/odd coordinates!).
+            for(int row=0; row<sim::ChunkGrid::ChunkSize; ++row) {
+                for(auto bits=r.rows[row]; bits; bits&=bits-1) {
+                    const int col=std::countr_zero(bits);
+                    const auto* p=pool.get(r.cells[row*sim::ChunkGrid::ChunkSize+col]);
+                    if(!p || p->temperature<=525.f) continue;
+                    const float x=wx0+float(col)+.5f, y=wy0+float(row)+.5f;
+                    if(x<left-margin || x>right+margin || y<top-margin || y>bottom+margin) continue;
+                    const int gx=int(std::floor((x-.5f)/spacing))-minGx;
+                    const int gy=int(std::floor((y-.5f)/spacing))-minGy;
+                    if(gx<0 || gx>=gw || gy<0 || gy>=gh) continue;
+                    const int idx=gy*gw+gx;
+                    auto& cell=grid[idx];
+                    if(cell.temperature==0.f) {
+                        used.push_back(idx);
+                        cell={x,y,p->temperature};
+                    } else if(p->temperature>cell.temperature) {
+                        cell={x,y,p->temperature};
+                    }
+                }
             }
-        } else if(p.temperature>cell.temperature) {
-            cell={x,y,p.temperature};
-            if(interpolate && p.owner>=0) {
-                const auto off=grids[p.owner].displayOffset();
-                cell.x+=off.x; cell.y+=off.y;
-            }
-        }
-    }
+        });
+    };
+    scanLayer(world.planetoid().grid.free,{});
+    for(const auto& g:grids) scanLayer(*g.local,interpolate ? g.displayOffset() : sim::Vec2{});
     if(used.empty()) return;
     static std::vector<HotRegion> visible;
     visible.clear();
@@ -151,13 +166,14 @@ void drawBlackbodyAuras(const sim::Simulation& world,PixelWindow window,float zo
         visible.push_back(grid[idx]);
         grid[idx].temperature=0.f;
     }
-    constexpr std::size_t budget=2000;
+    const std::size_t budget = (zoom < 0.5f) ? 750U : 1100U;
     if(visible.size()>budget) {
         std::nth_element(visible.begin(),visible.begin()+budget,visible.end(),[](const auto& a,const auto& b) {
             return a.temperature>b.temperature;
         });
         visible.resize(budget);
     }
+    const bool drawExtraPass = (visible.size() <= 250U);
     for(const auto& region:visible) {
         const auto glow=blackbodyGlow(region.temperature);
         const float radius=std::max(glow.radius,6.f/zoom);
@@ -166,8 +182,10 @@ void drawBlackbodyAuras(const sim::Simulation& world,PixelWindow window,float zo
                            {region.x-r,region.y-r,2*r,2*r},{0,0},0,Fade(glow.color,opacity));
         };
         drawAura(radius,blackbodyAuraOpacity(glow.intensity));
-        const float extra=blackbodyAuraExtraOpacity(glow.intensity);
-        if(extra>0) drawAura(radius*.6f,extra);
+        if (drawExtraPass) {
+            const float extra=blackbodyAuraExtraOpacity(glow.intensity);
+            if(extra>0) drawAura(radius*.6f,extra);
+        }
     }
 }
 
@@ -265,8 +283,15 @@ void drawGasAuras(const sim::Simulation& world,PixelWindow window,float zoom,boo
                         static_cast<unsigned char>(region.g*inv),
                         static_cast<unsigned char>(region.b*inv),255};
         const float density=std::clamp(float(region.count)/std::max(1.f,maxCellGas*0.45f),0.f,1.f);
-        const float radius=std::max(region.fire ? 6.8f : 8.0f, float(spacing)*1.65f);
-        const float opacity=region.fire ? (0.34f + 0.24f*density) : (0.16f + 0.26f*std::sqrt(density));
+        // 0.37.4 Constrain stray deep-space gas blobs at extreme zoom-out: scale radius & opacity
+        // smoothly with local gas density instead of painting giant 16% blobs for 1-2 stray pixels!
+        const float densScale = std::clamp(std::sqrt(density) * 1.35f, 0.22f, 1.0f);
+        const float radius = std::max(region.fire ? 6.8f : 5.5f,
+                                      float(spacing) * (region.fire ? 1.45f : (0.55f + 1.05f * densScale)));
+        const float opacity = region.fire
+            ? (0.32f + 0.26f * density)
+            : (0.42f * std::pow(density, 0.65f));
+        if (opacity < 0.018f) continue;
         DrawTexturePro(aura,{0,0,float(aura.width),float(aura.height)},
                        {cx-radius,cy-radius,2*radius,2*radius},{0,0},0,Fade(avg,opacity));
     }
@@ -368,13 +393,13 @@ struct DebugPanel {
 
     Rectangle panel() const {
         return {Sidebar + (GetScreenWidth() - Sidebar - 424) * 0.5f,
-                (GetScreenHeight() - 496) * 0.5f, 424, 496};
+                (GetScreenHeight() - 526) * 0.5f, 424, 526};
     }
-    Rectangle restore() const { return {panel().x + 22, panel().y + 440, 380, 36}; }
+    Rectangle restore() const { return {panel().x + 22, panel().y + 470, 380, 36}; }
     bool trails = true;
-    bool stars = true, names = true, infrared = false, border = true;
+    bool stars = true, names = true, infrared = false, border = true, liquidShimmer = true;
     Rectangle toggle(int i) const { return {panel().x + 22 + (i%4)*96, panel().y + 38+(i/4)*30, 92, 28}; }
-    Rectangle list() const { return {panel().x + 12, panel().y + 102, 398, visible}; }
+    Rectangle list() const { return {panel().x + 12, panel().y + 132, 398, visible}; }
     Rectangle row(int i) const { return {panel().x + 22, list().y + i * pitch - scroll, 380, 64}; }
     Rectangle button(int i, int sign) const {
         return {row(i).x + (sign > 0 ? 346 : 0), row(i).y + 28, 34, 30};
@@ -421,6 +446,7 @@ struct DebugPanel {
                 world.setRandomNames(true);
                 infrared=false;
                 border = true;
+                liquidShimmer = true;
                 return;
             }
             if (pointInRect(mouse, toggle(0))) blobs = !blobs;
@@ -429,6 +455,7 @@ struct DebugPanel {
             if (pointInRect(mouse, toggle(3))) names = !names;
             if (pointInRect(mouse,toggle(4))) world.setRandomNames(!world.randomNames());
             if (pointInRect(mouse, toggle(7))) border = !border;
+            if (pointInRect(mouse, toggle(8))) liquidShimmer = !liquidShimmer;
             if (!pointInRect(mouse, list())) return;
             for (int i = 0; i < ControlCount; ++i) {
                 if (!pointInRect(mouse, row(i))) continue;
@@ -498,12 +525,12 @@ struct DebugPanel {
         EndScissorMode();
         DrawRectangle(x + 411, int(list().y), 4, visible, PanelEdge);
         DrawRectangleRec(thumb(), scrollGrab >= 0 || pointInRect(GetMousePosition(), scrollbar()) ? WHITE : Accent);
-        for (int i=0;i<8;++i) {
+        for (int i=0;i<9;++i) {
             const auto box=toggle(i);
-            const bool on=i==0 ? blobs : i==1 ? trails : i==2 ? stars : i==3 ? names : i==4 ? world.randomNames() : i==5 ? world.settings().radiationEnabled : i==6 ? infrared : border;
+            const bool on=i==0 ? blobs : i==1 ? trails : i==2 ? stars : i==3 ? names : i==4 ? world.randomNames() : i==5 ? world.settings().radiationEnabled : i==6 ? infrared : i==7 ? border : liquidShimmer;
             DrawRectangleRec(box, PanelEdge);
             if (pointInRect(GetMousePosition(), box)) DrawRectangleLinesEx(box, 1, Accent);
-            const char* title=i==0?"Blobs":i==1?"Trails":i==2?"Stars":i==3?"Names":i==4?"Rand names":i==5?"Radiate":i==6?"Show IR":"Border";
+            const char* title=i==0?"Blobs":i==1?"Trails":i==2?"Stars":i==3?"Names":i==4?"Rand names":i==5?"Radiate":i==6?"Show IR":i==7?"Border":"Liq flow";
             label(title, int(box.x)+3, int(box.y)+6,TextMain,13);
             label(on ? "ON" : "OFF",int(box.x)+68,int(box.y)+6,on ? Accent : TextMuted,13);
         }
@@ -515,13 +542,15 @@ struct DebugPanel {
     }
 };
 
-void sidebar(const sim::Simulation& world, int radius, int h, bool paused, int brushShape) {
+void sidebar(const sim::Simulation& world, int radius, int h, bool paused, int brushShape, int tps) {
     label(TextFormat("Brush size  %d", radius), 16, 307);
     const char* shape=brushShape==0?"CIRCLE":brushShape==1?"SQUARE":"SPARSE";
     DrawRectangle(14,327,200,20,PanelEdge);
     label(TextFormat("%s  [B]",shape),24,327,Accent,17);
     DrawLine(16, 350, Sidebar - 16, 350, PanelEdge);
     label(TextFormat("%d FPS", GetFPS()), 16, 364, Accent);
+    const char* tpsText = TextFormat("%d TPS", tps);
+    label(tpsText, Sidebar - 16 - width(tpsText, 21), 364, paused ? TextMuted : Accent);
     label(TextFormat("%zu particles", world.particleCount()), 16, 388);
     label(TextFormat("%zu chunks", world.allocatedChunkCount()), 16, 412);
     const char* asleep = TextFormat("%zu asleep", world.planetoid().grid.sleepingCount());
@@ -552,7 +581,7 @@ void sidebar(const sim::Simulation& world, int radius, int h, bool paused, int b
 struct ScenarioMenu {
     bool open = false;
     int scroll=0;
-    static constexpr const char* names[] = {"PLANETOIDS", "LIVING PLANETOIDS", "EDEN", "ECOSYSTEMS", "VOLCANIC WORLD", "DAISYWORLD", "SUN + CHRONITE", "GAS GIANT", "ACCRETION", "ORBIT", "FLYBY", "SAND + WATER", "FOUR MATERIALS"};
+    static constexpr const char* names[] = {"PLANETOIDS", "LIVING PLANETOIDS", "EDEN", "ECOSYSTEMS", "VOLCANIC WORLD", "DAISYWORLD", "SUN + CHRONITE", "GAS GIANT", "MECHANISMS", "ACCRETION", "ORBIT", "FLYBY", "SAND + WATER", "FOUR MATERIALS"};
     Rectangle button(int h) const { return {14,float(h-128),Sidebar-28,30}; }
     void load(int index, sim::Simulation& world, Camera2D& camera, int w, int h) {
         auto makeSeed = []() {
@@ -568,16 +597,17 @@ struct ScenarioMenu {
             case 5: world.seedDaisyworld(makeSeed()); break;
             case 6: world.seedSunChronite(makeSeed()); break;
             case 7: world.seedGasGiant(makeSeed()); break;
-            case 8: world.seedAccretion(); break;
-            case 9: world.seedOrbit(); break;
-            case 10: world.seedFlyby(); break;
-            case 11: world.seedDemo(false); break;
-            case 12: world.seedDemo(true); break;
+            case 8: world.seedMechanisms(makeSeed()); break;
+            case 9: world.seedAccretion(); break;
+            case 10: world.seedOrbit(); break;
+            case 11: world.seedFlyby(); break;
+            case 12: world.seedDemo(false); break;
+            case 13: world.seedDemo(true); break;
         }
         camera.target={world.planetoid().grid.width()*.5f,world.planetoid().grid.height()*.5f};
         const float vw=float(w-Sidebar), vh=float(h-Strip);
-        float fitW=(index==0 || index==1 || index==2 || index==3)?5960.f:index==4?960.f:index==5?3300.f:index==6?920.f:index==7?1600.f:index==10?900.f:520.f;
-        float fitH=(index==0 || index==1 || index==2 || index==3)?3820.f:index==4?720.f:index==5?760.f:index==6?1200.f:index==9?560.f:520.f;
+        float fitW=(index==0 || index==1 || index==2 || index==3)?5960.f:index==4?960.f:index==5?3300.f:index==6?920.f:index==7?1600.f:index==8?900.f:index==11?900.f:520.f;
+        float fitH=(index==0 || index==1 || index==2 || index==3)?3820.f:index==4?720.f:index==5?760.f:index==6?1200.f:index==8?720.f:index==10?560.f:520.f;
         if(index==0 || index==1 || index==2 || index==3 || index==6) for(const auto& g:world.field().grids) {
             fitW=std::max(fitW,2*(std::abs(g.center.x-camera.target.x)+240));
             fitH=std::max(fitH,2*(std::abs(g.center.y-camera.target.y)+240));
@@ -592,7 +622,7 @@ struct ScenarioMenu {
         if(open && click && Palette::categoryHit(mouse)) { open=false; return false; }
         if(!open || mouse.y<h-Strip || mouse.x<Sidebar) return false;
         const auto wheel=GetMouseWheelMoveV();
-        scroll=std::clamp(scroll-int((wheel.x+wheel.y)*52),0,std::max(0,Sidebar+1800-w));
+        scroll=std::clamp(scroll-int((wheel.x+wheel.y)*52),0,std::max(0,Sidebar+int(std::size(names))*158+32-w));
         if(!click) return false;
         const float tileY=float(h-Strip+(Strip-24)/2);
         for(int i=0;i<int(std::size(names));++i) {
@@ -668,8 +698,8 @@ void drawStarfield(Texture2D clouds,const Camera2D& camera,int width,int height)
 
 int main() {
     SetTraceLogLevel(LOG_WARNING);
-    SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
-    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.35.2");
+    SetConfigFlags(FLAG_WINDOW_RESIZABLE);
+    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.37.6");
     SetExitKey(KEY_NULL);
     SetWindowMinSize(670, 604);
     SetTargetFPS(60);
@@ -734,6 +764,9 @@ int main() {
     int brushRadius = 3;
     double accumulator = 0.0;
     double pausedHeatTime=0.0;
+    int tpsTicks = 0;
+    int currentTps = 0;
+    double tpsWindowStart = GetTime();
 
     std::vector<Color> pixels;
     Texture2D worldTexture{};
@@ -764,7 +797,10 @@ int main() {
     bool showIsotherms = false;
     bool showMigrations = false;
     while (!WindowShouldClose()) {
-        const float frameTime = std::min(GetFrameTime(), 0.1f);
+        float frameTime = std::min(GetFrameTime(), 0.1f);
+        // Snap near-60Hz / 30Hz frame durations to exact FixedStep multiples to prevent 0/2-tick judder.
+        if (std::abs(frameTime - FixedStep) < 0.0015f) frameTime = FixedStep;
+        else if (std::abs(frameTime - FixedStep * 2.0f) < 0.0015f) frameTime = FixedStep * 2.0f;
         const int screenWidth = GetScreenWidth();
         const int screenHeight = GetScreenHeight();
         camera.offset = {Sidebar + (screenWidth - Sidebar) * 0.5f,
@@ -796,6 +832,19 @@ int main() {
             } else if (const auto* cp = simulation.particles().get(h); cp && cp->material == sim::Material::Chronite) {
                 pinnedOrganismId = 0;
                 toolEditor.openChroniteWorld(wx, wy, simulation, mouse);
+            } else if (const auto* ep = simulation.particles().get(h); ep && ep->material == sim::Material::Switch) {
+                pinnedOrganismId = 0;
+                simulation.toggleSwitchAt(wx, wy);
+            } else if (const auto* ep = simulation.particles().get(h); ep &&
+                       (ep->material == sim::Material::Emitter || ep->material == sim::Material::TempSensor ||
+                        ep->material == sim::Material::Beacon || ep->material == sim::Material::Peltier ||
+                        ep->material == sim::Material::Thruster)) {
+                pinnedOrganismId = 0;
+                const int ekind = ep->material == sim::Material::Emitter ? 24
+                                : ep->material == sim::Material::TempSensor ? 26
+                                : ep->material == sim::Material::Beacon ? 28
+                                : ep->material == sim::Material::Peltier ? 30 : 32;
+                toolEditor.openElectronicsWorld(ekind, wx, wy, simulation, mouse);
             } else {
                 pinnedOrganismId = 0;
                 // Also allow Shift-clicking near a Chronite pixel when zoomed out, while keeping
@@ -994,25 +1043,50 @@ int main() {
         if(leftPress && held && palette.planetTool()) simulation.placePlanetoid(int(cursor.x),int(cursor.y));
         if(leftPress && held && palette.boulderTool()) simulation.spawnBoulder(int(cursor.x),int(cursor.y),palette.boulderMaterial(),palette.boulderSize());
         static std::uint64_t linkSourceBody = 0;
-        if (!palette.linkTool()) linkSourceBody = 0;
+        static sim::Cell linkEmitterCell{-1, -1};
+        if (!palette.linkTool()) { linkSourceBody = 0; linkEmitterCell = {-1, -1}; }
         if (palette.linkTool() && overWorld && !modal && !draggingCamera) {
-            if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) linkSourceBody = 0;
+            if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) { linkSourceBody = 0; linkEmitterCell = {-1, -1}; }
             if (leftPress && held) {
-                bool isWh = false;
-                const std::uint64_t hitBody = simulation.singularityBodyAt(cursor.x, cursor.y, &isWh);
-                if (hitBody != 0) {
-                    if (!isWh) {
-                        linkSourceBody = hitBody;
-                    } else if (linkSourceBody != 0) {
-                        simulation.linkWormhole(linkSourceBody, hitBody);
-                        linkSourceBody = 0;
-                    }
-                } else {
+                // First check for Emitter -> SolarCell relay linking (within 6 px of click)!
+                const int lx0 = int(std::floor(cursor.x)), ly0 = int(std::floor(cursor.y));
+                auto findNearMat = [&](sim::Material want, int& outX, int& outY) -> bool {
+                    for (int r = 0; r <= 6; ++r)
+                        for (int dy = -r; dy <= r; ++dy)
+                            for (int dx = -r; dx <= r; ++dx)
+                                if (grid.inBounds(lx0 + dx, ly0 + dy))
+                                    if (const auto* q = simulation.particles().get(grid.at(lx0 + dx, ly0 + dy)); q && q->material == want) {
+                                        outX = lx0 + dx; outY = ly0 + dy; return true;
+                                    }
+                    return false;
+                };
+                int hitX = -1, hitY = -1;
+                if (linkEmitterCell.x >= 0 && findNearMat(sim::Material::SolarCell, hitX, hitY)) {
+                    simulation.linkEmitterToSolar(linkEmitterCell.x, linkEmitterCell.y, hitX, hitY);
+                    linkEmitterCell = {-1, -1};
+                } else if (findNearMat(sim::Material::Emitter, hitX, hitY)) {
+                    linkEmitterCell = {hitX, hitY};
                     linkSourceBody = 0;
+                } else {
+                    bool isWh = false;
+                    const std::uint64_t hitBody = simulation.singularityBodyAt(cursor.x, cursor.y, &isWh);
+                    if (hitBody != 0) {
+                        if (!isWh) {
+                            linkSourceBody = hitBody;
+                            linkEmitterCell = {-1, -1};
+                        } else if (linkSourceBody != 0) {
+                            simulation.linkWormhole(linkSourceBody, hitBody);
+                            linkSourceBody = 0;
+                        }
+                    } else {
+                        linkSourceBody = 0;
+                        linkEmitterCell = {-1, -1};
+                    }
                 }
             }
         }
         if(leftPress && held && palette.crystalTool()) simulation.spawnCrystal(int(cursor.x),int(cursor.y),palette.crystalMaterial(),palette.crystalSize());
+        if(leftPress && held && palette.mechanismTool()) simulation.spawnMechanism(int(cursor.x),int(cursor.y));
         if(leftPress && held && palette.soapBubbleActive()) simulation.spawnBubble(int(cursor.x),int(cursor.y),palette.soapBubbleSize(),sim::Material::Soap);
         if(leftPress && held && palette.isLifeCategory()) {
             const auto sp = palette.selectedSpecies();
@@ -1100,26 +1174,39 @@ int main() {
             ++steps;
         }
         if (!paused && !modal) {
-            accumulator += frameTime;
-            while (accumulator >= FixedStep) {
+            accumulator = std::min(accumulator + frameTime, double(FixedStep) * 2.5);
+            while (accumulator + 1e-6 >= FixedStep) {
                 applyThermal();
                 applyPressureTools();
                 simulation.step();
                 recordTick();
-                accumulator -= FixedStep;
+                accumulator = std::max(0.0, accumulator - FixedStep);
                 ++steps;
-                // Avoid catch-up death spiral: only run a 2nd catch-up step when the
-                // first step finished fast enough (<55% of frame budget) to leave room for rendering.
-                if (steps >= 2 || GetTime()-start >= FixedStep * 0.55) {
-                    accumulator = std::fmod(accumulator,FixedStep);
+                // Avoid catch-up death spiral: allow a 2nd catch-up step when the first step
+                // finished within 75% of the frame budget, otherwise cap remaining debt smoothly.
+                if (steps >= 2) {
+                    accumulator = std::fmod(accumulator, FixedStep);
+                    break;
+                }
+                if (GetTime() - start >= FixedStep * 0.75) {
+                    accumulator = std::min(accumulator, double(FixedStep) * 0.5);
                     break;
                 }
             }
+        } else {
+            accumulator = 0.0;
+        }
+        tpsTicks += steps;
+        const double tpsNow = GetTime();
+        if (tpsNow - tpsWindowStart >= 0.5) {
+            currentTps = int(std::lround(double(tpsTicks) / (tpsNow - tpsWindowStart)));
+            tpsTicks = 0;
+            tpsWindowStart = tpsNow;
         }
 
         const double stepped = GetTime();
         const unsigned sparkle = static_cast<unsigned>(stepped * 24);
-        const unsigned liquidFrame = static_cast<unsigned>(stepped * 5);
+        const unsigned liquidFrame = debugPanel.liquidShimmer ? (1U + static_cast<unsigned>(stepped * 3)) : 0U;
         const auto revision = simulation.planetoid().grid.revision();
         const auto origin = GetScreenToWorld2D({Sidebar, 0}, camera);
         const auto window = pixelWindow(origin.x, origin.y, screenWidth - Sidebar, screenHeight - Strip, camera.zoom);
@@ -1176,9 +1263,8 @@ int main() {
             const bool showTrails = (views.current==View::Temperature);
             const bool showingIR = debugPanel.infrared || showTrails;
             const bool zoomedFarOut = (camera.zoom < 0.5f);
-            // Sub-pixel non-UV photons (< 0.35 screen px in Normal view, < 0.20 in Temp view)
-            // don't earn their own screen pixel, while UV+ photons still show via their aura.
-            const bool skipNonUV = showTrails ? (camera.zoom < 0.20f) : (camera.zoom < 0.35f);
+            // 0.37.6 Cull sub-pixel non-UV photons when zoomed out enough that they only flicker on some frames!
+            const bool skipNonUV = showTrails ? (camera.zoom < 0.25f) : (camera.zoom < 0.55f);
             const bool ultraFarOut = (camera.zoom < 0.125f);
             const float left=float(window.left), top=float(window.top);
             const float right=left+float(window.width*window.stride);
@@ -1194,12 +1280,31 @@ int main() {
                 for (auto& b : trailBuckets) b.clear();
             }
 
-            // Single linear viewport-culling pass over photons_.
+            // Single linear viewport-culling pass over photons_:
+            // NEVER stride away UV+/X-ray/gamma photons or Neutrons so distant radiation wavefronts
+            // are always 100% visible; only stride dense non-UV storms using STABLE p.id with
+            // hysteresis on nonUvStride so fluctuating photon counts never chatter across thresholds!
             const std::size_t nPh = photons.size();
+            static std::uint32_t nonUvStride = 1U;
+            if (nonUvStride == 1U) {
+                if (nPh > 85000U) nonUvStride = 4U;
+                else if (nPh > 28000U) nonUvStride = 2U;
+            } else if (nonUvStride == 2U) {
+                if (nPh > 85000U) nonUvStride = 4U;
+                else if (nPh < 20000U) nonUvStride = 1U;
+            } else {
+                if (nPh < 20000U) nonUvStride = 1U;
+                else if (nPh < 65000U) nonUvStride = 2U;
+            }
+            const std::uint32_t nonUvMask = nonUvStride - 1U;
             for (std::size_t i = 0; i < nPh; ++i) {
                 const auto& p = photons[i];
                 const float wl = p.wavelength;
-                if (skipNonUV && !p.isNeutron && wl >= 380.f) continue;
+                const bool isHighEnergy = p.isNeutron || wl < 380.f;
+                if (!isHighEnergy) {
+                    if (skipNonUV) continue;
+                    if (nonUvMask != 0U && (((p.id * 2654435761U) >> 16) & nonUvMask) != 0U) continue;
+                }
                 const bool isIR = (!p.isNeutron && wl >= 780.f);
                 if (isIR && !showingIR) continue;
                 const bool inView = (p.x >= left - 4.f && p.y >= top - 4.f && p.x <= right + 4.f && p.y <= bottom + 4.f);
@@ -1269,9 +1374,25 @@ int main() {
             };
             const Rectangle auraSrc{0.f, 0.f, float(blackbodyAura.width), float(blackbodyAura.height)};
             const std::size_t totalOnScreen = uvOnScreen.size() + visOnScreen.size() + irOnScreen.size();
+            static float smoothOnScreen = 0.0f;
+            smoothOnScreen = (smoothOnScreen <= 0.0f) ? float(totalOnScreen)
+                : (smoothOnScreen * 0.90f + float(totalOnScreen) * 0.10f);
             const bool showRadGlow = (views.current == View::Normal || views.current == View::Temperature);
-            const bool softGlow = showRadGlow && (camera.zoom >= 1.f && totalOnScreen <= 2500U);
-            const int maxUvGlows = (totalOnScreen > 25000U) ? 128 : (totalOnScreen > 5000U ? 256 : 512);
+            static bool softGlowActive = true;
+            if (softGlowActive && smoothOnScreen > 2800.f) softGlowActive = false;
+            else if (!softGlowActive && smoothOnScreen < 2200.f) softGlowActive = true;
+            const bool softGlow = showRadGlow && (camera.zoom >= 1.f) && softGlowActive;
+            static int maxUvGlows = 512;
+            if (maxUvGlows == 512) {
+                if (smoothOnScreen > 28000.f) maxUvGlows = 128;
+                else if (smoothOnScreen > 6000.f) maxUvGlows = 256;
+            } else if (maxUvGlows == 256) {
+                if (smoothOnScreen > 28000.f) maxUvGlows = 128;
+                else if (smoothOnScreen < 4000.f) maxUvGlows = 512;
+            } else {
+                if (smoothOnScreen < 4000.f) maxUvGlows = 512;
+                else if (smoothOnScreen < 20000.f) maxUvGlows = 256;
+            }
             const float pixSize = ultraFarOut ? std::max(1.f, 1.f / camera.zoom) : 1.f;
 
             // Pass A: Draw ALL photon aura glows consecutively (single blackbodyAura texture batch!).
@@ -1307,8 +1428,8 @@ int main() {
                 }
             }
 
-            // Pass B: Draw ALL photon core pixels consecutively (single white-texture batch, capped at 24k on screen!).
-            std::size_t budget = zoomedFarOut ? 12000U : 24000U;
+            // Pass B: Draw ALL photon core pixels consecutively (single white-texture batch, capped for high FPS!).
+            std::size_t budget = zoomedFarOut ? 3500U : 9000U;
             auto drawCoreTier = [&](const std::vector<std::uint32_t>& tier) {
                 if (tier.empty() || budget == 0) return;
                 const std::uint32_t thresh = (tier.size() <= budget)
@@ -1332,6 +1453,79 @@ int main() {
             if (!skipNonUV) {
                 drawCoreTier(visOnScreen);
                 if (showingIR) drawCoreTier(irOnScreen);
+            }
+        }
+        // Mild yellow electric glow around active Spark pixels (weakens smoothly as strength drains)
+        if (!simulation.activeSparkHandles().empty() && views.current == View::Normal) {
+            const Rectangle auraSrc{0, 0, float(blackbodyAura.width), float(blackbodyAura.height)};
+            const float sLeft = float(window.left), sTop = float(window.top);
+            const float sRight = sLeft + float(window.width * window.stride);
+            const float sBottom = sTop + float(window.height * window.stride);
+            const auto& sh = simulation.activeSparkHandles();
+            const std::size_t stride = (sh.size() > 800U) ? (sh.size() / 800U) : 1U;
+            BeginBlendMode(BLEND_ADDITIVE);
+            for (std::size_t i = 0; i < sh.size(); i += stride) {
+                const auto* sp = simulation.particles().get(sh[i]);
+                if (!sp || sp->sparkStrength <= 0.0f) continue;
+                const float sx = float(sp->x()) + 0.5f;
+                const float sy = float(sp->y()) + 0.5f;
+                if (sx < sLeft - 10.f || sx > sRight + 10.f || sy < sTop - 10.f || sy > sBottom + 10.f) continue;
+                const float frac = std::clamp(sp->sparkStrength / 100.0f, 0.12f, 1.0f);
+                const float rad = 1.6f + 1.8f * frac;
+                const float alpha = 0.04f + 0.11f * frac;
+                DrawTexturePro(blackbodyAura, auraSrc,
+                               {sx - rad, sy - rad, rad * 2.f, rad * 2.f}, {0, 0}, 0,
+                               Fade(Color{255, 236, 96, 255}, alpha));
+            }
+            EndBlendMode();
+        }
+        // 0.36.3 Sanctuary life-support green boundary ring (steady when power > 900, flickering when 1..900)
+        if (!simulation.sanctuaryFields().empty()) {
+            const float tNow = float(GetTime());
+            for (const auto& sf : simulation.sanctuaryFields()) {
+                if (sf.power <= 0) continue;
+                float alpha = 0.72f;
+                if (sf.power <= sim::Simulation::SanctuaryFlickerPower) {
+                    const float frac = float(sf.power) / float(sim::Simulation::SanctuaryFlickerPower);
+                    const float flick = 0.5f + 0.5f * std::sin(tNow * (14.0f + (1.0f - frac) * 24.0f) + sf.x * 0.1f);
+                    if (flick < (0.55f - 0.35f * frac)) continue; // intermittent flicker-out!
+                    alpha = 0.25f + 0.45f * frac * flick;
+                }
+                const float thick = std::max(1.2f, 1.8f / camera.zoom);
+                DrawRing({sf.x, sf.y}, std::max(0.0f, sf.radius - thick * 0.5f),
+                         sf.radius + thick * 0.5f, 0.0f, 360.0f, 64,
+                         Fade(Color{76, 242, 138, 255}, alpha));
+                DrawRing({sf.x, sf.y}, std::max(0.0f, sf.radius - thick * 1.8f),
+                         sf.radius + thick * 1.8f, 0.0f, 360.0f, 64,
+                         Fade(Color{76, 242, 138, 255}, alpha * 0.22f));
+            }
+        }
+        // Emitter -> SolarCell relay links & live LINK-tool preview (visible even without Black Holes!)
+        if (palette.linkTool()) {
+            for (const auto& [eh, ec] : simulation.emitterConfigs()) {
+                if (!ec.trackSolar || !ec.targetSolar) continue;
+                const auto* ep = simulation.particles().get(eh);
+                const auto* sp = simulation.particles().get(ec.targetSolar);
+                if (!ep || !sp || ep->material != sim::Material::Emitter || sp->material != sim::Material::SolarCell) continue;
+                const float ax = float(ep->x()) + 0.5f, ay = float(ep->y()) + 0.5f;
+                const float bx = float(sp->x()) + 0.5f, by = float(sp->y()) + 0.5f;
+                const float dx = bx - ax, dy = by - ay;
+                const float dist = std::hypot(dx, dy);
+                if (dist > 1.f) {
+                    const int segs = std::clamp(int(dist / 10.f), 2, 40);
+                    for (int si = 0; si < segs; si += 2) {
+                        const float t0 = float(si) / float(segs);
+                        const float t1 = std::min(1.f, float(si + 1) / float(segs));
+                        DrawLineEx({ax + dx * t0, ay + dy * t0}, {ax + dx * t1, ay + dy * t1},
+                                   std::max(1.f, 1.4f / camera.zoom), Color{120, 255, 160, 195});
+                    }
+                }
+            }
+            if (linkEmitterCell.x >= 0 && overWorld) {
+                DrawCircleLines(linkEmitterCell.x, linkEmitterCell.y, std::max(2.5f, 3.5f / camera.zoom), Color{120, 255, 160, 255});
+                DrawLineEx({float(linkEmitterCell.x) + 0.5f, float(linkEmitterCell.y) + 0.5f},
+                           {cursor.x, cursor.y},
+                           std::max(1.f, 1.5f / camera.zoom), Color{120, 255, 160, 220});
             }
         }
         // Permanent soft neon-green glowing aura around Strangelet pixels
@@ -2217,7 +2411,7 @@ int main() {
                 }
                 if (allowed && (erasing || (!sign && !palette.pushing() && !palette.stopping() && !palette.planetTool() && !palette.meteorTool() && !palette.cometTool() && !palette.boulderTool() && !palette.crystalTool() && !palette.linkTool() && !palette.soapBubbleActive() && !palette.isLifeCategory() && !palette.thermalSign() && !palette.pressureSign() && !palette.windTool() && !shift && painting))) {
                     const bool isLightningBrush = !erasing && !palette.mixing() && !palette.photonTool() &&
-                                                  !palette.neutronTool() && !palette.setTemperatureTool() &&
+                                                  !palette.neutronTool() && !palette.sparkTool() && !palette.setTemperatureTool() &&
                                                   palette.paintMaterial() == sim::Material::Lightning;
                     if (isLightningBrush) {
                         static int lightningHoldCd = 0;
@@ -2227,8 +2421,8 @@ int main() {
                         }
                     } else {
                         brush.stroke(simulation, palette.paintMaterial(), erasing, cellX, cellY, brushRadius, palette.mixing(),palette.paintOrigin(),palette.photonTool(),
-                                     palette.setTemperatureTool(),palette.targetTemperature(),palette.photonWeight(),palette.fusedSelected(),palette.photonBeam(),palette.neutronTool());
-                        if (!erasing && !palette.mixing() && !palette.photonTool() && !palette.neutronTool() && !palette.setTemperatureTool() &&
+                                     palette.setTemperatureTool(),palette.targetTemperature(),palette.photonWeight(),palette.fusedSelected(),palette.photonBeam(),palette.neutronTool(),palette.sparkTool());
+                        if (!erasing && !palette.mixing() && !palette.photonTool() && !palette.neutronTool() && !palette.sparkTool() && !palette.setTemperatureTool() &&
                             sim::isSeedMaterial(palette.paintMaterial())) {
                             simulation.recordPlayerDispense(cellX, cellY, palette.paintMaterial());
                         }
@@ -2248,7 +2442,9 @@ int main() {
             const auto* light=simulation.photonAt(wx,wy);
             const char* name="Empty";
             if(hovered) name=materialName(hovered->material);
-            if(hovered && hovered->lifeId != 0) {
+            if(hovered && hovered->sparkStrength > 0.0f) {
+                name = TextFormat("Spark (%s)", materialName(hovered->material));
+            } else if(hovered && hovered->lifeId != 0) {
                 const auto sp = sim::speciesSpec(static_cast<sim::SpeciesId>(hovered->lifeSpecies));
                 name = TextFormat("%s (%s)", sp.name, materialName(hovered->material));
             } else if(hovered && hovered->material == sim::Material::Chronite) {
@@ -2272,6 +2468,27 @@ int main() {
                 } else {
                     name = "VACUUM SEED";
                 }
+            } else if(hovered && hovered->material == sim::Material::Emitter) {
+                const auto ec = simulation.emitterConfigAt(wx, wy);
+                name = ec.trackSolar
+                    ? TextFormat("EMITTER (%s, TRACK SOLAR)", ec.neutronMode ? "NEUTRON" : "PHOTON")
+                    : TextFormat("EMITTER (%s %.0f deg)", ec.neutronMode ? "NEUTRON" : "PHOTON", ec.angleDeg);
+            } else if(hovered && hovered->material == sim::Material::TempSensor) {
+                const auto tc = simulation.tempSensorConfigAt(wx, wy);
+                name = TextFormat("TEMP SENS (%s %.0f C)", tc.triggerBelow ? "<" : ">", tc.threshold);
+            } else if(hovered && hovered->material == sim::Material::Beacon) {
+                name = hovered->aux0 ? "BEACON (REPEL)" : "BEACON (ATTRACT)";
+            } else if(hovered && hovered->material == sim::Material::Peltier) {
+                name = hovered->aux0 ? "PELTIER (COOL)" : "PELTIER (HEAT)";
+            } else if(hovered && hovered->material == sim::Material::Thruster) {
+                name = hovered->aux0 < 0 ? "THRUSTER (AUTO)" : TextFormat("THRUSTER (%d deg)", hovered->aux0);
+            } else if(hovered && hovered->material == sim::Material::Switch) {
+                name = hovered->aux0 ? "SWITCH (ON)" : "SWITCH (OFF)";
+            } else if(hovered && hovered->material == sim::Material::Sanctuary) {
+                const int pwr = hovered->aux1;
+                name = pwr <= 0 ? "SANCTUARY (OFF)"
+                     : (pwr <= sim::Simulation::SanctuaryFlickerPower ? TextFormat("SANCTUARY (FLICKERING %d%%)", (pwr * 100) / sim::Simulation::SanctuaryMaxPower)
+                                                                      : TextFormat("SANCTUARY (ON %d%%)", (pwr * 100) / sim::Simulation::SanctuaryMaxPower));
             } else if(hovered && hovered->compressed && sim::isGasGiantGas(hovered->material)) name=TextFormat("%s (compressed)",name);
             else if(hovered && hovered->solidGroup != 0) name=TextFormat("%s (fused)",name);
             if(hovered && (hovered->material==sim::Material::Lava || hovered->material==sim::Material::GaseousRock) && hovered->phaseOrigin!=sim::Material{}) {
@@ -2331,7 +2548,7 @@ int main() {
             label("C",left+barWidth-7,top+28,TextMuted,13);
         }
         palette.draw(screenWidth, screenHeight, sparkle);
-        sidebar(simulation, brushRadius, screenHeight, paused || editing,brush.shape);
+        sidebar(simulation, brushRadius, screenHeight, paused || editing, brush.shape, currentTps);
         // Global Chronite Multiplier (GCM) readout above sidebar checkboxes when Chronite exists in the world
         if (simulation.hasChronite()) {
             const float gcmNow = simulation.globalChroniteMultiplier();
@@ -2408,8 +2625,8 @@ int main() {
             if (showAnimalId != 0) {
                 if (const auto ainfo = simulation.inspectAnimal(showAnimalId)) {
                     const auto spec = sim::speciesSpec(ainfo->species);
-                    const int cardW = 294;
-                    const int cardH = 104 + int(spec.requirementCount) * 26;
+                    const int cardW = 316;
+                    const int cardH = 148 + int(spec.requirementCount) * 26;
                     const int cx = std::clamp(int(cardAnchor.x), Sidebar + 8, screenWidth - cardW - 8);
                     const int cy = std::clamp(int(cardAnchor.y), 8, screenHeight - Strip - cardH - 8);
                     DrawRectangle(cx, cy, cardW, cardH, Color{14, 19, 31, 242});
@@ -2442,15 +2659,35 @@ int main() {
                         DrawRectangle(cx + 10, ry + 16, int((cardW - 20) * frac), 5, met ? spCol : Color{255, 120, 95, 255});
                         ry += 26;
                     }
-                    label(TextFormat("Hunger: %d/%dt   %s", ainfo->hungerTimer, ainfo->maxHungerTicks,
-                                     ainfo->adult ? TextFormat("Birth %dt", ainfo->reproTimer) : TextFormat("Adult %dt", ainfo->growTimer)),
-                          cx + 10, ry + 6, TextMuted, 14);
+                    // Metabolism section with visual Hunger bar
+                    DrawRectangle(cx + 10, ry + 2, cardW - 20, 1, PanelEdge);
+                    ry += 8;
+                    label(TextFormat("Diet: %s (+%dt)", spec.metabolism.dietLabel, spec.metabolism.feedBonusTicks),
+                          cx + 10, ry, TextMuted, 13);
+                    ry += 18;
+                    const float hFrac = ainfo->maxHungerTicks > 0
+                        ? std::clamp(float(ainfo->hungerTimer) / float(ainfo->maxHungerTicks), 0.f, 1.f) : 1.f;
+                    const Color hCol = (hFrac > 0.35f) ? Color{115, 235, 135, 255}
+                                     : (hFrac > 0.15f) ? Color{250, 200, 90, 255}
+                                                       : Color{255, 110, 95, 255};
+                    label("Hunger", cx + 10, ry, TextMain, 14);
+                    const char* hTxt = TextFormat("%d/%dt", ainfo->hungerTimer, ainfo->maxHungerTicks);
+                    label(hTxt, cx + cardW - width(hTxt, 13) - 10, ry, hCol, 13);
+                    DrawRectangle(cx + 10, ry + 16, cardW - 20, 5, PanelEdge);
+                    DrawRectangle(cx + 10, ry + 16, int((cardW - 20) * hFrac), 5, hCol);
+                    ry += 26;
+                    label(ainfo->adult ? TextFormat("Next birth: %dt", ainfo->reproTimer)
+                                       : TextFormat("Adulthood in: %dt", ainfo->growTimer),
+                          cx + 10, ry + 2, TextMuted, 13);
                 }
             } else if (showOrgId != 0) {
                 if (const auto info = simulation.inspectOrganism(showOrgId)) {
                     const auto spec = sim::speciesSpec(info->species);
-                    const int cardW = 290;
-                    const int cardH = 92 + int(spec.requirementCount) * 26;
+                    const bool hasMetabBar = (info->photosynth || spec.metabolism.enabled) && info->maxHungerTicks > 0;
+                    const bool hasLightBar = info->usesLight;
+                    const int metabRowsH = 8 + (hasMetabBar ? 44 : 18) + (hasLightBar ? 26 : 0);
+                    const int cardW = 316;
+                    const int cardH = 82 + int(spec.requirementCount) * 26 + metabRowsH;
                     const int cx = std::clamp(int(cardAnchor.x), Sidebar + 8, screenWidth - cardW - 8);
                     const int cy = std::clamp(int(cardAnchor.y), 8, screenHeight - Strip - cardH - 8);
                     DrawRectangle(cx, cy, cardW, cardH, Color{14, 19, 31, 242});
@@ -2484,17 +2721,46 @@ int main() {
                         DrawRectangle(cx + 10, ry + 16, int((cardW - 20) * frac), 5, met ? spCol : Color{255, 120, 95, 255});
                         ry += 26;
                     }
-                    const char* metabLabel = info->photosynth
-                        ? TextFormat("CO2->O2 (%d/%dt)", info->hungerTimer, info->maxHungerTicks)
-                        : spec.metabolism.enabled
-                        ? TextFormat("%s (%d/%dt)", spec.metabolism.dietLabel, info->hungerTimer, info->maxHungerTicks)
-                        : spec.metabolism.dietLabel;
+                    // 0.37.3 Dedicated Metabolism section (Diet + Hunger bar + Light/IR bar)
+                    DrawRectangle(cx + 10, ry + 2, cardW - 20, 1, PanelEdge);
+                    ry += 8;
+                    const char* dietTxt = info->photosynth
+                        ? TextFormat("Diet: CO2 (+IR) -> O2 (+%dt / +480t dark)", info->feedBonusTicks)
+                        : (spec.metabolism.enabled && info->feedBonusTicks > 0)
+                        ? TextFormat("Diet: %s (+%dt)", spec.metabolism.dietLabel, info->feedBonusTicks)
+                        : TextFormat("Metab: %s", spec.metabolism.dietLabel);
+                    label(dietTxt, cx + 10, ry, TextMuted, 13);
+                    ry += 18;
+                    if (hasMetabBar) {
+                        const float hFrac = std::clamp(float(info->hungerTimer) / float(info->maxHungerTicks), 0.f, 1.f);
+                        const Color hCol = (hFrac > 0.35f) ? Color{115, 235, 135, 255}
+                                         : (hFrac > 0.15f) ? Color{250, 200, 90, 255}
+                                                           : Color{255, 110, 95, 255};
+                        label("Hunger", cx + 10, ry, TextMain, 14);
+                        const char* hTxt = TextFormat("%d/%dt", info->hungerTimer, info->maxHungerTicks);
+                        label(hTxt, cx + cardW - width(hTxt, 13) - 10, ry, hCol, 13);
+                        DrawRectangle(cx + 10, ry + 16, cardW - 20, 5, PanelEdge);
+                        DrawRectangle(cx + 10, ry + 16, int((cardW - 20) * hFrac), 5, hCol);
+                        ry += 26;
+                    }
+                    if (hasLightBar) {
+                        const float lFrac = std::clamp(info->photonEnergyBank / 0.50f, 0.f, 1.f);
+                        const bool lit = info->photonEnergyBank >= 0.02f;
+                        const Color lCol = lit ? Color{252, 224, 96, 255} : Color{130, 145, 175, 255};
+                        label("Light / IR bank", cx + 10, ry, TextMain, 14);
+                        const char* lTxt = lit ? TextFormat("LIT (%.2f)", info->photonEnergyBank)
+                                               : TextFormat("DARK (%.2f)", info->photonEnergyBank);
+                        label(lTxt, cx + cardW - width(lTxt, 13) - 10, ry, lCol, 13);
+                        DrawRectangle(cx + 10, ry + 16, cardW - 20, 5, PanelEdge);
+                        DrawRectangle(cx + 10, ry + 16, int((cardW - 20) * lFrac), 5, lCol);
+                        ry += 26;
+                    }
                     const char* statusLine = !info->mature
-                        ? TextFormat("Metab: %s | Grow %dt", metabLabel, info->growTimer)
+                        ? TextFormat("Growing: next px in %dt", info->growTimer)
                         : spec.reproduces
-                        ? TextFormat("Metab: %s | Seed %dt", metabLabel, info->reproTimer)
-                        : TextFormat("Metab: %s | Mature", metabLabel);
-                    label(statusLine, cx + 10, ry + 6, TextMuted, 14);
+                        ? TextFormat("Mature | Next seed in %dt", info->reproTimer)
+                        : "Mature";
+                    label(statusLine, cx + 10, ry + 2, TextMuted, 13);
                 }
             } else if (lifeView && overWorld && !debugMenuOpen && !wasEditing) {
                 // In Life View, hovering over a seed/spore shows its live germination criteria!

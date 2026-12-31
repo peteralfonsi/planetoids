@@ -188,49 +188,68 @@ void Simulation::updatePlanetaryHistory() {
     };
     std::vector<GridSample> samples(grids.size());
 
-    // Cache names & sample particles owned by each planetoid's local grid.
-    for (std::size_t gi = 0; gi < grids.size(); ++gi) {
+    // 0.37.4 On multi-planetoid worlds (> 2 bodies), sample ONE planetoid per call (cycling
+    // historyGridCursor_) instead of scanning all 250k+ particles in one tick!
+    const bool singleBodyPass = (grids.size() > 2);
+    const std::size_t giStart = singleBodyPass ? (historyGridCursor_ % grids.size()) : 0;
+    const std::size_t giEnd   = singleBodyPass ? (giStart + 1) : grids.size();
+    if (singleBodyPass) historyGridCursor_ = (giStart + 1) % grids.size();
+
+    // Cache names & sample particles owned by each selected planetoid's local grid.
+    for (std::size_t gi = giStart; gi < giEnd; ++gi) {
         const auto& g = grids[gi];
         if (g.body == 0ULL) continue;
         if (!g.name.empty()) bodyNameCache_[g.body] = g.name;
         auto& gs = samples[gi];
         if (g.local) {
+            const bool stride2 = (g.local->occupiedCount() > 12000);
             g.local->regions([&](const ChunkGrid::Region& r) {
-                r.each([&](int, int, ParticleHandle h) {
-                    const auto* p = particles_.get(h);
-                    if (!p || !p->alive) return;
-                    if (isFreeGas(*p)) {
-                        const int slot = atmoGasSlot(p->material);
-                        if (slot >= 0) {
-                            ++gs.atmoTotal;
-                            ++gs.atmoBySlot[std::size_t(slot)];
-                        }
-                    } else {
-                        gs.tempSum += double(p->temperature);
-                        ++gs.tempCount;
-                        if (p->material == Material::Water || p->material == Material::Brine) ++gs.liquidWater;
-                        else if (p->material == Material::Ice) ++gs.iceCount;
-                        else if (p->material == Material::Lava) ++gs.lavaCount;
-                        else if (p->material == Material::Brimstone) ++gs.brimstoneCount;
-                        else if (p->material == Material::Strangelet) ++gs.strangeletCount;
-                        else if (p->lifeId == 0 && isSeedMaterial(p->material)) {
-                            const SpeciesId sp = seedTargetSpecies(p->material);
-                            if (sp != SpeciesId::None) ++gs.seedSpecies[static_cast<std::size_t>(sp)];
+                if (!r.count) return;
+                for (int j = 0; j < ChunkGrid::ChunkSize; ++j) {
+                    if (stride2 && (j & 1)) continue;
+                    for (auto bits = r.rows[j]; bits; bits &= bits - 1) {
+                        const int i = std::countr_zero(bits);
+                        if (stride2 && (i & 1)) continue;
+                        const int cellIdx = j * ChunkGrid::ChunkSize + i;
+                        const Material mat = r.materials[cellIdx];
+                        const ParticleHandle h = r.cells[cellIdx];
+                        const auto* p = particles_.get(h);
+                        if (!p || !p->alive) continue;
+                        const int wgt = stride2 ? 4 : 1;
+                        if (isFreeGas(*p)) {
+                            const int slot = atmoGasSlot(mat);
+                            if (slot >= 0) {
+                                gs.atmoTotal += wgt;
+                                gs.atmoBySlot[std::size_t(slot)] += wgt;
+                            }
+                        } else {
+                            gs.tempSum += double(p->temperature) * double(wgt);
+                            gs.tempCount += wgt;
+                            if (mat == Material::Water || mat == Material::Brine) gs.liquidWater += wgt;
+                            else if (mat == Material::Ice) gs.iceCount += wgt;
+                            else if (mat == Material::Lava) gs.lavaCount += wgt;
+                            else if (mat == Material::Brimstone) gs.brimstoneCount += wgt;
+                            else if (mat == Material::Strangelet) gs.strangeletCount += wgt;
+                            else if (p->lifeId == 0 && isSeedMaterial(mat)) {
+                                const SpeciesId sp = seedTargetSpecies(mat);
+                                if (sp != SpeciesId::None) gs.seedSpecies[static_cast<std::size_t>(sp)] += wgt;
+                            }
                         }
                     }
-                });
+                }
             });
         }
     }
 
-    // Count living organisms & animals per body.
+    // Count living organisms & animals for the sampled body(ies).
+    const std::uint64_t targetBody = singleBodyPass ? grids[giStart].body : 0ULL;
     for (const auto& org : organisms_) {
         if (!org.alive || org.body.empty()) continue;
         const auto* rp = particles_.get(org.body[0]);
         if (!rp || !rp->alive) continue;
         const std::uint64_t bid = exclusiveBodyAt(rp->x(), rp->y());
-        if (bid == 0ULL) continue;
-        for (std::size_t gi = 0; gi < grids.size(); ++gi) {
+        if (bid == 0ULL || (singleBodyPass && bid != targetBody)) continue;
+        for (std::size_t gi = giStart; gi < giEnd; ++gi) {
             if (grids[gi].body == bid) {
                 ++samples[gi].liveSpecies[static_cast<std::size_t>(org.species)];
                 break;
@@ -242,8 +261,8 @@ void Simulation::updatePlanetaryHistory() {
         float ax = 0.0f, ay = 0.0f;
         animalWorldPos(a, ax, ay);
         const std::uint64_t bid = exclusiveBodyAt(int(std::lround(ax)), int(std::lround(ay)));
-        if (bid == 0ULL) continue;
-        for (std::size_t gi = 0; gi < grids.size(); ++gi) {
+        if (bid == 0ULL || (singleBodyPass && bid != targetBody)) continue;
+        for (std::size_t gi = giStart; gi < giEnd; ++gi) {
             if (grids[gi].body == bid) {
                 ++samples[gi].liveSpecies[static_cast<std::size_t>(a.species)];
                 break;
@@ -251,8 +270,8 @@ void Simulation::updatePlanetaryHistory() {
         }
     }
 
-    // Compare each body against its tracked BodyHistoryState.
-    for (std::size_t gi = 0; gi < grids.size(); ++gi) {
+    // Compare each sampled body against its tracked BodyHistoryState.
+    for (std::size_t gi = giStart; gi < giEnd; ++gi) {
         const auto& g = grids[gi];
         if (g.body == 0ULL || g.isBlackHole || g.isWhiteHole) continue;
         const auto& gs = samples[gi];
@@ -384,9 +403,10 @@ void Simulation::updatePlanetaryHistory() {
                     st.speciesPresent[spIdx] = true;
                 }
             } else if (st.speciesPresent[spIdx]) {
-                st.speciesZeroTicks[spIdx] += 60;
+                const int stepTicks = singleBodyPass ? int(30U * grids.size()) : 180;
+                st.speciesZeroTicks[spIdx] += stepTicks;
                 const bool noSeeds = (gs.seedSpecies[spIdx] == 0);
-                if (noSeeds || st.speciesZeroTicks[spIdx] >= 240) {
+                if (noSeeds || st.speciesZeroTicks[spIdx] >= 360) {
                     st.speciesPresent[spIdx] = false;
                     st.speciesZeroTicks[spIdx] = 0;
                     const std::uint64_t dkey = (g.body << 8) | static_cast<std::uint64_t>(sp);

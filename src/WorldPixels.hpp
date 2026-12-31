@@ -248,6 +248,30 @@ inline Color shadeParticlePixel(const sim::Particle* p, unsigned frame, unsigned
             c.a = 255;
         }
         if (incandescent && !temperature && p->material != sim::Material::Fire) c = blackbodyTint(c, p->temperature);
+        if (!temperature && p->material == sim::Material::Switch) {
+            const int v = int(p->visualSeed & 15U) - 8;
+            if (p->aux0 != 0) {
+                c = {static_cast<unsigned char>(std::clamp(58 + v / 2, 0, 255)),
+                     static_cast<unsigned char>(std::clamp(214 + v, 0, 255)),
+                     static_cast<unsigned char>(std::clamp(88 + v / 2, 0, 255)), 255};
+            } else {
+                c = {static_cast<unsigned char>(std::clamp(206 + v, 0, 255)),
+                     static_cast<unsigned char>(std::clamp(56 + v / 2, 0, 255)),
+                     static_cast<unsigned char>(std::clamp(58 + v / 2, 0, 255)), 255};
+            }
+        } else if (!temperature && p->material == sim::Material::Platinum && p->aux1 > 0) {
+            c.r = static_cast<unsigned char>(std::min(255, int(c.r) + 28));
+            c.g = static_cast<unsigned char>(std::min(255, int(c.g) + 42));
+            c.b = static_cast<unsigned char>(std::min(255, int(c.b) + 55));
+        }
+        if (!temperature && p->sparkStrength > 0.0f) {
+            const float f = std::clamp(p->sparkStrength / 100.0f, 0.25f, 1.0f);
+            const float blend = 0.35f + 0.58f * f;
+            c.r = static_cast<unsigned char>(std::clamp(int(std::lround(c.r + (255.0f - c.r) * blend)), 0, 255));
+            c.g = static_cast<unsigned char>(std::clamp(int(std::lround(c.g + (242.0f - c.g) * blend)), 0, 255));
+            c.b = static_cast<unsigned char>(std::clamp(int(std::lround(c.b + (110.0f - c.b) * blend)), 0, 255));
+            c.a = 255;
+        }
     }
     return c;
 }
@@ -308,10 +332,13 @@ inline void rasterize(std::vector<Color>& pixels, const sim::Simulation& world, 
                         if (!temperature && sim::isGas(mat) && !sim::isGasGiantGas(mat)) continue;
                         const int wx = vr.wx0 + i;
                         if (wx < left || wx >= maxX) continue;
+                        const int dstX = (wx - left) / stride;
+                        // 0.37.4 Skip redundant shading when this overview pixel is already opaque!
+                        if (!lifeView && dstRow[dstX].a == 255) continue;
                         const auto* p = pool.get(vr.r.cells[cellIdx]);
                         if (!p) continue;
                         if (!temperature && sim::isGas(p->material) && !p->compressed) continue;
-                        dstRow[(wx - left) / stride] = shadeParticlePixel(p, frame, liquidFrame, temperature, scale, incandescent, lifeView);
+                        dstRow[dstX] = shadeParticlePixel(p, frame, liquidFrame, temperature, scale, incandescent, lifeView);
                     }
                 }
             }

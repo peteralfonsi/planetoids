@@ -400,6 +400,42 @@ void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
             else if (groundMid) radial -= 0.14f * std::min(gMag, 1.3f);
             else radial *= 0.65f; // gentle upper-sky retention so clouds stay in the atmosphere
         }
+    } else if (particle.material == Material::Smoke &&
+               ((tickCount_ + static_cast<std::uint64_t>(handle)) & 15U) == 0U &&
+               lightningBolts_.size() < 24 &&
+               (lastCloudLightningTick_ == 0ULL || tickCount_ >= lastCloudLightningTick_ + 16ULL)) {
+        // 0.35.3 Volcanic & pyrocumulus plume lightning: dense, hot/turbulent Smoke (+ Soot/Steam/Fire)
+        // plumes from volcanoes, large forest fires, or atmosphere-burning events build charge and discharge!
+        int smokeCnt = 0, sootCnt = 0, hotMix = 0;
+        for (int dy = -6; dy <= 6; dy += 2) {
+            for (int dx = -6; dx <= 6; dx += 2) {
+                if ((dx == 0 && dy == 0) || dx * dx + dy * dy > 36) continue;
+                const int qx = px + dx, qy = py + dy;
+                if (!planetoid_.grid.inBounds(qx, qy)) continue;
+                if (const auto* q = particles_.get(gridAt(qx, qy))) {
+                    if (q->material == Material::Smoke) ++smokeCnt;
+                    else if (q->material == Material::Soot) ++sootCnt;
+                    else if (q->material == Material::Steam || q->material == Material::Fog ||
+                             q->material == Material::Fire || q->material == Material::Lava ||
+                             q->material == Material::Pumice) ++hotMix;
+                }
+            }
+        }
+        const int ashDensity = smokeCnt + sootCnt * 2;
+        const int plumeScore = ashDensity + std::min(6, hotMix / 2);
+        const bool energetic = (particle.temperature >= 75.0f) || (hotMix >= 2) ||
+                               (std::abs(pressure_.sample(px, py).p) >= 1.5f) ||
+                               (std::hypot(particle.vx, particle.vy) >= 0.45f) ||
+                               (plumeScore >= 15);
+        if (energetic && ashDensity >= 7 && plumeScore >= 9) {
+            const int boltChance = std::min(220, (plumeScore - 8) * 22);
+            if (int(rng_() % 10000U) < boltChance) {
+                const int boltRad = (plumeScore >= 15) ? 5 : 4;
+                const float boltInt = (plumeScore >= 15) ? 0.55f : 0.42f;
+                spawnLightningBolt(px, py, boltRad, -1.0f, -1.0f, boltInt);
+                lastCloudLightningTick_ = tickCount_;
+            }
+        }
     }
 
     // O(1) lateral pressure-gradient push: sample gas crowding on either side

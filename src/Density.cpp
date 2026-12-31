@@ -46,6 +46,43 @@ bool Simulation::tryDensitySort(ParticleHandle handle, Particle& particle, const
                 return swapParticles(handle,water);
         }
     }
+    // 0.37.4 Core-Eater produced Rust slowly bubbles/upwells radially outward through denser
+    // rock/metal (Iron, Basalt, Granite, Sandstone, Soil) to reach the surface for RedFlowers!
+    if (particle.material == Material::Rust && gravity.strength > 0.01f) {
+        const float gm = std::max(1e-4f, std::hypot(gravity.x, gravity.y));
+        const float ux = -gravity.x / gm, uy = -gravity.y / gm;
+        const int ox = std::clamp(int(std::lround(ux)), -1, 1);
+        const int oy = std::clamp(int(std::lround(uy)), -1, 1);
+        const int tx = -oy, ty = ox;
+        const std::array<Cell, 3> upDirs{{
+            {ox, oy},
+            {std::clamp(ox + tx, -1, 1), std::clamp(oy + ty, -1, 1)},
+            {std::clamp(ox - tx, -1, 1), std::clamp(oy - ty, -1, 1)}
+        }};
+        ParticleHandle swapTarget = 0;
+        for (Cell d : upDirs) {
+            if (d.x == 0 && d.y == 0) continue;
+            const int nx = particle.x() + d.x, ny = particle.y() + d.y;
+            if (!planetoid_.grid.inBounds(nx, ny)) continue;
+            const ParticleHandle oh = planetoid_.grid.at(nx, ny);
+            if (!oh) continue;
+            const auto* other = particles_.get(oh);
+            if (!other || other->solidGroup != 0 || other->lifeId != 0 || other->membraneId != 0) continue;
+            if (isSolid(other->material) || isFreeGas(*other) || isLiquidLike(*other)) continue;
+            if (properties(other->material).density > ownProperties.density + 0.02f) {
+                swapTarget = oh;
+                break;
+            }
+        }
+        if (swapTarget) {
+            if (((tickCount_ + particle.visualSeed) & 7U) == 0U) {
+                return swapParticles(handle, swapTarget);
+            }
+            // Keep awake until upwelling completes (sleeps normally once it reaches the surface!).
+            hasOpenNeighbor = true;
+            return false;
+        }
+    }
 
     const bool selfLiquid = isLiquidLike(particle);
     const bool isClay = !selfLiquid && particle.material == Material::Clay;

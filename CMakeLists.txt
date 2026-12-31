@@ -32,6 +32,7 @@ set(SIM_SOURCES
     src/Life.cpp
     src/Animals.cpp
     src/History.cpp
+    src/Mechanisms.cpp
 )
 add_library(planetoid-sim STATIC ${SIM_SOURCES})
 target_include_directories(planetoid-sim PUBLIC src)

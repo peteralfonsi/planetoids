@@ -458,14 +458,78 @@ void Simulation::reshapeMembrane(Membrane& m) {
     };
 
     // Verify all destination ring cells are in bounds and unobstructed.
+    // 0.37.3 If loose external powder/liquid rests on a destination cell, plan to push it 1-2 px
+    // outward away from the bubble center so powder never freezes a wiggling bubble elongated!
+    struct PowderPush { ParticleHandle h; int ox, oy, nx, ny; float pushX, pushY; };
+    std::vector<PowderPush> powderPushes;
+    auto pushDstTaken = [&](int x, int y) {
+        for (const auto& pp : powderPushes) if (pp.nx == x && pp.ny == y) return true;
+        return false;
+    };
     for (Cell dst : bestRing) {
         if (!grid.inBounds(dst.x, dst.y)) return;
         const ParticleHandle occ = grid.at(dst.x, dst.y);
         if (occ) {
             const auto* q = particles_.get(occ);
             if (!q) return;
-            if (q->membraneId != m.id && !isFreeGas(*q)) return;
-            if (q->membraneId == m.id && !q->membraneShell && !isMovingCargo(occ)) return;
+            if (q->membraneId == m.id) {
+                if (!q->membraneShell && !isMovingCargo(occ)) return;
+                continue;
+            }
+            if (isFreeGas(*q)) continue;
+            // Loose external powder/liquid: try pushing 1-2 px radially outward off the membrane!
+            if (q->membraneId == 0 && q->solidGroup == 0 && q->lifeId == 0 && !isSolid(q->material)) {
+                const float rdx = float(dst.x - cx), rdy = float(dst.y - cy);
+                const float rlen = std::max(1.0f, std::hypot(rdx, rdy));
+                const float ux = rdx / rlen, uy = rdy / rlen;
+                const int ox1 = std::clamp(int(std::lround(ux)), -1, 1);
+                const int oy1 = std::clamp(int(std::lround(uy)), -1, 1);
+                const int tx1 = -oy1, ty1 = ox1;
+                const std::array<Cell, 7> tries{{
+                    {dst.x + ox1, dst.y + oy1},
+                    {dst.x + ox1 + tx1, dst.y + oy1 + ty1},
+                    {dst.x + ox1 - tx1, dst.y + oy1 - ty1},
+                    {dst.x + ox1 * 2, dst.y + oy1 * 2},
+                    {dst.x + tx1, dst.y + ty1},
+                    {dst.x - tx1, dst.y - ty1},
+                    {dst.x + ox1 * 2 + tx1, dst.y + oy1 * 2 + ty1}
+                }};
+                bool foundPush = false;
+                for (Cell cand : tries) {
+                    if (!grid.inBounds(cand.x, cand.y) || inBestRing(cand.x, cand.y) || pushDstTaken(cand.x, cand.y)) continue;
+                    const ParticleHandle ch = grid.at(cand.x, cand.y);
+                    if (ch) {
+                        const auto* cq = particles_.get(ch);
+                        if (!cq || !isFreeGas(*cq)) continue;
+                    }
+                    powderPushes.push_back({occ, dst.x, dst.y, cand.x, cand.y, ux, uy});
+                    foundPush = true;
+                    break;
+                }
+                if (foundPush) continue;
+            }
+            return;
+        }
+    }
+
+    // 0b. Push any loose external powder/liquid off the destination ring first!
+    for (const auto& pp : powderPushes) {
+        auto* q = particles_.get(pp.h);
+        if (!q || q->x() != pp.ox || q->y() != pp.oy) continue;
+        if (const ParticleHandle ch = grid.at(pp.nx, pp.ny)) {
+            if (auto* cq = particles_.get(ch); cq && isFreeGas(*cq)) {
+                displaceFreeGasAt(pp.nx, pp.ny, q->material);
+            }
+        }
+        if (!grid.at(pp.nx, pp.ny) && grid.move(*q, pp.h, pp.nx, pp.ny)) {
+            q->vx += pp.pushX * 0.45f;
+            q->vy += pp.pushY * 0.45f;
+            q->blockedTicks = 0;
+            q->failedSort = 0;
+            grid.disturb(pp.nx, pp.ny, q->owner);
+            scheduleUnfused(pp.h, *q);
+        } else {
+            return;
         }
     }
 

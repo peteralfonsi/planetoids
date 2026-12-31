@@ -12,18 +12,33 @@ constexpr double hcOverK = 1.438776877e7; // nm K
 constexpr double meanX = 2.701178; // pi^4 / (30 zeta(3)): mean photon energy / kT
 double capacity(const Particle& p) { return heatCapacity(p); }
 
-// Read-only parallel slice used when >65k photons are in flight to advance
-// pure-vacuum and sparse-cloud photons on the shared ThreadPool.
+struct SlowPhotonItem {
+    std::uint32_t idx;
+    int forcedX; // >= 0 when runVacuumSlice already rolled past transmission at (forcedX, forcedY)
+    int forcedY;
+};
+
+// Read-only parallel slice used when >=2k photons are in flight to advance
+// pure-vacuum and transparent-gas-cloud photons on the shared ThreadPool.
 void runVacuumSlice(Photon* photons, const std::int16_t* ownerData,
                     const ChunkGrid* freeLayer, const std::vector<GravityGrid>* gridsPtr,
                     int cols, float fWorldW, float fWorldH, std::size_t begin, std::size_t end,
-                    std::vector<std::uint32_t>& outSlow) {
+                    std::uint64_t rngSeed, std::vector<SlowPhotonItem>& outSlow) {
     outSlow.clear();
     const auto& grids = *gridsPtr;
+    std::uint64_t rngState = rngSeed;
+    auto laneUnit = [&]() -> float {
+        rngState += 0x9E3779B97F4A7C15ULL;
+        std::uint64_t z = rngState;
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+        return float((z ^ (z >> 31)) >> 40) * (1.0f / 16777216.0f);
+    };
     for (std::size_t i = begin; i < end; ++i) {
         auto& p = photons[i];
         const float ox = p.x, oy = p.y;
         const float nx = ox + p.vx, ny = oy + p.vy;
+        int forcedX = -1, forcedY = -1;
         if (nx >= 0.0f && nx < fWorldW && ny >= 0.0f && ny < fWorldH &&
             ox >= 0.0f && ox < fWorldW && oy >= 0.0f && oy < fWorldH && !p.hasTrail) {
             const int x0 = int(ox), y0 = int(oy);
@@ -37,8 +52,8 @@ void runVacuumSlice(Photon* photons, const std::int16_t* ownerData,
                 p.y = ny;
                 continue;
             }
-            // Read-only single-chunk empty-cell ray check: advance photons
-            // flying through sparse gas/rock-gas clouds in parallel across all cores.
+            // Read-only single-chunk ray check: advance photons flying through empty cells AND
+            // transparent gas clouds (GaseousRock, GaseousIron, O2, N2, etc.) in parallel across all cores!
             if (o0 == o1 && o0 != -2) {
                 const ChunkGrid* lay = (o0 == -1) ? freeLayer : grids[o0 - 1].local.get();
                 const int lx0 = x0 - lay->offset.x, ly0 = y0 - lay->offset.y;
@@ -50,6 +65,9 @@ void runVacuumSlice(Photon* photons, const std::int16_t* ownerData,
                         p.y = ny;
                         continue;
                     }
+                    const Material* mats = (!p.isNeutron) ? lay->chunkMaterials(lx0, ly0) : nullptr;
+                    const int chunkOriginX = (lx0 & ~63) + lay->offset.x;
+                    const int chunkOriginY = (ly0 & ~63) + lay->offset.y;
                     const int sx = (p.vx > 0.0f) - (p.vx < 0.0f);
                     const int sy = (p.vy > 0.0f) - (p.vy < 0.0f);
                     const float inf = std::numeric_limits<float>::infinity();
@@ -58,7 +76,7 @@ void runVacuumSlice(Photon* photons, const std::int16_t* ownerData,
                     float tx = sx ? ((sx > 0 ? float(x0 + 1) - ox : ox - float(x0)) * dx) : inf;
                     float ty = sy ? ((sy > 0 ? float(y0 + 1) - oy : oy - float(y0)) * dy) : inf;
                     int cx = lx0 & 63, cy = ly0 & 63;
-                    bool hit = false;
+                    bool hit = false, scattered = false;
                     while (std::min(tx, ty) <= 1.0f) {
                         const float t = std::min(tx, ty);
                         if (tx <= t) { cx += sx; tx += dx; }
@@ -68,19 +86,49 @@ void runVacuumSlice(Photon* photons, const std::int16_t* ownerData,
                             break;
                         }
                         if (rows[cy] & (1ULL << cx)) {
+                            if (mats) {
+                                const Material mat = mats[(cy << 6) | cx];
+                                if (isGas(mat) && mat != Material::Fire && mat != Material::Plasma &&
+                                    mat != Material::Antihydrogen && !isGasGiantGas(mat) &&
+                                    !(p.wavelength >= 2000.0f &&
+                                      (mat == Material::CO2 || mat == Material::Methane || mat == Material::Steam))) {
+                                    const auto optics = opticalProperties(mat);
+                                    const float trans = optics.transmission;
+                                    const float scat = optics.scattering;
+                                    if (trans > 0.0f || scat > 0.0f) {
+                                        const float draw = laneUnit();
+                                        if (draw < trans) {
+                                            continue; // Transparent gas transmission handled in parallel!
+                                        }
+                                        if (draw < trans + scat) {
+                                            // Gas scattering only mutates thread-private photon p -> 100% parallel!
+                                            const double speed = std::hypot(double(p.vx), double(p.vy));
+                                            const double ang = double(laneUnit()) * 6.283185307179586;
+                                            p.x = float(chunkOriginX + cx) + 0.5f;
+                                            p.y = float(chunkOriginY + cy) + 0.5f;
+                                            p.vx = float(speed * std::cos(ang));
+                                            p.vy = float(speed * std::sin(ang));
+                                            scattered = true;
+                                            break;
+                                        }
+                                        // Absorption: hand off exact cell so stepSinglePhoton absorbs without double-rolling!
+                                        forcedX = chunkOriginX + cx;
+                                        forcedY = chunkOriginY + cy;
+                                    }
+                                }
+                            }
                             hit = true;
                             break;
                         }
                     }
                     if (!hit) {
-                        p.x = nx;
-                        p.y = ny;
+                        if (!scattered) { p.x = nx; p.y = ny; }
                         continue;
                     }
                 }
             }
         }
-        outSlow.push_back(static_cast<std::uint32_t>(i));
+        outSlow.push_back({static_cast<std::uint32_t>(i), forcedX, forcedY});
     }
 }
 }
@@ -141,14 +189,31 @@ bool Simulation::erasePhotonAt(int x,int y) {
     return false;
 }
 
+std::size_t Simulation::erasePhotonsInRadius(int cx, int cy, int radius) {
+    if (photons_.empty()) return 0;
+    const float r = float(std::max(1, radius)) + 0.5f;
+    const float r2 = r * r;
+    const float fx = float(cx) + 0.5f, fy = float(cy) + 0.5f;
+    std::size_t removed = 0;
+    for (std::size_t i = photons_.size(); i-- > 0; ) {
+        const float dx = photons_[i].x - fx, dy = photons_[i].y - fy;
+        if (dx * dx + dy * dy > r2) continue;
+        if (photons_[i].hasTrail) photonTrails_.erase(photons_[i].id);
+        if (i + 1 < photons_.size()) photons_[i] = photons_.back();
+        photons_.pop_back();
+        ++removed;
+    }
+    return removed;
+}
+
 void Simulation::emitRadiation() {
     if(!settings_.radiationEnabled || !settings_.radiationStrength || photons_.size()>=MaxPhotonPixels) return;
     const bool allowEmitBatch = particleCount() > 10000 && planetoid_.grid.width() >= 1024 && planetoid_.grid.height() >= 1024;
     const bool anyChronite = hasChronite();
     const int emitInterval = !allowEmitBatch ? 1
         : (anyChronite
-            ? (photons_.size() > 250000 ? 4 : (photons_.size() > 120000 ? 2 : 1))
-            : (photons_.size() > 120000 ? 4 : (photons_.size() > 40000  ? 2 : 1)));
+            ? (photons_.size() > 200000 ? 4 : (photons_.size() > 100000 ? 2 : 1))
+            : (photons_.size() > 160000 ? 4 : (photons_.size() > 80000  ? 2 : 1)));
     if (emitInterval > 1 && (radiationTick_ % static_cast<std::uint64_t>(emitInterval)) != 0) return;
     const double emitScale = double(emitInterval);
     auto nextUnit = [&]() -> double {
@@ -271,15 +336,15 @@ void Simulation::emitRadiation() {
 
     const bool fastAllGasOpen = (planetoid_.grid.free.occupiedCount() == 0 && field().grids.size() <= 1);
     const std::size_t remainingBudget = MaxPhotonPixels - photons_.size();
-    // Smooth adaptive packet consolidation under extreme photon load (>35% of cap):
-    // divides per-pixel emission probability by capLoadDiv so weight = (expected/chance)/meanEnergy
-    // automatically increases packet count per photon pixel, conserving full radiated power uniformly
-    // across all chunks without hitting a hard per-chunk cutoff!
-    const double capFill = double(photons_.size()) / double(MaxPhotonPixels);
-    const double capLoadDiv = (capFill > 0.35)
-        ? std::pow(1.0 + 4.5 * (capFill - 0.35), 2.8)
-        : 1.0;
-    const double capChanceInv = 1.0 / capLoadDiv;
+    // 0.37.6 Wavelength-tiered energy-conserving packet consolidation:
+    // - IR (<2500 K): smoothly consolidates above 45k photons
+    // - Visible (2500-5500 K): gently consolidates above 90k photons
+    // - UV+ / Brems (>=5500 K): ZERO consolidation (always full-resolution high-energy wavefronts!)
+    const double loadIR  = std::max(0.0, (double(photons_.size()) - 45000.0) / 40000.0);
+    const double loadVis = std::max(0.0, (double(photons_.size()) - 90000.0) / 70000.0);
+    const double capChanceInvIR  = (loadIR  > 0.0) ? (1.0 / std::pow(1.0 + 3.5 * loadIR,  2.4)) : 1.0;
+    const double capChanceInvVis = (loadVis > 0.0) ? (1.0 / std::pow(1.0 + 2.5 * loadVis, 1.6)) : 1.0;
+    const double capChanceInvUV  = 1.0;
 
     if (dueTasks.size() < 6) {
         for (const auto& task : dueTasks) {
@@ -323,13 +388,15 @@ void Simulation::emitRadiation() {
                     double chance = 0.0;
                     double kelvin = 0.0;
                     if (p->temperature == AmbientTemperature) {
-                        chance = std::min(1.0, chance20 * chanceLocalScale) * capChanceInv;
+                        chance = std::min(1.0, chance20 * chanceLocalScale) * capChanceInvIR;
                         kelvin = kelvin20;
                     } else {
                         kelvin = std::max(0., double(p->temperature) - MinTemperature);
                         if (kelvin <= 0.) continue;
+                        const double tierInv = (p->material == Material::Bremsstrahlite || kelvin >= 5500.0)
+                            ? capChanceInvUV : (kelvin >= 2500.0 ? capChanceInvVis : capChanceInvIR);
                         chance = ((kelvin >= kelvinFull && chanceLocalScale >= 1.0) ? 1.0
-                            : std::min(1., chanceScale * chanceLocalScale * kelvin * kelvin * std::sqrt(kelvin))) * capChanceInv;
+                            : std::min(1., chanceScale * chanceLocalScale * kelvin * kelvin * std::sqrt(kelvin))) * tierInv;
                     }
                     const double cap = capacity(*p);
                     const double t2 = kelvin * kelvin;
@@ -518,13 +585,15 @@ void Simulation::emitRadiation() {
                     double chance = 0.0;
                     double kelvin = 0.0;
                     if (p->temperature == AmbientTemperature) {
-                        chance = std::min(1.0, chance20 * chanceLocalScale) * capChanceInv;
+                        chance = std::min(1.0, chance20 * chanceLocalScale) * capChanceInvIR;
                         kelvin = kelvin20;
                     } else {
                         kelvin = std::max(0., double(p->temperature) - MinTemperature);
                         if (kelvin <= 0.) continue;
+                        const double tierInv = (p->material == Material::Bremsstrahlite || kelvin >= 5500.0)
+                            ? capChanceInvUV : (kelvin >= 2500.0 ? capChanceInvVis : capChanceInvIR);
                         chance = ((kelvin >= kelvinFull && chanceLocalScale >= 1.0) ? 1.0
-                            : std::min(1., chanceScale * chanceLocalScale * kelvin * kelvin * std::sqrt(kelvin))) * capChanceInv;
+                            : std::min(1., chanceScale * chanceLocalScale * kelvin * kelvin * std::sqrt(kelvin))) * tierInv;
                     }
                     const double cap = capacity(*p);
                     const double t2 = kelvin * kelvin;
@@ -900,6 +969,7 @@ void Simulation::advanceRadiation() {
     // False Vacuum Decay photon wavelength shifting (capped at 1.5 nm low X-ray), Snowglobe
     // reflection, and Liquid-Light pooling! Zero cost when no VacuumSeed exists.
     std::vector<std::uint8_t> liquidLightSkip;
+    bool chroniteDirty = false;
     if (!vacuumFields_.empty()) {
         bool anyLiquidLight = false;
         for (const auto& vf : vacuumFields_) {
@@ -995,7 +1065,7 @@ void Simulation::advanceRadiation() {
             }
         }
     }
-    auto stepSinglePhoton = [&](std::size_t i) {
+    auto stepSinglePhoton = [&](std::size_t i, int forcedX = -1, int forcedY = -1) {
         if (!liquidLightSkip.empty() && liquidLightSkip[i]) return;
         auto& p=photons_[i];
         const float ox = p.x, oy = p.y;
@@ -1045,6 +1115,10 @@ void Simulation::advanceRadiation() {
             const float t=std::min(tx,ty);
             if(tx<=t) { x+=sx; tx+=dx; }
             if(ty<=t) { y+=sy; ty+=dy; }
+            if (forcedX >= 0) {
+                // Earlier cells on this ray already passed parallel gas transmission in runVacuumSlice.
+                if (x != forcedX || y != forcedY) continue;
+            }
             ParticleHandle mh = 0;
             if (fastRows) {
                 const int lx = (x - sOff.x) & 63, ly = (y - sOff.y) & 63;
@@ -1117,7 +1191,7 @@ void Simulation::advanceRadiation() {
                     continue;
                 }
                 // Fissile Plutonium absorbs the neutron (100%) and undergoes nuclear fission instead of transmuting!
-                if (matter->material == Material::Plutonium) {
+                if (isPlutonium(matter->material)) {
                     fissionPlutonium(mh);
                     removed = true;
                     break;
@@ -1145,7 +1219,7 @@ void Simulation::advanceRadiation() {
                 if (transmutable && p.neutronDelta != 0) {
                     const int delta = int(p.neutronDelta);
                     int nextId = std::clamp(curId + delta, 1, MaterialCount - 1);
-                    if (nextId == PhotonElementId || nextId == NeutronElementId) {
+                    if (nextId == PhotonElementId || nextId == NeutronElementId || nextId == SparkElementId) {
                         nextId = std::clamp(nextId + (delta > 0 ? 1 : -1), 1, MaterialCount - 1);
                     }
                     if (nextId != curId) {
@@ -1173,10 +1247,10 @@ void Simulation::advanceRadiation() {
                             case Material::Bomb:
                             case Material::Nova:
                             case Material::Frost:
-                            case Material::Fireworks:
-                            case Material::ChaffBomb:
-                            case Material::Cluster:
                             case Material::Flashbang:       allowProb = 0.50;  break;
+                            case Material::Fireworks:
+                            case Material::Cluster:         allowProb = 0.015; break;
+                            case Material::ChaffBomb:       allowProb = (matter->material == Material::Chaff) ? 0.0 : 0.015; break;
                             default:                        allowProb = 1.0;   break;
                         }
                         if (allowProb >= 1.0 || (allowProb > 0.0 && nextUnit() < allowProb)) {
@@ -1246,7 +1320,7 @@ void Simulation::advanceRadiation() {
                                 matter->aux0 = std::clamp(int(std::lround(chroniteDefaultScale_ * 100.0f)), 1, 1000000);
                                 matter->aux1 = chroniteDefaultUseGcm_ ? 1 : 0;
                                 chroniteHandles_.push_back(mh);
-                                refreshChroniteFields();
+                                chroniteDirty = true;
                             } else if (targetMat == Material::Bomb || targetMat == Material::Nova ||
                                        targetMat == Material::Quake || targetMat == Material::Frost) {
                                 matter->countdown = 0;
@@ -1326,6 +1400,28 @@ void Simulation::advanceRadiation() {
                 stopped = true;
                 break;
             }
+            // 0.36.2 Photovoltaic Solar Cell: absorbs visible/UV/higher-energy photons (< 780 nm)
+            // and converts them into a 100-strength electrical Spark pulse!
+            if (matter->material == Material::SolarCell && p.wavelength < 780.0f) {
+                if (matter->aux1 <= 0) {
+                    injectSpark(x, y, 100.0f);
+                    for (int sdy = -2; sdy <= 2; ++sdy) {
+                        for (int sdx = -2; sdx <= 2; ++sdx) {
+                            if (sdx * sdx + sdy * sdy > 4) continue;
+                            const int sx = x + sdx, sy = y + sdy;
+                            if (sx < 0 || sx >= worldW || sy < 0 || sy >= worldH) continue;
+                            const ParticleHandle sh = fastAt(sx, sy);
+                            if (auto* sq = particles_.get(sh); sq && sq->material == Material::SolarCell) {
+                                const bool wasT = (sq->sparkStrength > 0.0f || sq->sparkCooldown > 0 || sq->aux1 > 0);
+                                sq->aux1 = std::max(sq->aux1, 18);
+                                if (!wasT) activeSparkHandles_.push_back(sh);
+                            }
+                        }
+                    }
+                }
+                removed = true;
+                break;
+            }
             // Tunable Phosphor: absorbs photons lower-energy than its configured wavelength
             // (p.wavelength > emitWl) and immediately emits a photon at emitWl with emitWeight
             // once enough energy has accumulated!
@@ -1372,9 +1468,13 @@ void Simulation::advanceRadiation() {
                 else if (matter->material == Material::Steam)   { optics.transmission = 0.70f; optics.scattering = 0.06f; }
             }
             if (optics.transmission > 0.0f || optics.scattering > 0.0f) {
-                const double draw=nextUnit();
-                if(draw<optics.transmission) continue;
-                if(draw<optics.transmission+optics.scattering) {
+                const bool forcedAbsorb = (forcedX >= 0 && x == forcedX && y == forcedY);
+                if (forcedAbsorb) {
+                    forcedX = -1; // runVacuumSlice already rolled past both transmission and scattering!
+                } else {
+                    const double draw=nextUnit();
+                    if(draw<optics.transmission) continue;
+                    if(draw<optics.transmission+optics.scattering) {
                     if (!organisms_.empty()) {
                         creditOrganismPhoton(x, y, float(p.energy()), true);
                     }
@@ -1383,6 +1483,7 @@ void Simulation::advanceRadiation() {
                     pushTrail(p, p.x, p.y);
                     p.vx=float(speed*std::cos(angle)); p.vy=float(speed*std::sin(angle));
                     stopped=true; break;
+                    }
                 }
             }
             // Cryolite absorbs photons without warming, just as it discards
@@ -1476,20 +1577,27 @@ void Simulation::advanceRadiation() {
             if (p.hasTrail) trimTrail(p);
         }
     };
-    if (initialSize >= 16384 && liquidLightSkip.empty()) {
-        thread_local std::array<std::vector<std::uint32_t>, ThreadPool::TotalThreads> slowLists;
-        for (auto& v : slowLists) v.clear();
+    if (initialSize >= 2048 && liquidLightSkip.empty()) {
+        thread_local std::array<std::vector<SlowPhotonItem>, ThreadPool::TotalThreads> slowLists;
+        std::array<std::uint64_t, ThreadPool::TotalThreads> vacSeeds{};
+        for (std::size_t lane = 0; lane < ThreadPool::TotalThreads; ++lane) {
+            slowLists[lane].clear();
+            vacSeeds[lane] = (static_cast<std::uint64_t>(radiationRng_()) << 32) ^
+                             static_cast<std::uint64_t>(radiationRng_()) ^
+                             (0x9E3779B97F4A7C15ULL * (lane + 1));
+        }
         auto* slowPtr = slowLists.data();
+        const auto* seedPtr = vacSeeds.data();
         threadPool().parallelFor(initialSize, [&](std::size_t lane, std::size_t begin, std::size_t end) {
             runVacuumSlice(photons_.data(), ownerData, &planetoid_.grid.free, &grids, cols, fWorldW, fWorldH,
-                           begin, end, slowPtr[lane]);
+                           begin, end, seedPtr[lane], slowPtr[lane]);
         });
         // Process slow (in-matter / out-of-bounds / trail) indices strictly in
         // descending order so removeAt(idx) swap-pop never disturbs unprocessed indices!
         for (std::size_t lane = ThreadPool::TotalThreads; lane-- > 0; ) {
             const auto& vec = slowLists[lane];
             for (std::size_t k = vec.size(); k-- > 0; ) {
-                stepSinglePhoton(vec[k]);
+                stepSinglePhoton(vec[k].idx, vec[k].forcedX, vec[k].forcedY);
             }
         }
     } else {
@@ -1497,6 +1605,7 @@ void Simulation::advanceRadiation() {
             stepSinglePhoton(i);
         }
     }
+    if (chroniteDirty) refreshChroniteFields();
     if (liveEnd < initialSize) {
         const std::size_t spawned = photons_.size() - initialSize;
         for (std::size_t k = 0; k < spawned; ++k) {

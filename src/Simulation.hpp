@@ -90,6 +90,7 @@ public:
     std::size_t photonCountAt(int x,int y) const;
     std::uint64_t radiationTick() const { return radiationTick_; }
     bool erasePhotonAt(int x,int y);
+    std::size_t erasePhotonsInRadius(int cx, int cy, int radius);
     void setRadiationEnabled(bool value) { settings_.radiationEnabled=value; }
     void setRadiationStrength(int value) { settings_.radiationStrength=std::clamp(value,0,2000000); }
     void setPacketEnergyMilli(int value) { settings_.packetEnergyMilli=std::clamp(value,1,1000000); }
@@ -357,7 +358,7 @@ public:
     void setSolidClusterVelocity(std::uint32_t groupId, float vx, float vy);
     void triggerReaction(ParticleHandle handle, int reactionId, int delayTicks = 0);
     std::size_t solidClusterCount() const { return solidClusters_.size(); }
-    static constexpr int MaxSolidClusterSize = 128;
+    static constexpr int MaxSolidClusterSize = 512;
     bool mixPair(int x, int y, int nx, int ny);
     bool eraseAt(int x, int y, bool triggerDiscovery = true);
     std::size_t eraseConnected(int x,int y);
@@ -397,6 +398,8 @@ public:
     bool spawnComet(Vec2 start, Vec2 direction);
     bool spawnBoulder(int x, int y, Material material = {}, int size = 3);
     bool spawnCrystal(int x, int y, Material material = {}, int size = 9);
+    bool spawnMechanism(int x, int y, std::uint32_t seed = 0, int kind = -1);
+    void seedMechanisms(std::uint32_t seed = 0);
     enum class EcosystemArchetype : std::uint8_t {
         TemperateForest = 0,
         OceanicKelpReef,
@@ -453,11 +456,76 @@ public:
         float intensity = 1.0f;  // 1.0 = full bolt, ~0.35 = gentle cloud lightning
         float impactX = 0.0f, impactY = 0.0f;
         bool hasImpact = false;
+        bool noPressure = false;
+        std::uint32_t sourceSolidGroup = 0;
     };
     bool spawnLightningBolt(int x, int y, int brushRadius = 10,
                             float targetX = -1.0f, float targetY = -1.0f,
-                            float intensity = 1.0f);
+                            float intensity = 1.0f, bool noPressure = false,
+                            std::uint32_t sourceSolidGroup = 0);
     const std::vector<LightningBolt>& lightningBolts() const { return lightningBolts_; }
+    bool injectSpark(int x, int y, float strength = -1.0f);
+    float sparkDefaultStrength() const { return sparkDefaultStrength_; }
+    void setSparkDefaultStrength(float s) { sparkDefaultStrength_ = std::clamp(s, 10.0f, 500.0f); }
+    const std::vector<ParticleHandle>& activeSparkHandles() const { return activeSparkHandles_; }
+
+    // 0.36.2 Electrical Doodad configs (dispenser defaults + in-world inspection/editing + LINK tool)
+    struct EmitterConfig {
+        bool neutronMode = false;
+        float wavelength = 530.0f;
+        float packets = 12.0f;
+        float angleDeg = -90.0f;
+        bool trackSolar = false;
+        ParticleHandle targetSolar = 0;
+    };
+    struct TempSensorConfig {
+        float threshold = 100.0f;
+        bool triggerBelow = false;
+    };
+    struct BeaconPulse {
+        float x = 0.0f, y = 0.0f;
+        bool repel = false;
+        int ttl = 0;
+    };
+    struct SanctuaryField {
+        float x = 0.0f, y = 0.0f;
+        float radius = 48.0f;
+        int power = 0; // 1800 max; >900 steady, 1..900 flickering, 0 off
+    };
+    static constexpr int SanctuaryMaxPower = 1800;     // 20x Battery cycle (90 ticks)
+    static constexpr int SanctuaryFlickerPower = 900;  // 10x Battery cycle
+    bool inActiveSanctuary(int x, int y) const;
+    const std::vector<SanctuaryField>& sanctuaryFields() const { return sanctuaryFields_; }
+    bool toggleSwitchAt(int x, int y);
+    bool chargePhosphorAt(int x, int y, double energy);
+    bool setBatteryPhaseAt(int x, int y, int phase);
+    const EmitterConfig& defaultEmitterConfig() const { return defaultEmitterConfig_; }
+    void setDefaultEmitterConfig(const EmitterConfig& c) {
+        defaultEmitterConfig_ = c;
+        defaultEmitterConfig_.wavelength = std::clamp(c.wavelength, 0.1f, 50000.0f);
+        defaultEmitterConfig_.packets = std::clamp(c.packets, 0.1f, 1e6f);
+    }
+    EmitterConfig emitterConfigAt(int x, int y) const;
+    bool setEmitterConfigAt(int x, int y, const EmitterConfig& c);
+    bool linkEmitterToSolar(int ex, int ey, int sx, int sy);
+    const TempSensorConfig& defaultTempSensorConfig() const { return defaultTempSensorConfig_; }
+    void setDefaultTempSensorConfig(const TempSensorConfig& c) {
+        defaultTempSensorConfig_ = c;
+        defaultTempSensorConfig_.threshold = std::clamp(c.threshold, -273.0f, 9000.0f);
+    }
+    TempSensorConfig tempSensorConfigAt(int x, int y) const;
+    bool setTempSensorConfigAt(int x, int y, const TempSensorConfig& c);
+    bool defaultBeaconRepel() const { return defaultBeaconRepel_; }
+    void setDefaultBeaconRepel(bool r) { defaultBeaconRepel_ = r; }
+    bool setBeaconRepelAt(int x, int y, bool r);
+    bool defaultPeltierCool() const { return defaultPeltierCool_; }
+    void setDefaultPeltierCool(bool c) { defaultPeltierCool_ = c; }
+    bool setPeltierCoolAt(int x, int y, bool c);
+    int defaultThrusterAngle() const { return defaultThrusterAngle_; }
+    void setDefaultThrusterAngle(int deg) { defaultThrusterAngle_ = (deg < 0) ? -1 : (deg % 360); }
+    bool setThrusterAngleAt(int x, int y, int deg);
+    const std::vector<BeaconPulse>& beaconPulses() const { return beaconPulses_; }
+    const std::unordered_map<ParticleHandle, EmitterConfig>& emitterConfigs() const { return emitterConfigs_; }
     bool hasActiveFireworks() const { return hasActiveFireworks_; }
     void setBrimstoneParams(float targetTemp, float heatRate, float pressureStrength, int pressureInterval) {
         brimstoneTargetTemp_ = targetTemp;
@@ -484,6 +552,23 @@ private:
     std::vector<ParticleHandle> neutroniumHandles_;
     std::vector<ParticleHandle> lightningHandles_;
     std::vector<LightningBolt>  lightningBolts_;
+    std::vector<ParticleHandle> activeSparkHandles_;
+    std::vector<ParticleHandle> batteryHandles_;
+    std::vector<ParticleHandle> electrodeHandles_;
+    std::vector<ParticleHandle> pressurePlateHandles_;
+    std::vector<ParticleHandle> solarCellHandles_;
+    std::vector<ParticleHandle> tempSensorHandles_;
+    std::vector<ParticleHandle> sanctuaryHandles_;
+    std::vector<SanctuaryField> sanctuaryFields_;
+    std::vector<BeaconPulse>    beaconPulses_;
+    std::unordered_map<ParticleHandle, EmitterConfig> emitterConfigs_;
+    std::unordered_map<ParticleHandle, TempSensorConfig> tempSensorConfigs_;
+    EmitterConfig defaultEmitterConfig_{};
+    TempSensorConfig defaultTempSensorConfig_{};
+    bool defaultBeaconRepel_ = false;
+    bool defaultPeltierCool_ = false;
+    int defaultThrusterAngle_ = -1; // -1 = auto outward
+    float sparkDefaultStrength_ = 100.0f;
     std::uint64_t lastCloudLightningTick_ = 0;
     int  neutronDispenserCharges_ = 12;
     bool neutronDispenserFixed_ = false;
@@ -502,6 +587,8 @@ private:
     bool decayNeutronium(ParticleHandle h);
     void updateNeutronium();
     void updateLightning();
+    void updateSparks();
+    bool triggerExplosiveBySpark(ParticleHandle handle, Particle& particle);
     std::vector<VacuumField> vacuumFields_;
     float defaultVacuumRange_ = 120.0f;
     bool defaultVacuumUnlimited_ = false;
@@ -568,15 +655,15 @@ private:
     bool heatGridContacts();
     void applyPressureToMatter();
     void detonateBomb(ParticleHandle handle, Particle& particle);
-    bool updateNova(ParticleHandle handle, Particle& particle);
-    bool updateQuake(ParticleHandle handle, Particle& particle);
-    bool updateFrost(ParticleHandle handle, Particle& particle);
+    bool updateNova(ParticleHandle handle, Particle& particle, bool forceTrigger = false);
+    bool updateQuake(ParticleHandle handle, Particle& particle, bool forceTrigger = false);
+    bool updateFrost(ParticleHandle handle, Particle& particle, bool forceTrigger = false);
     bool updateDest(ParticleHandle handle, Particle& particle);
-    bool updateFireworks(ParticleHandle handle, Particle& particle);
-    bool updateChaffBomb(ParticleHandle handle, Particle& particle);
+    bool updateFireworks(ParticleHandle handle, Particle& particle, bool forceTrigger = false);
+    bool updateChaffBomb(ParticleHandle handle, Particle& particle, bool forceTrigger = false);
     bool updateChaff(ParticleHandle handle, Particle& particle);
-    bool updateCluster(ParticleHandle handle, Particle& particle);
-    bool updateFlashbang(ParticleHandle handle, Particle& particle);
+    bool updateCluster(ParticleHandle handle, Particle& particle, bool forceTrigger = false);
+    bool updateFlashbang(ParticleHandle handle, Particle& particle, bool forceTrigger = false);
     std::vector<ExplosiveFlash> explosiveFlashes_;
     bool hasActiveFireworks_ = false;
     bool stepParticleReactions(ParticleHandle handle, Particle& particle);
@@ -767,6 +854,7 @@ private:
         std::vector<std::uint64_t> recentExtinctionTicks;
     };
     std::vector<HistoryEvent> history_;
+    std::size_t historyGridCursor_ = 0;
     std::unordered_map<std::uint64_t, BodyHistoryState> bodyHistoryState_;
     std::unordered_map<std::uint64_t, std::string> bodyNameCache_;
     void updatePlanetaryHistory();

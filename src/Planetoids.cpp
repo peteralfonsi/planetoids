@@ -540,6 +540,14 @@ PlanetRecipe makePlanetRecipe(std::mt19937& rng, bool isMoon, float maxMass = 10
     rec.features.soapLakes         = rec.tempRegime == TempRegime::Standard && (rng() % 100U < 32U);
     rec.features.ethanolPools      = rec.tempRegime == TempRegime::Standard && !isOcean && (rng() % 100U < 14U);
     rec.features.sulfurDeposits    = !isOcean && (rng() % 100U < 22U);
+    if (rec.features.sulfurDeposits && !rec.ocean.enabled &&
+        rec.tempRegime == TempRegime::Hot && (rng() % 100U < 55U)) {
+        rec.ocean.enabled = true;
+        rec.ocean.deep = false;
+        rec.ocean.material = Material::SulfuricAcid;
+        rec.ocean.rockRadiusFraction = 1.0f;
+        rec.ocean.seaFraction = randRange(rng, 0.88f, 0.93f);
+    }
     rec.features.dustRing          = allowRings && !isMoon && (rng() % 100U < 15U);
     if (rec.features.dustRing) {
         constexpr Material ringMats[] = {
@@ -3280,7 +3288,11 @@ void Simulation::spawnEcosystemPlanetoid(EcosystemArchetype kind, Cell center, s
             rec.crust.enabled = true;
             rec.crust.land = Material::Basalt;
             rec.crust.thickness = randRange(gen, 0.10f, 0.16f);
-            rec.ocean.enabled = false;
+            rec.ocean.enabled = true;
+            rec.ocean.deep = false;
+            rec.ocean.material = Material::SulfuricAcid;
+            rec.ocean.rockRadiusFraction = 1.0f;
+            rec.ocean.seaFraction = randRange(gen, 0.93f, 0.96f);
             rec.atmo.enabled = true;
             rec.atmo.primaries = {Material::Oxygen, Material::Hydrogen, Material::CO2};
             rec.atmo.weights = {0.42f, 0.34f, 0.24f};

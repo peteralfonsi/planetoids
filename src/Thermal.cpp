@@ -203,7 +203,9 @@ void Simulation::conductHeat() {
 
 void Simulation::conductHeatScheduled() {
     if(!settings_.heatConductivityScale) return;
-    const int interval = (particleCount() > 100000) ? std::max(settings_.heatInterval, 8) : settings_.heatInterval;
+    const int interval = (particleCount() > 200000) ? std::max(settings_.heatInterval, 12)
+                       : (particleCount() > 100000) ? std::max(settings_.heatInterval, 8)
+                                                    : settings_.heatInterval;
     const float deadband=settings_.heatDeadbandMilli*0.001f;
     prepareThermalCoefficients(interval);
     const bool anyChronite = hasChronite();
@@ -565,7 +567,7 @@ void Simulation::updatePhases() {
         auto& layer = planetoid_.grid.layer(p.owner);
         layer.replace(p.local.x, p.local.y, h, result);
         planetoid_.grid.disturb(p.x(), p.y(), p.owner);
-        if (isSolid(original) && !isSolid(result)) { scheduled_.push_back(h); scheduleDirty_ = true; }
+        if (isSolid(original) && !isSolid(result)) scheduleUnfused(h, p);
         if (!isGas(original) && isGas(result) && pressure_.sample(p.x(), p.y()).p < 8.0f)
             pressure_.addPressure(p.x(), p.y(), 0.35f);
         ++thermalRevision_;

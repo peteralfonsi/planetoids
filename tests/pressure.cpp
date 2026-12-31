@@ -415,7 +415,7 @@ int main() {
     novaHit.clearSpace(); novaHit.setSeed(32); novaHit.setRadiationEnabled(false);
     for (int y = 254; y <= 258; ++y) for (int x = 254; x <= 258; ++x)
         novaHit.spawn(Material::Nova, x, y);
-    novaHit.spawn(Material::Sand, 259, 256);
+    novaHit.spawn(Material::Fire, 259, 256);
     float minNovaP = 0.0f, maxNovaP = 0.0f;
     int sawNovaPlasma = 0, sawNovaFire = 0;
     std::size_t maxNovaPhotons = 0;
@@ -449,6 +449,7 @@ int main() {
     for (int t = 0; t < 20; ++t) quakeSim.step();
     for (int y = -2; y <= 2; ++y) for (int x = -2; x <= 2; ++x)
         if (x * x + y * y <= 5) quakeSim.spawn(Material::Quake, 256 + x, 256 - 30 + y);
+    quakeSim.spawn(Material::Fire, 256, 256 - 33);
     float peakQuakeP = 0.0f;
     float minQuakeDistToCenter = 1e9f;
     for (int t = 0; t < 90; ++t) {
@@ -509,6 +510,7 @@ int main() {
     for (int t = 0; t < 15; ++t) frostSim.step();
     for (int y = -2; y <= 2; ++y) for (int x = -2; x <= 2; ++x)
         if (x * x + y * y <= 5) frostSim.spawn(Material::Frost, 256 + x, 256 - 22 + y);
+    frostSim.setTemperature(256, 256 - 22, -70.0f);
     float minFrostP = 0.0f, maxFrostP = 0.0f;
     for (int t = 0; t < 65; ++t) {
         frostSim.step();

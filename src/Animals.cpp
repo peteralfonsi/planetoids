@@ -594,31 +594,39 @@ void Simulation::updateAnimals() {
             a.buriedTicks = 0;
         }
 
-        // 3. Hunger (doubles as Hit Points!)
+        // 3. Hunger (doubles as Hit Points!) — lifted inside a powered Sanctuary!
         const int maxH = spec.metabolism.maxHungerTicks;
-        if (--a.hungerTimer <= 0) { killAnimal(a, "Starvation"); continue; }
+        const bool inSanctuary = !sanctuaryFields_.empty() && inActiveSanctuary(iwx, iwy);
+        if (inSanctuary) {
+            a.hungerTimer = std::max(a.hungerTimer, maxH);
+            a.hasFed = true;
+        } else {
+            if (--a.hungerTimer <= 0) { killAnimal(a, "Starvation"); continue; }
+        }
 
         // 4. Requirements check every 8 ticks (Temp, Nearby O2)
         if (((a.age + int(a.id)) & 7) == 0) {
-            const bool tempOk = (a.temperature >= spec.requirements[0].minTemp &&
-                                 a.temperature <= spec.requirements[0].maxTemp);
+            const bool tempOk = inSanctuary || (a.temperature >= spec.requirements[0].minTemp &&
+                                                a.temperature <= spec.requirements[0].maxTemp);
             a.reqMet[0] = tempOk;
             if (tempOk) a.reqTimers[0] = std::min(spec.requirements[0].maxTicks, a.reqTimers[0] + 16);
             else a.reqTimers[0] = std::max(0, a.reqTimers[0] - 8);
 
-            bool req1Ok = false;
-            const int r1 = std::max(1, spec.requirements[1].radius);
-            const int r2 = r1 * r1;
-            for (int dy = -r1; dy <= r1 && !req1Ok; ++dy) {
-                for (int dx = -r1; dx <= r1 && !req1Ok; ++dx) {
-                    if (dx * dx + dy * dy > r2) continue;
-                    const int nx = iwx + dx, ny = iwy + dy;
-                    if (!planetoid_.grid.inBounds(nx, ny)) continue;
-                    if (const auto* q = particles_.get(planetoid_.grid.at(nx, ny)); q && q->membraneId == 0) {
-                        if (as.aquaticOnly) {
-                            if (q->material == Material::Water || q->material == Material::Brine) req1Ok = true;
-                        } else if (q->material == Material::Oxygen) {
-                            req1Ok = true;
+            bool req1Ok = inSanctuary;
+            if (!req1Ok) {
+                const int r1 = std::max(1, spec.requirements[1].radius);
+                const int r2 = r1 * r1;
+                for (int dy = -r1; dy <= r1 && !req1Ok; ++dy) {
+                    for (int dx = -r1; dx <= r1 && !req1Ok; ++dx) {
+                        if (dx * dx + dy * dy > r2) continue;
+                        const int nx = iwx + dx, ny = iwy + dy;
+                        if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                        if (const auto* q = particles_.get(planetoid_.grid.at(nx, ny)); q && q->membraneId == 0) {
+                            if (as.aquaticOnly) {
+                                if (q->material == Material::Water || q->material == Material::Brine) req1Ok = true;
+                            } else if (q->material == Material::Oxygen) {
+                                req1Ok = true;
+                            }
                         }
                     }
                 }
@@ -762,6 +770,23 @@ void Simulation::updateAnimals() {
                     a.state = AnimalState::Fleeing;
                     fleeing = true;
                     break;
+                }
+            }
+
+            // 0.36.2 Animal Beacon (Attractor / Repulsor) steering when sparked pulses are active!
+            if (!fleeing && !beaconPulses_.empty()) {
+                for (const auto& bp : beaconPulses_) {
+                    const float bdx = bp.x - wx, bdy = bp.y - wy;
+                    const float bd2 = bdx * bdx + bdy * bdy;
+                    if (bd2 <= 60.0f * 60.0f && bd2 > 4.0f) {
+                        const float dot = bdx * tx + bdy * ty;
+                        if (std::abs(dot) > 0.2f) {
+                            a.facing = (bp.repel ? (dot < 0.0f) : (dot >= 0.0f)) ? 1 : -1;
+                            a.vx = tx * float(a.facing) * (bp.repel ? as.chaseSpeed : as.walkSpeed);
+                            a.vy = ty * float(a.facing) * (bp.repel ? as.chaseSpeed : as.walkSpeed);
+                        }
+                        break;
+                    }
                 }
             }
 
@@ -1669,7 +1694,8 @@ void Simulation::updateAnimals() {
             // Break off if target escaped far away, predator is full, or defender's attacker gave up / retreated!
             const bool attackerRetreated = (!as.huntsPrey &&
                 (animals_[targetIdx].giveUpCooldown > 0 || (animals_[targetIdx].combatTargetId == 0 && d2 > 8.0f * 8.0f)));
-            if (d2 > 38.0f * 38.0f || (as.huntsPrey && !hungry) || attackerRetreated) {
+            const float breakDist = (a.species == SpeciesId::Bear) ? 58.0f : 38.0f;
+            if (d2 > breakDist * breakDist || (as.huntsPrey && !hungry) || attackerRetreated) {
                 a.combatTargetId = 0;
                 a.huntAttempts = 0;
                 targetIdx = -1;
@@ -1707,6 +1733,12 @@ void Simulation::updateAnimals() {
                     vic.hurtFlashTimer = 14;
                     if (vic.hungerTimer <= 0) {
                         killAnimal(vic, "Hunted");
+                        // 0.37.3 Predator immediately gets a bite on a successful kill (plus the dropped Meat/Bone)!
+                        if (as.huntsPrey) {
+                            a.hungerTimer = std::min(maxH, a.hungerTimer + spec.metabolism.feedBonusTicks);
+                            a.hasFed = true;
+                            if (a.adult && a.excreteCredits < 4) ++a.excreteCredits;
+                        }
                         a.combatTargetId = 0;
                         a.huntAttempts = 0;
                     } else {
@@ -1733,11 +1765,14 @@ void Simulation::updateAnimals() {
                         }
                     }
                 }
-                // Predator give-up check: too many failed lunges or too wounded by retaliation!
-                if (as.huntsPrey && (a.huntAttempts >= 6 || a.hungerTimer < int(float(maxH) * 0.35f))) {
+                // 0.37.3 Predator give-up check: ONLY retreat if wounded by active retaliation, or after many
+                // failed lunges (never give up simply because the predator is hungry!).
+                const bool hurtByPrey = (vic.alive && vic.combatTargetId == a.id && a.hurtFlashTimer > 0 &&
+                                         a.hungerTimer < int(float(maxH) * 0.25f));
+                if (as.huntsPrey && (a.huntAttempts >= 12 || hurtByPrey)) {
                     a.combatTargetId = 0;
                     a.huntAttempts = 0;
-                    a.giveUpCooldown = 260;
+                    a.giveUpCooldown = 180;
                     a.facing = -a.facing;
                     a.state = AnimalState::Roaming;
                 }
@@ -1803,14 +1838,15 @@ void Simulation::updateAnimals() {
                 continue;
             }
 
-            // Seek nearest edible food on the ground/plants within 20 px
-            int bestD2 = 20 * 20 + 1;
+            // Seek nearest edible food on the ground/plants (wider scent radius for Bears!)
+            const int foodRad = (a.species == SpeciesId::Bear) ? 34 : 20;
+            int bestD2 = foodRad * foodRad + 1;
             float foodDot = 0.0f;
             bool foundFood = false;
-            for (int dy = -20; dy <= 20; dy += 2) {
-                for (int dx = -20; dx <= 20; dx += 2) {
+            for (int dy = -foodRad; dy <= foodRad; dy += 2) {
+                for (int dx = -foodRad; dx <= foodRad; dx += 2) {
                     const int d2 = dx * dx + dy * dy;
-                    if (d2 > 20 * 20 || d2 >= bestD2) continue;
+                    if (d2 > foodRad * foodRad || d2 >= bestD2) continue;
                     const int fx = iwx + dx, fy = iwy + dy;
                     if (!planetoid_.grid.inBounds(fx, fy)) continue;
                     const auto* fpq = particles_.get(planetoid_.grid.at(fx, fy));
@@ -1838,8 +1874,9 @@ void Simulation::updateAnimals() {
                 a.state = AnimalState::SeekingFood;
                 if (std::abs(foodDot) > 1.0f) a.facing = (foodDot > 0.0f) ? 1 : -1;
             } else if (as.huntsPrey && a.giveUpCooldown <= 0) {
-                // No carrion nearby -> hunt nearest smaller animal within 28 px!
-                float bestPreyD2 = 28.0f * 28.0f;
+                // No carrion nearby -> hunt nearest smaller animal (48 px for Bears, 28 px for Walruses)!
+                const float huntRad = (a.species == SpeciesId::Bear) ? 48.0f : 28.0f;
+                float bestPreyD2 = huntRad * huntRad;
                 std::uint32_t preyId = 0;
                 const int mySize = len * hgt;
                 for (const auto& prey : animals_) {
