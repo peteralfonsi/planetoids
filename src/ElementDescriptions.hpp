@@ -285,6 +285,8 @@ inline const char* elementDescription(sim::Material m) {
             return "Switch: Conduit-only gate; spark via fused Iron turns ON (green), fused Rust turns OFF (red), or Shift-click to toggle.";
 
         // --- Special ---
+        case sim::Material::Starstuff:
+            return "Starstuff: dense self-gravitating stellar plasma; absorbs matter as fuel (H->He->C->O->Si->Fe onion shells), sinks dark Iron ash to its core, goes Supernova at high Iron fraction, and decays to Cosmic Dust if left loose.";
         case sim::Material::Adamantite:
             return "Adamantite: immovable, indestructible pinned solid wall.";
         case sim::Material::Anar:

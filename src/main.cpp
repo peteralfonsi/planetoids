@@ -151,7 +151,7 @@ void drawStarfield(Texture2D clouds,const Camera2D& camera,int width,int height)
 int main() {
     SetTraceLogLevel(LOG_WARNING);
     SetConfigFlags(FLAG_WINDOW_RESIZABLE);
-    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.37.8");
+    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.38.1");
     SetExitKey(KEY_NULL);
     SetWindowMinSize(670, 604);
     SetTargetFPS(60);
@@ -1697,6 +1697,10 @@ int main() {
             } else if(hovered && hovered->lifeId != 0) {
                 const auto sp = sim::speciesSpec(static_cast<sim::SpeciesId>(hovered->lifeSpecies));
                 name = TextFormat("%s (%s)", sp.name, materialName(hovered->material));
+            } else if(hovered && hovered->material == sim::Material::Starstuff) {
+                if (const char* fn = sim::starFuelName(hovered->aux1)) {
+                    name = TextFormat("Starstuff (%s)", fn);
+                }
             } else if(hovered && hovered->material == sim::Material::Chronite) {
                 name = TextFormat("CHRONITE (%.6gx)", simulation.chroniteScaleOf(grid.at(wx, wy)));
             } else if(hovered && hovered->material == sim::Material::Strangelet) {

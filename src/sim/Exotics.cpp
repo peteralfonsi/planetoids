@@ -1669,5 +1669,555 @@ void Simulation::updateSingularities() {
     }
 }
 
+float Simulation::starstuffTargetTemp(int componentSize) {
+    if (componentSize <= 0) return 450.0f;
+    if (componentSize < 30) {
+        return 450.0f + 1050.0f * std::pow(float(componentSize) / 30.0f, 0.7f);
+    }
+    // Continuous stellar main-sequence curve:
+    //  30 px (tiny red-orange dwarf)  -> 1500 C
+    //  60 px (warm orange star)       -> 2350 C
+    //  90 px (golden-yellow star)     -> 3030 C
+    // 150 px (bright yellow-white)    -> 4260 C
+    // 260 px (crisp white star)       -> 6250 C
+    // 450+ px (blue-white giant)      -> 9100..9500 C
+    const float excess = float(componentSize - 30) / 30.0f;
+    return std::min(9500.0f, 1500.0f + 850.0f * std::pow(excess, 0.85f));
+}
+
+void Simulation::triggerSupernova(const std::vector<ParticleHandle>& starPixels) {
+    if (starPixels.empty()) return;
+    double sumX = 0.0, sumY = 0.0;
+    int aliveCount = 0;
+    struct StarPixelSnap {
+        ParticleHandle h;
+        int x, y;
+        int stage;
+    };
+    std::vector<StarPixelSnap> snaps;
+    snaps.reserve(starPixels.size());
+    for (ParticleHandle h : starPixels) {
+        const auto* p = particles_.get(h);
+        if (!p || !p->alive || p->material != Material::Starstuff) continue;
+        sumX += double(p->x());
+        sumY += double(p->y());
+        ++aliveCount;
+        snaps.push_back({h, p->x(), p->y(), p->aux1});
+    }
+    if (aliveCount == 0) return;
+    const float cx = float(sumX / aliveCount);
+    const float cy = float(sumY / aliveCount);
+    const int icx = int(std::lround(cx));
+    const int icy = int(std::lround(cy));
+
+    // 1. Massive shockwave pressure + dazzling blue-white flash + cosmic history record.
+    const float sizeScale = std::clamp(float(aliveCount) / 80.0f, 0.5f, 8.0f);
+    const float blastP = std::min(1400.0f, 420.0f + float(aliveCount) * 3.5f);
+    pressure_.addPressure(icx, icy, blastP);
+    for (int dy = -10; dy <= 10; dy += 2) {
+        for (int dx = -10; dx <= 10; dx += 2) {
+            if (dx == 0 && dy == 0) continue;
+            const float d = std::hypot(float(dx), float(dy));
+            if (d > 10.5f) continue;
+            const int px = icx + dx, py = icy + dy;
+            if (!planetoid_.grid.inBounds(px, py)) continue;
+            pressure_.addPressure(px, py, blastP * 0.55f);
+            pressure_.addVelocity(px, py, (float(dx) / d) * (95.0f + 22.0f * sizeScale),
+                                          (float(dy) / d) * (95.0f + 22.0f * sizeScale));
+        }
+    }
+    if (explosiveFlashes_.size() < 320) {
+        explosiveFlashes_.push_back({cx + 0.5f, cy + 0.5f, 0, 42,
+                                     std::min(220.0f, 75.0f + std::sqrt(float(aliveCount)) * 9.0f), 1});
+    }
+    recordHistory(exclusiveBodyAt(icx, icy), HistoryCategory::Cosmic, "supernova",
+                  "Supernova explosion!", cx, cy, 300, "Supernova explosions");
+
+    // 2. Apocalyptic radial burst of Gamma rays (+50% stronger!), X-rays, UV, visible flash,
+    //    and heavy Neutrons, emitted from the outer photosphere rim with a slightly slower primary
+    //    wavefront (~0.62x speed) so the blazing shell visibly sweeps across the system!
+    const float starRadius = std::sqrt(float(aliveCount) / std::numbers::pi_v<float>);
+    const float emitR = starRadius + 3.5f;
+    const int photonBurst = std::clamp(int(std::lround(2100.0f + float(aliveCount) * 27.0f)), 2100, 13500);
+    const float speed = std::max(4.0f, float(settings_.photonSpeed));
+    const float phase = float(rng_() % 360U) * 0.017453f;
+    const double gammaBaseWt = 1.70 + 0.45 * double(sizeScale);
+    for (int i = 0; i < photonBurst && photons_.size() < MaxPhotonPixels; ++i) {
+        const float ang = phase + (2.0f * std::numbers::pi_v<float> * float(i)) / float(photonBurst)
+                        + (float(int(rng_() % 11U) - 5) * 0.0008f);
+        const double ux = std::cos(ang), uy = std::sin(ang);
+        const int ex = int(std::lround(cx + ux * emitR));
+        const int ey = int(std::lround(cy + uy * emitR));
+        // Primary wavefront sweeps smoothly at ~0.58..0.72x photonSpeed so the expanding ring is dramatic & legible.
+        const double waveSpeed = double(speed) * (0.58 + 0.14 * (double(rng_() % 100U) / 100.0));
+        const double vx = ux * waveSpeed;
+        const double vy = uy * waveSpeed;
+        const unsigned roll = rng_() % 100U;
+        double wl = 220.0;
+        double wt = 24.0;
+        if (roll < 54U) {
+            // Fierce Gamma-ray wavefront (< 0.01 nm, white) — vaporizes nearby planets!
+            wl = 0.0045 + 0.0050 * (double(rng_() % 1000U) / 1000.0);
+            wt = gammaBaseWt;
+        } else if (roll < 80U) {
+            // Blinding X-ray shell (0.15..5.0 nm, neon green)
+            wl = 0.15 + 4.85 * (double(rng_() % 1000U) / 1000.0);
+            wt = 11.0 + 4.0 * double(sizeScale);
+        } else if (roll < 93U) {
+            // Intense UV (50..300 nm, magenta)
+            wl = 50.0 + 250.0 * (double(rng_() % 1000U) / 1000.0);
+            wt = 48.0 + 14.0 * double(sizeScale);
+        } else {
+            // Dazzling blue-white visible flash (420..560 nm)
+            wl = 420.0 + 140.0 * (double(rng_() % 1000U) / 1000.0);
+            wt = 64.0;
+        }
+        spawnPhoton(ex, ey, vx, vy, wl, wt);
+    }
+    const int neutronBurst = std::clamp(240 + aliveCount * 4, 240, 1400);
+    for (int i = 0; i < neutronBurst && photons_.size() < MaxPhotonPixels; ++i) {
+        const float ang = phase + 0.02f + (2.0f * std::numbers::pi_v<float> * float(i)) / float(neutronBurst);
+        const double ux = std::cos(ang), uy = std::sin(ang);
+        const int ex = int(std::lround(cx + ux * emitR));
+        const int ey = int(std::lround(cy + uy * emitR));
+        const double nSpeed = double(speed) * (0.52 + 0.16 * (double(rng_() % 100U) / 100.0));
+        const double vx = ux * nSpeed;
+        const double vy = uy * nSpeed;
+        int delta = int(rng_() % 19U) - 9;
+        if (delta == 0) delta = (rng_() & 1U) ? 1 : -1;
+        const int charges = 10 + int(rng_() % 15U);
+        spawnNeutron(ex, ey, vx, vy, delta, charges);
+    }
+
+    // 3. Nucleosynthesis ejecta: transform each Starstuff pixel into stage-biased elements
+    //    plus extra outward-flung ejecta pixels so mass is roughly conserved into an expanding nebula!
+    auto pickEjectaMat = [&](int stage) -> Material {
+        const unsigned r = rng_() % 100U;
+        switch (static_cast<StarFuel>(stage)) {
+            case StarFuel::Pure:
+            case StarFuel::Hydrogen:
+                if (r < 42U) return Material::Hydrogen;
+                if (r < 72U) return Material::Helium;
+                if (r < 86U) return Material::Oxygen;
+                if (r < 95U) return Material::Carbon;
+                return Material::Steam;
+            case StarFuel::Helium:
+            case StarFuel::Carbon:
+                if (r < 28U) return Material::Helium;
+                if (r < 56U) return Material::Carbon;
+                if (r < 76U) return Material::Oxygen;
+                if (r < 88U) return Material::Nitrogen;
+                if (r < 95U) return Material::Sulfur;
+                return Material::Methane;
+            case StarFuel::Oxygen:
+            case StarFuel::Silicon:
+                if (r < 16U) return Material::Oxygen;
+                if (r < 34U) return Material::GaseousRock;
+                if (r < 48U) return Material::GaseousQuartz;
+                if (r < 60U) return Material::GaseousSulfur;
+                if (r < 72U) return Material::GaseousIron;
+                if (r < 82U) return Material::GaseousMercury;
+                if (r < 90U) return Material::GaseousGallium;
+                if (r < 96U) return Material::MoltenPhosphor;
+                return Material::GaseousGold;
+            case StarFuel::Iron:
+            default:
+                // Exciting r-process heavy-element & exotic nucleosynthesis!
+                if (r < 18U) return Material::GaseousGold;
+                if (r < 34U) return Material::GaseousPlatinum;
+                if (r < 48U) return Material::GaseousPlutonium;
+                if (r < 60U) return Material::GaseousLead;
+                if (r < 70U) return Material::GaseousIron;
+                if (r < 78U) return Material::GaseousMercury;
+                if (r < 88U) return Material::GaseousGallium;
+                if (r < 90U) return Material::Iridium;
+                if (r < 92U) return Material::Osmium;
+                if (r < 95U) return Material::Calorite;
+                if (r < 98U) return Material::Bremsstrahlite;
+                return Material::Glitter;
+        }
+    };
+
+    const float starMassPerPx = defaultParticleMass(Material::Starstuff);
+    const int maxExtraTotal = std::min(700, aliveCount * 4);
+    int extraSpawned = 0;
+
+    // Sort star pixels from outer rim inward so homologous outward dispersal never self-blocks!
+    std::sort(snaps.begin(), snaps.end(), [&](const StarPixelSnap& a, const StarPixelSnap& b) {
+        const float da = (float(a.x) - cx) * (float(a.x) - cx) + (float(a.y) - cy) * (float(a.y) - cy);
+        const float db = (float(b.x) - cx) * (float(b.x) - cx) + (float(b.y) - cy) * (float(b.y) - cy);
+        return da > db;
+    });
+
+    for (const auto& s : snaps) {
+        auto* p = particles_.get(s.h);
+        if (!p || !p->alive || p->material != Material::Starstuff) continue;
+        float dx = float(s.x) - cx;
+        float dy = float(s.y) - cy;
+        float dist = std::hypot(dx, dy);
+        if (dist < 0.25f) {
+            const float a = float(rng_() % 360U) * 0.017453f;
+            dx = std::cos(a); dy = std::sin(a); dist = 1.0f;
+        }
+        const float ux = dx / dist, uy = dy / dist;
+        const Material primaryMat = pickEjectaMat(s.stage);
+        // Smooth radial escape velocity: gases coast via Gas.cpp ballistic velocity (0.985/tick decay
+        // -> 300-600+ px expanding supernova ring), while non-gas debris flies outward via advanceDebris!
+        const float ejSpeed = isGas(primaryMat)
+            ? (4.2f + float(rng_() % 22U) * 0.14f + std::min(3.0f, sizeScale * 0.5f))
+            : (2.8f + float(rng_() % 22U) * 0.12f + std::min(2.0f, sizeScale * 0.35f));
+        const float ejectTemp = 5400.0f + float(rng_() % 3800U);
+
+        planetoid_.grid.remove(*p, s.h);
+        int placeX = s.x, placeY = s.y;
+        const int expandBase = int(std::lround(dist * 2.4f + 5.0f));
+        for (int rOff = expandBase; rOff <= expandBase + 36; rOff += 2) {
+            const int tx = int(std::lround(cx + ux * float(rOff)));
+            const int ty = int(std::lround(cy + uy * float(rOff)));
+            if (planetoid_.grid.inBounds(tx, ty) && planetoid_.grid.at(tx, ty) == 0) {
+                placeX = tx; placeY = ty;
+                break;
+            }
+        }
+        p->material = primaryMat;
+        p->mass = defaultParticleMass(primaryMat);
+        p->body = 0; // Sever lineage from the destroyed star's GravityGrid so its name/body never survives!
+        p->aux0 = 0;
+        p->aux1 = 0;
+        p->countdown = 0;
+        p->temperature = std::min(MaxTemperature, ejectTemp);
+        p->carryX = p->carryY = p->motionX = p->motionY = 0.0f;
+        p->vx = ux * ejSpeed;
+        p->vy = uy * ejSpeed;
+        p->place(placeX, placeY, -1, nullptr);
+        if (isGas(primaryMat)) initGasState(*p);
+        if (!planetoid_.grid.insert(*p, s.h, -1)) {
+            particles_.destroy(s.h);
+            continue;
+        }
+        if (primaryMat == Material::Plutonium || primaryMat == Material::GaseousPlutonium) plutoniumHandles_.push_back(s.h);
+        else if (primaryMat == Material::Bremsstrahlite) {
+            p->countdown = 120 + int(rng_() % 180U);
+            p->aux0 = 50 + int(rng_() % 60U);
+            radioactiveHandles_.push_back(s.h);
+        }
+        planetoid_.grid.disturb(placeX, placeY, -1);
+        planetoid_.grid.markThermalDirty(placeX, placeY, -1);
+        scheduleUnfused(s.h, *p);
+
+        // Roughly conserve the dense Starstuff mass (34.0) by spawning extra outward-flung ejecta pixels
+        // across the expanding shock shell (heavier metals need 0 extra; lighter ones spawn 2-4).
+        float remMass = starMassPerPx - p->mass;
+        int extrasForThis = 0;
+        while (remMass > 2.0f && extrasForThis < 4 && extraSpawned < maxExtraTotal) {
+            const Material em = pickEjectaMat(s.stage);
+            const float emMass = defaultParticleMass(em);
+            const float spreadAng = std::atan2(uy, ux) + (float(int(rng_() % 61U) - 30) * 0.017453f);
+            bool placed = false;
+            for (int rOff = expandBase + 6; rOff <= expandBase + 46; rOff += 3) {
+                const int tx = int(std::lround(cx + std::cos(spreadAng) * float(rOff)));
+                const int ty = int(std::lround(cy + std::sin(spreadAng) * float(rOff)));
+                if (!planetoid_.grid.inBounds(tx, ty) || planetoid_.grid.at(tx, ty) != 0) continue;
+                if (spawn(em, tx, ty)) {
+                    const ParticleHandle eh = planetoid_.grid.at(tx, ty);
+                    if (auto* ep = particles_.get(eh)) {
+                        if (ep->owner != -1) planetoid_.grid.transfer(*ep, eh, -1);
+                        ep->body = 0;
+                        ep->temperature = std::min(MaxTemperature, 5000.0f + float(rng_() % 3800U));
+                        const float extraSpd = isGas(em)
+                            ? (4.8f + float(rng_() % 20U) * 0.14f + std::min(3.0f, sizeScale * 0.5f))
+                            : (3.2f + float(rng_() % 20U) * 0.12f + std::min(2.0f, sizeScale * 0.35f));
+                        ep->vx = std::cos(spreadAng) * extraSpd;
+                        ep->vy = std::sin(spreadAng) * extraSpd;
+                        planetoid_.grid.markThermalDirty(tx, ty, ep->owner);
+                        scheduleUnfused(eh, *ep);
+                    }
+                    ++extrasForThis;
+                    ++extraSpawned;
+                    placed = true;
+                    break;
+                }
+            }
+            if (!placed) break;
+            remMass -= std::max(4.0f, emMass);
+        }
+    }
+    // Zero out the exploding star's old GravityGrid immediately and sever body lineage
+    // on all particles that belonged to it so the destroyed star's gravity field & name NEVER survive!
+    std::vector<std::uint64_t> deadBodyIds;
+    for (auto& g : planetoid_.field.grids) {
+        if (g.natural() && std::hypot(float(g.center.x) - cx, float(g.center.y) - cy) < std::max(70.0f, starRadius * 3.0f)) {
+            g.rail.strength = 0.0f;
+            g.stop();
+            if (g.body != 0) deadBodyIds.push_back(g.body);
+        }
+    }
+    if (!deadBodyIds.empty()) {
+        for (auto& slot : particles_.slots()) {
+            if (!slot.alive || slot.body == 0) continue;
+            for (std::uint64_t bid : deadBodyIds) {
+                if (slot.body == bid) { slot.body = 0; break; }
+            }
+        }
+    }
+    ++thermalRevision_;
+    thermalActive_ = true;
+    ++visualRevision_;
+}
+
+void Simulation::updateStarstuff() {
+    if (starstuffHandles_.empty()) return;
+    const bool doBfs = ((tickCount_ & 15ULL) == 0ULL);
+    const bool doStep = ((tickCount_ & 3ULL) == 0ULL);
+    if (!doBfs && !doStep) return;
+
+    constexpr Cell Dirs4[4] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+    std::vector<std::vector<ParticleHandle>> pendingSupernovas;
+
+    if (doBfs) {
+        // Prune dead / transmuted entries once every 16 ticks.
+        std::erase_if(starstuffHandles_, [&](ParticleHandle h) {
+            const auto* p = particles_.get(h);
+            return !p || !p->alive || p->material != Material::Starstuff;
+        });
+        if (starstuffHandles_.empty()) return;
+
+        // Connected-component BFS over Starstuff pixels (8-connected) so un-accreted
+        // clouds or split fragments reflect their own component size, not gravicenter mass.
+        std::unordered_set<ParticleHandle> visited;
+        visited.reserve(starstuffHandles_.size() * 2U);
+        std::vector<ParticleHandle> queue;
+        queue.reserve(256);
+
+        for (ParticleHandle startH : starstuffHandles_) {
+            if (visited.count(startH)) continue;
+            const auto* sp = particles_.get(startH);
+            if (!sp || !sp->alive || sp->material != Material::Starstuff) continue;
+
+            queue.clear();
+            queue.push_back(startH);
+            visited.insert(startH);
+            for (std::size_t qi = 0; qi < queue.size(); ++qi) {
+                const auto* cp = particles_.get(queue[qi]);
+                if (!cp) continue;
+                const int cx = cp->x(), cy = cp->y();
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (dx == 0 && dy == 0) continue;
+                        const int nx = cx + dx, ny = cy + dy;
+                        if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                        const ParticleHandle nh = planetoid_.grid.at(nx, ny);
+                        if (!nh || visited.count(nh)) continue;
+                        const auto* np = particles_.get(nh);
+                        if (np && np->alive && np->material == Material::Starstuff) {
+                            visited.insert(nh);
+                            queue.push_back(nh);
+                        }
+                    }
+                }
+            }
+
+            const int totalPx = int(queue.size());
+            // Loose stray Starstuff (< 15 px) slowly decays into CosmicDust after ~900 ticks (~15 s),
+            // slow enough that pouring fresh Starstuff into a star never decays mid-stream!
+            if (totalPx < 15) {
+                for (ParticleHandle ch : queue) {
+                    auto* cp = particles_.get(ch);
+                    if (!cp || !cp->alive || cp->material != Material::Starstuff) continue;
+                    cp->countdown += 16;
+                    if (cp->countdown >= 900) {
+                        cp->material = Material::CosmicDust;
+                        cp->mass = defaultParticleMass(Material::CosmicDust);
+                        cp->aux0 = 1 + int(rng_() % 12600U);
+                        cp->aux1 = 0;
+                        cp->countdown = 0;
+                        radioactiveHandles_.push_back(ch);
+                        planetoid_.grid.layer(cp->owner).replace(cp->local.x, cp->local.y, ch, Material::CosmicDust);
+                        planetoid_.grid.disturb(cp->x(), cp->y(), cp->owner);
+                        ++visualRevision_;
+                    } else {
+                        cp->aux0 = int(std::lround(starstuffTargetTemp(totalPx)));
+                    }
+                }
+                continue;
+            }
+
+            // Compute weighted effective heat size (H=1.0 -> He=0.78 -> C=0.58 -> O=0.38 -> Si=0.18 -> Fe=0.0)
+            // and count Iron ash pixels for supernova collapse check.
+            float effSize = 0.0f;
+            int ironPx = 0;
+            for (ParticleHandle ch : queue) {
+                auto* cp = particles_.get(ch);
+                if (!cp || !cp->alive) continue;
+                cp->countdown = 0; // safely part of a star
+                effSize += starFuelHeatWeight(cp->aux1);
+                if (cp->aux1 == static_cast<int>(StarFuel::Iron)) ++ironPx;
+            }
+
+            // Core-collapse Supernova trigger: star >= 30 px and >= 35% dead Iron core (at least 12 Iron px)!
+            if (totalPx >= 30 && ironPx >= 12 && (float(ironPx) / float(totalPx)) >= 0.35f) {
+                pendingSupernovas.push_back(queue);
+                continue;
+            }
+
+            const float targetF = starstuffTargetTemp(int(std::lround(effSize)));
+            const int targetC = int(std::lround(targetF));
+
+            // Progressive stellar nucleosynthesis (H -> He -> C -> O -> Si -> Fe) at a medium-slow pace,
+            // faster in hotter stars and faster in the interior core than on the outer surface!
+            const float tempFactor = std::clamp((targetF - 1000.0f) / 3000.0f, 0.35f, 2.5f);
+            const float baseBurnProb = 0.012f * tempFactor; // ~1.2%..3% per 16 ticks (~500-1300 ticks/stage)
+            for (ParticleHandle ch : queue) {
+                auto* cp = particles_.get(ch);
+                if (!cp || !cp->alive) continue;
+                cp->aux0 = targetC;
+                if (cp->aux1 >= static_cast<int>(StarFuel::Hydrogen) &&
+                    cp->aux1 < static_cast<int>(StarFuel::Iron)) {
+                    // Interior pixels (4 cardinal Starstuff neighbors) fuse ~2x faster than surface pixels.
+                    int starNeighbors = 0;
+                    const int px = cp->x(), py = cp->y();
+                    for (Cell d : Dirs4) {
+                        const int nx = px + d.x, ny = py + d.y;
+                        if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                        if (const auto* nq = particles_.get(planetoid_.grid.at(nx, ny));
+                            nq && nq->material == Material::Starstuff) ++starNeighbors;
+                    }
+                    const float coreMult = (starNeighbors == 4) ? 1.8f : 0.65f;
+                    const unsigned thresh = static_cast<unsigned>(std::clamp(baseBurnProb * coreMult * 10000.0f, 1.0f, 9500.0f));
+                    if ((rng_() % 10000U) < thresh) {
+                        cp->aux1 += 1;
+                        ++visualRevision_;
+                    }
+                }
+            }
+        }
+    }
+
+    // Detonate any stars whose Iron core exceeded the collapse threshold!
+    for (const auto& starPx : pendingSupernovas) {
+        triggerSupernova(starPx);
+    }
+
+    if (doStep) {
+        bool anyHeated = false;
+        const std::size_t count = starstuffHandles_.size();
+        for (std::size_t i = 0; i < count; ++i) {
+            const ParticleHandle h = starstuffHandles_[i];
+            auto* p = particles_.get(h);
+            if (!p || !p->alive || p->material != Material::Starstuff) continue;
+
+            // 1. Smooth thermal relaxation toward connected-component target temperature.
+            const float target = (p->aux0 > 0) ? float(p->aux0) : 1500.0f;
+            const float diff = target - p->temperature;
+            if (std::abs(diff) > 1.5f) {
+                p->temperature = std::clamp(p->temperature + diff * 0.14f, MinTemperature, MaxTemperature);
+                planetoid_.grid.markThermalDirty(p->x(), p->y(), p->owner);
+                anyHeated = true;
+            }
+
+            // 2. Surface accretion / stoking: adjacent non-Starstuff matter is absorbed and
+            //    converted into Starstuff (<fuel>) at ~1:4 for gases (1:3 liquids, 1:2 rocks/powders, 3:4 metals).
+            const int px = p->x(), py = p->y();
+            for (Cell d : Dirs4) {
+                const int nx = px + d.x, ny = py + d.y;
+                if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                const ParticleHandle nh = planetoid_.grid.at(nx, ny);
+                if (!nh) continue;
+                auto* q = particles_.get(nh);
+                if (!q || !q->alive || q->material == Material::Starstuff) continue;
+                if (isSolid(q->material) || q->material == Material::BlackHole ||
+                    q->material == Material::WhiteHole || q->material == Material::VacuumSeed ||
+                    q->material == Material::Strangelet || q->material == Material::Chronite ||
+                    q->material == Material::Lightning || isAntimatter(q->material)) continue;
+
+                // Gentle per-4-tick uptake chance so fuel streams smoothly into the star surface
+                if ((rng_() % 100U) >= 45U) continue;
+                const Material qMat = q->material;
+                const StarFuel fuel = materialToStarFuel(qMat);
+                unsigned convertPct = 25U; // 1:4 default for gases (Hydrogen, Helium, Oxygen, etc.)
+                if (qMat == Material::CosmicDust) convertPct = 50U;
+                else if (isGas(qMat)) convertPct = 25U;
+                else if (isLiquid(qMat)) convertPct = (properties(qMat).density >= 3.0f) ? 65U : 35U;
+                else convertPct = (properties(qMat).density >= 3.0f) ? 75U : 50U;
+
+                if (q->lifeId != 0) detachFromOrganism(nh, *q);
+                if (q->membraneId != 0) detachFromMembrane(nh, *q);
+                if (q->solidGroup != 0) detachFromSolidGroup(nh, *q);
+
+                if ((rng_() % 100U) < convertPct) {
+                    q->material = Material::Starstuff;
+                    q->mass = defaultParticleMass(Material::Starstuff);
+                    q->aux0 = p->aux0;
+                    q->aux1 = static_cast<int>(fuel);
+                    q->countdown = 0;
+                    q->temperature = p->temperature;
+                    q->compressed = false;
+                    planetoid_.grid.layer(q->owner).replace(q->local.x, q->local.y, nh, Material::Starstuff);
+                    planetoid_.grid.disturb(nx, ny, q->owner);
+                    planetoid_.grid.markThermalDirty(nx, ny, q->owner);
+                    starstuffHandles_.push_back(nh);
+                    ++visualRevision_;
+                } else {
+                    eraseAt(nx, ny);
+                }
+                break; // at most 1 neighbor absorbed per star pixel per 4 ticks
+            }
+
+            // 3. Liquid-like circular onion-shell stratification:
+            //    Check all 8 neighbors and flow into whichever lighter-shell Starstuff neighbor
+            //    has the strictly smallest radial distance r^2 to the star's center, flattening
+            //    any bumps into smooth concentric round liquid shells (Iron core -> Si -> O -> C -> He -> H)!
+            const int myRank = starFuelShellRank(p->aux1);
+            if (myRank > 1) {
+                float cx = 0.0f, cy = 0.0f;
+                bool hasCenter = false;
+                if (p->owner >= 0 && p->owner < int(planetoid_.field.grids.size())) {
+                    const auto& g = planetoid_.field.grids[static_cast<std::size_t>(p->owner)];
+                    cx = g.position().x;
+                    cy = g.position().y;
+                    hasCenter = true;
+                } else {
+                    const FieldSample g = gravityAt(float(px) + 0.5f, float(py) + 0.5f);
+                    if (g.strength > 0.01f) {
+                        const float gm = std::max(1e-4f, std::hypot(g.x, g.y));
+                        cx = float(px) + (g.x / gm) * 8.0f;
+                        cy = float(py) + (g.y / gm) * 8.0f;
+                        hasCenter = true;
+                    }
+                }
+                if (hasCenter) {
+                    const float myR2 = (float(px) - cx) * (float(px) - cx) + (float(py) - cy) * (float(py) - cy);
+                    float bestR2 = myR2 - 0.05f;
+                    ParticleHandle bestH = 0;
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            if (dx == 0 && dy == 0) continue;
+                            const int tx = px + dx, ty = py + dy;
+                            if (!planetoid_.grid.inBounds(tx, ty)) continue;
+                            const ParticleHandle th = planetoid_.grid.at(tx, ty);
+                            if (!th || th == h) continue;
+                            const auto* tq = particles_.get(th);
+                            if (!tq || !tq->alive || tq->material != Material::Starstuff) continue;
+                            if (starFuelShellRank(tq->aux1) >= myRank) continue;
+                            const float r2 = (float(tx) - cx) * (float(tx) - cx) + (float(ty) - cy) * (float(ty) - cy);
+                            if (r2 < bestR2) {
+                                bestR2 = r2;
+                                bestH = th;
+                            }
+                        }
+                    }
+                    if (bestH) {
+                        swapParticles(h, bestH);
+                        ++visualRevision_;
+                    }
+                }
+            }
+        }
+        if (anyHeated) {
+            ++thermalRevision_;
+            thermalActive_ = true;
+        }
+    }
+}
 
 } // namespace sim

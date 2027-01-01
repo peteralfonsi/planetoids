@@ -432,6 +432,7 @@ void Simulation::updateSources() {
         for (auto it = old.begin(); it != old.end(); ) {
             const auto id = it->first;
             const auto* g = it->second;
+            if (g->rail.strength <= 0.0f) { ++it; continue; } // explicitly destroyed (e.g. supernova)
             const float inner = g->inner();
             Moment retained;
             for (std::size_t idx = 0; idx < slots.size(); ++idx) {

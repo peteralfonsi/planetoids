@@ -202,6 +202,57 @@ struct ChunkImage {
                     color.r = static_cast<unsigned char>(std::min(255, int(color.r) + 28));
                     color.g = static_cast<unsigned char>(std::min(255, int(color.g) + 42));
                     color.b = static_cast<unsigned char>(std::min(255, int(color.b) + 55));
+                } else if (p->material == sim::Material::Starstuff) {
+                    const int v = int(p->visualSeed & 15U) - 8;
+                    if (p->aux1 == static_cast<int>(sim::StarFuel::Iron)) {
+                        // Dead Iron-core ash: dark charcoal-crimson with faint smoldering ember flicker
+                        const float smolder = 0.5f + 0.5f * std::sin(float(frame) * 0.08f + float(p->visualSeed % 29U) * 0.5f);
+                        color = {
+                            static_cast<unsigned char>(std::clamp(58 + v / 2 + int(std::lround(18.f * smolder)), 0, 255)),
+                            static_cast<unsigned char>(std::clamp(26 + v / 3 + int(std::lround(6.f * smolder)), 0, 255)),
+                            static_cast<unsigned char>(std::clamp(30 + v / 3, 0, 255)),
+                            255
+                        };
+                    } else {
+                        // Temperature-driven stellar color ramp: red -> orange -> yellow -> white -> blue-white,
+                        // with sparse Neutronium-style brighter flare pulses & subtle darkening on heavier shells!
+                        struct Stop { float t; float r, g, b; };
+                        static constexpr Stop Stops[] = {
+                            {  900.f, 196.f,  44.f,  26.f}, // dim red ember
+                            { 1800.f, 244.f,  94.f,  34.f}, // red-orange dwarf
+                            { 3200.f, 252.f, 168.f,  52.f}, // orange-amber
+                            { 4800.f, 255.f, 232.f, 118.f}, // golden yellow
+                            { 6500.f, 252.f, 250.f, 238.f}, // solar white
+                            { 8500.f, 178.f, 218.f, 255.f}  // blue-white giant
+                        };
+                        const float tc = p->temperature;
+                        float br = Stops[0].r, bg = Stops[0].g, bb = Stops[0].b;
+                        if (tc >= Stops[5].t) {
+                            br = Stops[5].r; bg = Stops[5].g; bb = Stops[5].b;
+                        } else if (tc > Stops[0].t) {
+                            for (int si = 0; si < 5; ++si) {
+                                if (tc <= Stops[si + 1].t) {
+                                    const float u = (tc - Stops[si].t) / (Stops[si + 1].t - Stops[si].t);
+                                    br = Stops[si].r + (Stops[si + 1].r - Stops[si].r) * u;
+                                    bg = Stops[si].g + (Stops[si + 1].g - Stops[si].g) * u;
+                                    bb = Stops[si].b + (Stops[si + 1].b - Stops[si].b) * u;
+                                    break;
+                                }
+                            }
+                        }
+                        // Slight dimming for heavier inner shells (C/O/Si) so onion layers are subtly visible
+                        const float shellDim = (p->aux1 >= 3) ? (1.0f - 0.08f * float(p->aux1 - 2)) : 1.0f;
+                        br *= shellDim; bg *= shellDim; bb *= shellDim;
+                        const float wave = std::sin(float(frame) * 0.065f + float(p->visualSeed % 47U) * 0.42f);
+                        const float flare = (wave > 0.72f) ? ((wave - 0.72f) / 0.28f) : 0.0f;
+                        const float lift = 0.62f * flare;
+                        color = {
+                            static_cast<unsigned char>(std::clamp(int(std::lround(br + (255.f - br) * lift)) + v / 2, 0, 255)),
+                            static_cast<unsigned char>(std::clamp(int(std::lround(bg + (255.f - bg) * lift)) + v / 2, 0, 255)),
+                            static_cast<unsigned char>(std::clamp(int(std::lround(bb + (255.f - bb) * lift)) + v / 2, 0, 255)),
+                            255
+                        };
+                    }
                 }
             }
             if (showLife) {
@@ -238,7 +289,7 @@ struct ChunkImage {
                 }
                 color.a = 255;
             }
-            if(showIncandescent && !temperature && !showLife && p->material!=sim::Material::Fire) color=blackbodyTint(color,p->temperature);
+            if(showIncandescent && !temperature && !showLife && p->material!=sim::Material::Fire && p->material!=sim::Material::Starstuff) color=blackbodyTint(color,p->temperature);
             if (!temperature && !showLife && p->sparkStrength > 0.0f) {
                 const float f = std::clamp(p->sparkStrength / 100.0f, 0.25f, 1.0f);
                 const float blend = 0.35f + 0.58f * f;
@@ -249,7 +300,7 @@ struct ChunkImage {
             }
             const int at = (y-r.y+1)*Width + x-r.x+1;
             pixels[at+Side] = color;
-            animated |= (p->sparkStrength > 0.0f) || p->material == sim::Material::Switch || (p->material == sim::Material::Platinum && p->aux1 > 0) || p->material == sim::Material::Adamantite || p->material == sim::Material::Quartz || p->material == sim::Material::Glass || p->material == sim::Material::Obsidian || p->material == sim::Material::Iridium || p->material == sim::Material::Osmium || p->material == sim::Material::Fire || p->material == sim::Material::Plasma || p->material == sim::Material::Nova || p->material == sim::Material::Frost || p->material == sim::Material::Gallium || p->material == sim::Material::Calorite || p->material == sim::Material::Brimstone || p->material == sim::Material::Dest || p->material == sim::Material::ChaffBomb || p->material == sim::Material::Chaff || p->material == sim::Material::Flashbang || p->material == sim::Material::Chronite || p->material == sim::Material::CosmicDust || p->material == sim::Material::Strangelet || sim::isAntimatter(p->material);
+            animated |= (p->sparkStrength > 0.0f) || p->material == sim::Material::Switch || p->material == sim::Material::Starstuff || (p->material == sim::Material::Platinum && p->aux1 > 0) || p->material == sim::Material::Adamantite || p->material == sim::Material::Quartz || p->material == sim::Material::Glass || p->material == sim::Material::Obsidian || p->material == sim::Material::Iridium || p->material == sim::Material::Osmium || p->material == sim::Material::Fire || p->material == sim::Material::Plasma || p->material == sim::Material::Nova || p->material == sim::Material::Frost || p->material == sim::Material::Gallium || p->material == sim::Material::Calorite || p->material == sim::Material::Brimstone || p->material == sim::Material::Dest || p->material == sim::Material::ChaffBomb || p->material == sim::Material::Chaff || p->material == sim::Material::Flashbang || p->material == sim::Material::Chronite || p->material == sim::Material::CosmicDust || p->material == sim::Material::Strangelet || sim::isAntimatter(p->material);
             if (!sim::isLiquidLike(*p)) return;
             liquid = true;
             liquidAnimated |= (accents > 0) || ((p->visualSeed % 5) == 0);

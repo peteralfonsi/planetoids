@@ -161,6 +161,14 @@ inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsign
                        std::clamp(185 + v / 2 + int(std::lround(65.f * pulse)), 0, 255),
                        std::clamp(242 + v / 3 + int(std::lround(13.f * pulse)), 0, 255));
         }
+        case sim::Material::Starstuff: {
+            // Stellar plasma tile preview (warm orange-gold with sparse bright flare pulses).
+            const float wave = std::sin(float(frame) * 0.065f + float(x % 47U) * 0.42f);
+            const float flare = (wave > 0.72f) ? ((wave - 0.72f) / 0.28f) : 0.0f;
+            return rgb(std::clamp(248 + v / 3 + int(std::lround(7.f * flare)), 0, 255),
+                       std::clamp(178 + v / 2 + int(std::lround(74.f * flare)), 0, 255),
+                       std::clamp(58 + v / 2 + int(std::lround(165.f * flare)), 0, 255));
+        }
         case sim::Material::Lightning: {
             // Blinding electric white-blue arc with rapid crackle flicker!
             const bool crackle = ((x + frame * 13U) % 5U) < 3U;
@@ -854,6 +862,7 @@ constexpr Element Elements[] = {
     {sim::Material::Repeater, Electronics, "REPEATER"},       // 110
     {sim::Material::Sanctuary, Electronics, "SANCTUARY"},     // 111
     {sim::Material::Switch, Electronics, "SWITCH"},           // 112
+    {sim::Material::Starstuff, Radioactive, "STARSTUFF"},     // 113
     // Seeds & Spores (negative IDs — numbers hidden in dispenser UI)
     {sim::Material::GrassSeed, Seeds, "GRASS SEED"},
     {sim::Material::TreeSeed, Seeds, "TREE SEED"},
@@ -1429,7 +1438,7 @@ public:
         DrawLine(Sidebar - 1, 0, Sidebar - 1, h, PanelEdge);
         DrawLine(Sidebar, h - Strip, w, h - Strip, PanelEdge);
         label("PLANETOIDS", 16, 14, TextMain, 26);
-        label("0.37.8", 148, 19, Accent, 18);
+        label("0.38.1", 148, 19, Accent, 18);
         label("PALETTE", 16, 51, TextMuted);
         for (int i = 0; i < int(selected.size()); ++i) {
             auto rect = tab(i);
@@ -1521,7 +1530,7 @@ public:
             if (e.category != category) continue;
             if (category == Radioactive && (slot == 1 || slot == 6)) ++slot;
             if (category == Electronics && slot == 0) ++slot;
-            if ((e.material == sim::Material::Adamantite || e.material == sim::Material::Quartz || e.material == sim::Material::Glass || e.material == sim::Material::Obsidian || e.material == sim::Material::Iridium || e.material == sim::Material::Osmium || e.material == sim::Material::Nova || e.material == sim::Material::Quake || e.material == sim::Material::Thermite || e.material == sim::Material::Frost || e.material == sim::Material::Gallium || e.material == sim::Material::Calorite || e.material == sim::Material::Brimstone || e.material == sim::Material::Dest || e.material == sim::Material::ChaffBomb || e.material == sim::Material::Chaff || e.material == sim::Material::Flashbang || e.material == sim::Material::Plutonium || e.material == sim::Material::Neutronium || e.material == sim::Material::Lightning || e.material == sim::Material::TeslaCoil || e.material == sim::Material::Phosphor || e.material == sim::Material::Mirror || e.material == sim::Material::Soap || e.material == sim::Material::Chronite || e.material == sim::Material::CosmicDust || e.material == sim::Material::Strangelet || sim::isAntimatter(e.material) || e.material == sim::Material::VacuumSeed) && frame != lastFrame) refresh(i, frame);
+            if ((e.material == sim::Material::Adamantite || e.material == sim::Material::Quartz || e.material == sim::Material::Glass || e.material == sim::Material::Obsidian || e.material == sim::Material::Iridium || e.material == sim::Material::Osmium || e.material == sim::Material::Nova || e.material == sim::Material::Quake || e.material == sim::Material::Thermite || e.material == sim::Material::Frost || e.material == sim::Material::Gallium || e.material == sim::Material::Calorite || e.material == sim::Material::Brimstone || e.material == sim::Material::Dest || e.material == sim::Material::ChaffBomb || e.material == sim::Material::Chaff || e.material == sim::Material::Flashbang || e.material == sim::Material::Plutonium || e.material == sim::Material::Neutronium || e.material == sim::Material::Starstuff || e.material == sim::Material::Lightning || e.material == sim::Material::TeslaCoil || e.material == sim::Material::Phosphor || e.material == sim::Material::Mirror || e.material == sim::Material::Soap || e.material == sim::Material::Chronite || e.material == sim::Material::CosmicDust || e.material == sim::Material::Strangelet || sim::isAntimatter(e.material) || e.material == sim::Material::VacuumSeed) && frame != lastFrame) refresh(i, frame);
             const Rectangle r = tile(slot++, h);
             const int x = int(r.x), y = int(r.y);
             DrawTextureEx(tiles[i], {r.x, r.y}, 0, 2, WHITE);

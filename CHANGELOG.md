@@ -1,5 +1,20 @@
 # Planetoids changelog
 
+## 0.38 Stars & Stellar Physics
+
+### 0.38.1
+- **Stellar Fueling, Onion-Shell Nucleosynthesis & Supernova** (`src/Types.hpp`, `src/sim/Exotics.cpp`, `src/ChunkRenderer.hpp`, `src/main.cpp`, `src/ElementDescriptions.hpp`):
+  - Feeding matter onto a `Starstuff` star absorbs and converts it into a fuel-tagged variant (`Starstuff (Hydrogen)`, `Starstuff (Helium)`, `Starstuff (Carbon)`, `Starstuff (Oxygen)`, `Starstuff (Silicon)`, `Starstuff (Iron)`) displayed in the hoverover readout (~1:4 conversion for gases, ~1:3 liquids, ~1:2 rocks/powders, ~3:4 heavy metals).
+  - Fueled pixels progressively fuse along `Hydrogen → Helium → Carbon → Oxygen → Silicon → Iron` (faster in hotter stars and interior cores), contributing progressively less heat weight (`1.00 → 0.78 → 0.58 → 0.38 → 0.18 → 0.00`) while sinking into concentric onion-shell density layers with a visually dark charcoal-crimson `Starstuff (Iron)` core.
+  - **Core-Collapse Supernova**: when a star (`≥ 30 px`) reaches `≥ 35%` `Starstuff (Iron)` core ash, it violently detonates with a shockwave, dazzling flash, radial burst of Gamma rays, X-rays, UV, visible light, and Neutrons, and roughly mass-conserving hot ejecta biased by shell stage (up to `Gold`, `Lead`, `Platinum`, `Iridium`, `Osmium`, and `Plutonium` from the Iron core).
+  - **Cosmic Dust Recycling**: loose stray `Starstuff` (`< 15 px`) decays into `CosmicDust` after ~900 ticks (slow enough not to interrupt pouring), while `CosmicDust` falling onto a star converts back into regular `Starstuff`.
+
+### 0.38.0
+- **Starstuff & Orbiting Micro-Stars** (`src/Types.hpp`, `src/sim/Exotics.cpp`, `src/ChunkRenderer.hpp`, `src/Palette.hpp`, `src/ElementDescriptions.hpp`, `src/Planetoids.cpp`):
+  - Added `Starstuff` (in **Radioactive**), a dense (`34.0`) non-boiling liquid stellar plasma that naturally settles into circular micro-stars (`~30 px` = `~1020` mass, right at the gravicenter formation threshold).
+  - Connected-component BFS (`updateStarstuff()`) continuously scales each star's equilibrium temperature by its connected pixel count (not gravicenter), spanning red-orange dwarfs (`30 px → 1500 °C`), orange-yellow suns (`60–90 px → 2350–3030 °C`), crisp white stars (`260 px → 6250 °C`), and blue-white giants (`450+ px → 9100–9500 °C`), with temperature-driven color ramping and sparse Neutronium-style flare pulsation.
+  - Updated the **Ecosystems** scenario so ~80% of tree/grass-based (and Daisy) worlds spawn an orbiting micro-star (median `~66 px / 2500 °C`, right-skewed tail up to `~115 px / 3570 °C`, placed farther out at `520–685 px` without competing normal moons) verified over 50,000 ticks for orbital stability, gentle thermal equilibrium (`22–26 °C`), and healthy Tree/Grass starlight banks.
+
 ## 0.37 Mechanisms, Biosphere & Performance
 
 ### 0.37.8

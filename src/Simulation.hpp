@@ -145,6 +145,7 @@ public:
     void seedOrbit();
     void stopTool(Vec2 cursor, int radius);
     bool orbit(GravityGrid& moon, GravityGrid& primary);
+    static float starstuffTargetTemp(int componentSize);
     Vec2 debrisAcceleration(float x,float y,int* dominant=nullptr) const;
     void clearSpace();
     bool selfGravity() const { return natural_; }
@@ -550,6 +551,7 @@ private:
     std::vector<ParticleHandle> brimstoneHandles_;
     std::vector<ParticleHandle> plutoniumHandles_;
     std::vector<ParticleHandle> neutroniumHandles_;
+    std::vector<ParticleHandle> starstuffHandles_;
     std::vector<ParticleHandle> lightningHandles_;
     std::vector<LightningBolt>  lightningBolts_;
     std::vector<ParticleHandle> activeSparkHandles_;
@@ -586,6 +588,8 @@ private:
     int  sampleWeightedNeutronDelta(int maxRange);
     bool decayNeutronium(ParticleHandle h);
     void updateNeutronium();
+    void updateStarstuff();
+    void triggerSupernova(const std::vector<ParticleHandle>& starPixels);
     void updateLightning();
     void updateSparks();
     bool triggerExplosiveBySpark(ParticleHandle handle, Particle& particle);

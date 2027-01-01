@@ -45,7 +45,7 @@ enum class Material : std::int16_t {
     Conduit=99, TeslaCoil=100, Battery=101,
     Electrode=102, PressurePlate=103, Beacon=104, Emitter=105, SolarCell=106,
     TempSensor=107, Peltier=108, Thruster=109, Repeater=110,
-    Sanctuary=111, Switch=112,
+    Sanctuary=111, Switch=112, Starstuff=113,
     FrozenOil=-1, MoltenIron=-2, MoltenGold=-3, MoltenGlass=-4,
     MoltenPumice=-5, MoltenQuartz=-6, MoltenAnar=-7, MoltenCarbon=-8,
     MoltenSlurry=-9, MoltenClay=-10, MoltenGrail=-11,
@@ -84,13 +84,159 @@ inline constexpr int PhotonElementId = 24;
 inline constexpr int NeutronElementId = 78;
 inline constexpr int SparkElementId = 98;
 // Exclusive upper bound (max positive Material ID + 1) so MaterialCount + (-MinMaterialId) covers all IDs.
-inline constexpr int MaterialCount = 113;
-static_assert(static_cast<int>(Material::Switch) < MaterialCount,
+inline constexpr int MaterialCount = 114;
+static_assert(static_cast<int>(Material::Starstuff) < MaterialCount,
               "MaterialCount must be strictly greater than the highest positive Material ID");
 inline constexpr int MinMaterialId = -93;
 inline constexpr int materialId(Material m) { return static_cast<int>(m); }
 inline constexpr bool isPlutonium(Material m) {
     return m == Material::Plutonium || m == Material::MoltenPlutonium || m == Material::GaseousPlutonium;
+}
+
+// Stellar nucleosynthesis fuel stages stored in Particle::aux1 for Material::Starstuff.
+enum class StarFuel : std::uint8_t {
+    Pure     = 0, // Default dispensed/worldgen Starstuff (does not fuse to Iron on its own)
+    Hydrogen = 1,
+    Helium   = 2,
+    Carbon   = 3,
+    Oxygen   = 4,
+    Silicon  = 5,
+    Iron     = 6  // Dead iron ash: visually dark, sinks to core, triggers supernova when core fraction is high
+};
+
+inline constexpr const char* starFuelName(int stage) {
+    switch (static_cast<StarFuel>(stage)) {
+        case StarFuel::Hydrogen: return "Hydrogen";
+        case StarFuel::Helium:   return "Helium";
+        case StarFuel::Carbon:   return "Carbon";
+        case StarFuel::Oxygen:   return "Oxygen";
+        case StarFuel::Silicon:  return "Silicon";
+        case StarFuel::Iron:     return "Iron";
+        default:                 return nullptr;
+    }
+}
+
+// Progressive heat-size weight for each stellar fuel stage (Hydrogen burns hottest; Iron produces no heat).
+inline constexpr float starFuelHeatWeight(int stage) {
+    switch (static_cast<StarFuel>(stage)) {
+        case StarFuel::Pure:     return 1.00f;
+        case StarFuel::Hydrogen: return 1.00f;
+        case StarFuel::Helium:   return 0.78f;
+        case StarFuel::Carbon:   return 0.58f;
+        case StarFuel::Oxygen:   return 0.38f;
+        case StarFuel::Silicon:  return 0.18f;
+        case StarFuel::Iron:     return 0.00f;
+        default:                 return 1.00f;
+    }
+}
+
+// Concentric onion-shell sinking rank (higher sinks deeper toward the stellar core).
+inline constexpr int starFuelShellRank(int stage) {
+    switch (static_cast<StarFuel>(stage)) {
+        case StarFuel::Pure:     return 1;
+        case StarFuel::Hydrogen: return 1;
+        case StarFuel::Helium:   return 2;
+        case StarFuel::Carbon:   return 3;
+        case StarFuel::Oxygen:   return 4;
+        case StarFuel::Silicon:  return 5;
+        case StarFuel::Iron:     return 6;
+        default:                 return 1;
+    }
+}
+
+// Maps any ordinary matter falling onto a Starstuff surface to its stellar fuel stage.
+inline constexpr StarFuel materialToStarFuel(Material m) {
+    switch (m) {
+        case Material::CosmicDust:
+            return StarFuel::Pure;
+        case Material::Hydrogen:
+        case Material::LiquidHydrogen:
+        case Material::SolidHydrogen:
+            return StarFuel::Hydrogen;
+        case Material::Helium:
+        case Material::LiquidHelium:
+        case Material::SolidHelium:
+            return StarFuel::Helium;
+        case Material::Carbon:
+        case Material::MoltenCarbon:
+        case Material::GaseousCarbon:
+        case Material::Soot:
+        case Material::Smoke:
+        case Material::Methane:
+        case Material::LiquidMethane:
+        case Material::SolidMethane:
+        case Material::Oil:
+        case Material::FrozenOil:
+        case Material::GaseousOil:
+        case Material::Ethanol:
+        case Material::FrozenEthanol:
+        case Material::GaseousEthanol:
+        case Material::CO2:
+        case Material::LiquidCO2:
+        case Material::DryIce:
+        case Material::Wood:
+        case Material::Leaf:
+        case Material::FlowerPetal:
+        case Material::BlackPetal:
+        case Material::WhitePetal:
+        case Material::Fungus:
+        case Material::Rot:
+        case Material::Soil:
+        case Material::Plastic:
+        case Material::Soap:
+        case Material::GaseousSoap:
+        case Material::Glue:
+        case Material::FrozenGlue:
+        case Material::Spaghetti:
+        case Material::Meat:
+        case Material::Bone:
+        case Material::Sponge:
+            return StarFuel::Carbon;
+        case Material::Oxygen:
+        case Material::LiquidOxygen:
+        case Material::SolidOxygen:
+        case Material::Water:
+        case Material::Ice:
+        case Material::Steam:
+        case Material::Fog:
+        case Material::Nitrogen:
+        case Material::LiquidNitrogen:
+        case Material::SolidNitrogen:
+        case Material::Ammonia:
+        case Material::LiquidAmmonia:
+        case Material::SolidAmmonia:
+            return StarFuel::Oxygen;
+        case Material::Sand:
+        case Material::Sandstone:
+        case Material::Glass:
+        case Material::MoltenGlass:
+        case Material::GaseousGlass:
+        case Material::Quartz:
+        case Material::MoltenQuartz:
+        case Material::GaseousQuartz:
+        case Material::Basalt:
+        case Material::Granite:
+        case Material::Olivine:
+        case Material::Obsidian:
+        case Material::Lava:
+        case Material::GaseousRock:
+        case Material::Pumice:
+        case Material::MoltenPumice:
+        case Material::GaseousPumice:
+        case Material::Clay:
+        case Material::MoltenClay:
+        case Material::GaseousClay:
+        case Material::Slurry:
+        case Material::MoltenSlurry:
+        case Material::GaseousSlurry:
+        case Material::Limestone:
+        case Material::Mirror:
+        case Material::MoltenMirror:
+            return StarFuel::Silicon;
+        default:
+            // Metals, exotics, salts, sulfur, electronics, etc. -> heavy Iron ash
+            return StarFuel::Iron;
+    }
 }
 inline constexpr bool isFuseableExplosive(Material m) {
     return m == Material::Dest || m == Material::Fireworks ||
@@ -109,6 +255,7 @@ inline constexpr bool isHazardElement(Material m) {
            m == Material::Calorite || m == Material::Brimstone ||
            isPlutonium(m) || m == Material::Neutronium ||
            m == Material::Chronite || m == Material::Strangelet ||
+           m == Material::Starstuff ||
            isAntimatter(m);
 }
 inline constexpr const char* hazardElementName(Material m) {
@@ -120,6 +267,7 @@ inline constexpr const char* hazardElementName(Material m) {
     if (m == Material::Neutronium)     return "Neutronium";
     if (m == Material::Chronite)       return "Chronite";
     if (m == Material::Strangelet)     return "Strangelet";
+    if (m == Material::Starstuff)      return "Starstuff";
     if (isAntimatter(m))               return "Antimatter";
     return "Hazard";
 }
@@ -165,7 +313,7 @@ inline constexpr bool isLiquid(Material material) {
         material == Material::Mercury || material == Material::Brine ||
         material == Material::Ethanol ||
         material == Material::MoltenSalt || material == Material::MoltenPhosphor ||
-        material == Material::MoltenMirror ||
+        material == Material::MoltenMirror || material == Material::Starstuff ||
         (material <= Material::MoltenIron && material >= Material::MoltenSulfur)) return true;
     switch (material) {
         case Material::LiquidOxygen: case Material::LiquidNitrogen:
@@ -344,6 +492,7 @@ inline constexpr MaterialProperties properties(Material material) {
         case Material::MoltenPlutonium: return {3.20f, 0.45f, 0.20f, 0.0f, 0.04f};
         case Material::GaseousPlutonium: return {0.36f, 0.35f, 0.0f, 0.0f, 0.0f};
         case Material::Neutronium: return {85.0f, 0.76f, 100.0f, 36.0f};
+        case Material::Starstuff: return {34.0f, 0.72f, 0.25f, 0.0f, 0.02f};
         case Material::Lightning:  return {0.02f, 0.30f, 0.0f, 0.0f, 0.0f};
         case Material::Fog:        return {0.095f, 0.34f, 0.0f, 0.0f, 0.0f};
         case Material::Conduit:       return {3.40f, 0.80f, 18.0f, 38.0f};
@@ -453,6 +602,7 @@ inline constexpr ThermalProperties thermalProperties(Material m) {
         case Material::MoltenPlutonium: return {18.f,.18f,3228,640,Material::GaseousPlutonium,Material::Plutonium,700.f};
         case Material::GaseousPlutonium: return {.08f,.18f,10001,3228,{},Material::MoltenPlutonium,3350.f};
         case Material::Neutronium: return {26.f,.25f,10001,-274,{},{},20.f};
+        case Material::Starstuff: return {35.f,1.2f,10001,-274,{},{},1800.f};
         case Material::Lightning:  return {1.0f,.5f,10001,-274,{},{},1800.f};
         case Material::Fog:        return {.04f,2.0f,100.f,0.f,Material::Steam,Material::Ice,20.f};
         case Material::MoltenIridium: return {100.f,.18f,4428,2446,Material::GaseousIridium,Material::Iridium,2500};
@@ -876,6 +1026,7 @@ inline constexpr float sparkResistance(Material m) {
         case Material::Repeater:
         case Material::Sanctuary:
         case Material::Switch:
+        case Material::Starstuff:
             return 1.0f;
         case Material::Iron:
         case Material::MoltenIron:
@@ -1000,6 +1151,7 @@ inline constexpr float materialColorSortKey(Material m) {
         case Material::Bomb: case Material::Glue: case Material::FrozenGlue:
         case Material::Sponge: case Material::YellowFlowerSeed:
         case Material::Spaghetti: case Material::Fungus: case Material::YeastSpore:
+        case Material::Starstuff:
             return rgbKey(232, 204, 62);
         // Greens
         case Material::Leaf: case Material::Olivine: case Material::GrassSeed:

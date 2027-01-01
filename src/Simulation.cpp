@@ -217,6 +217,11 @@ bool Simulation::spawn(Material material, int x, int y, std::uint32_t seed, Mate
             np->aux1 = 0; // recent neutron passage count
         }
         neutroniumHandles_.push_back(handle);
+    } else if (material == Material::Starstuff) {
+        if (auto* sp = particles_.get(handle)) {
+            sp->aux0 = 1800; // cached equilibrium target temperature (C)
+        }
+        starstuffHandles_.push_back(handle);
     } else if (material == Material::Lightning) {
         if (auto* lp = particles_.get(handle)) {
             lp->countdown = 8 + int(rng_() % 5U);
@@ -378,7 +383,7 @@ bool Simulation::eraseAt(int x, int y, bool triggerDiscovery) {
 }
 
 void Simulation::clear() {
-    photons_.clear(); photonTrails_.clear(); radioactiveHandles_.clear(); strangeletHandles_.clear(); blackHoleHandles_.clear(); whiteHoleHandles_.clear(); chroniteHandles_.clear(); brimstoneHandles_.clear(); plutoniumHandles_.clear(); neutroniumHandles_.clear(); lightningHandles_.clear(); lightningBolts_.clear(); activeSparkHandles_.clear(); batteryHandles_.clear(); electrodeHandles_.clear(); pressurePlateHandles_.clear(); solarCellHandles_.clear(); tempSensorHandles_.clear(); sanctuaryHandles_.clear(); sanctuaryFields_.clear(); beaconPulses_.clear(); emitterConfigs_.clear(); tempSensorConfigs_.clear(); chroniteFields_.clear(); vacuumFields_.clear(); explosiveFlashes_.clear();
+    photons_.clear(); photonTrails_.clear(); radioactiveHandles_.clear(); strangeletHandles_.clear(); blackHoleHandles_.clear(); whiteHoleHandles_.clear(); chroniteHandles_.clear(); brimstoneHandles_.clear(); plutoniumHandles_.clear(); neutroniumHandles_.clear(); starstuffHandles_.clear(); lightningHandles_.clear(); lightningBolts_.clear(); activeSparkHandles_.clear(); batteryHandles_.clear(); electrodeHandles_.clear(); pressurePlateHandles_.clear(); solarCellHandles_.clear(); tempSensorHandles_.clear(); sanctuaryHandles_.clear(); sanctuaryFields_.clear(); beaconPulses_.clear(); emitterConfigs_.clear(); tempSensorConfigs_.clear(); chroniteFields_.clear(); vacuumFields_.clear(); explosiveFlashes_.clear();
     phosphorEnergy_.clear();
     pressure_.clear();
     setSurfaceCoolingRadius(0);
@@ -777,10 +782,15 @@ void Simulation::updateMaterial(ParticleHandle handle, Particle& particle) {
         }
     }
     if (particle.pendingReaction >= 0 || materialHasActiveReactions(particle.material)) {
-        // 0.37.4 On large scenes (>60k scheduled), throttle reaction rule scans on settled, cool,
-        // non-volatile powders/liquids (1-in-4 ticks) so Iron/Water/Sulfur/Salt don't burn Powder TPS.
+        // 0.37.4 / 0.38.1: Skip reaction scans on deeply interior Lava pixels surrounded by Lava
+        // (Lava never self-reacts), and on large scenes (>60k scheduled) throttle settled cool reactions 1-in-4.
         bool skipRx = false;
-        if (scheduled_.size() > 60000 && particle.pendingReaction < 0 &&
+        if (particle.pendingReaction < 0 && particle.material == Material::Lava &&
+            particle.blockedTicks >= 2 && particle.vx == 0.0f && particle.vy == 0.0f &&
+            particle.owner >= 0 &&
+            planetoid_.grid.layer(particle.owner).surrounded(particle.local.x, particle.local.y, Material::Lava)) {
+            skipRx = true;
+        } else if (scheduled_.size() > 60000 && particle.pendingReaction < 0 &&
             particle.blockedTicks >= 4 && particle.vx == 0.0f && particle.vy == 0.0f &&
             particle.temperature < 150.0f && !isSeedMaterial(particle.material) &&
             particle.material != Material::Rot && particle.material != Material::Platinum &&
@@ -799,9 +809,9 @@ void Simulation::updateMaterial(ParticleHandle handle, Particle& particle) {
         return;
     }
     auto& ownLayer = planetoid_.grid.layer(particle.owner);
-    // Fast skip for buried, supported powder grains that had no open neighbors
-    // and failed to sort on their last check (excluding cooling pairs).
-    if (!isLiquidLike(particle) && particle.blockedTicks >= 2 &&
+    // Fast skip for buried, supported powder & liquid grains that had no open neighbors
+    // and failed to sort on their last check (excluding cooling powder pairs).
+    if (particle.blockedTicks >= 2 &&
         particle.vx == 0.0f && particle.vy == 0.0f && particle.failedSort != 0) {
         const int px = particle.x(), py = particle.y();
         if (!planetoid_.field.tool.sign && !pressure_.chunkHasBlast(px >> 6, py >> 6)) {
@@ -828,7 +838,7 @@ void Simulation::updateMaterial(ParticleHandle handle, Particle& particle) {
     if (scheduled_.size() > 30000 &&
         particle.blockedTicks >= minBlocked && particle.vx == 0.0f && particle.vy == 0.0f) {
         const std::uint32_t mask = (!isLiquidLike(particle) && scheduled_.size() > 100000 && particle.blockedTicks >= 8 && particle.failedSort != 0) ? 15U
-            : (!isLiquidLike(particle) && scheduled_.size() > 60000 && particle.blockedTicks >= 6) ? 7U
+            : (scheduled_.size() > 60000 && particle.blockedTicks >= 6 && (!isLiquidLike(particle) || particle.failedSort != 0)) ? 7U
             : (particle.blockedTicks >= 3 ? 3U : 1U);
         if (((particle.visualSeed ^ static_cast<std::uint32_t>(tickCount_)) & mask) != 0) {
             return;
@@ -1023,16 +1033,19 @@ void Simulation::updateMaterial(ParticleHandle handle, Particle& particle) {
     // Preserve support age and fractional movement even in the bulk.
     // No density exchange, adjacent move or surface exit can start here.
     if (packed) {
-        if (!isLiquidLike(particle) && particle.blockedTicks >= 2)
+        if (particle.blockedTicks >= 2)
             particle.failedSort = planetoid_.grid.revision();
         return;
     }
-    if (!hasOpenNeighbor && !isLiquidLike(particle)) {
-        if (canSleepBuried && particle.blockedTicks >= 2 && !powderCooling(particle))
+    if (!hasOpenNeighbor) {
+        if (canSleepBuried && particle.blockedTicks >= 2 && (isLiquidLike(particle) || !powderCooling(particle))) {
             particle.failedSort = planetoid_.grid.revision();
-        else
-            particle.failedSort = 0;
-        return;
+            return;
+        }
+        if (!isLiquidLike(particle) || canSleepBuried) {
+            if (!isLiquidLike(particle)) particle.failedSort = 0;
+            return;
+        }
     }
     if (!isLiquidLike(particle)) particle.failedSort = 0;
     const int desiredX = std::abs(particle.motionX) >= 1.0f ? (particle.motionX > 0.0f ? 1 : -1) : 0;
@@ -1438,6 +1451,7 @@ void Simulation::step() {
     if (!brimstoneHandles_.empty()) updateBrimstone();
     if (!plutoniumHandles_.empty()) updatePlutonium();
     if (!neutroniumHandles_.empty()) updateNeutronium();
+    if (!starstuffHandles_.empty()) updateStarstuff();
     if (!lightningBolts_.empty() || !lightningHandles_.empty()) updateLightning();
     if (!activeSparkHandles_.empty() || !batteryHandles_.empty() ||
         !pressurePlateHandles_.empty() || !tempSensorHandles_.empty() ||

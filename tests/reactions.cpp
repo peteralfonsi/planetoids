@@ -3454,6 +3454,188 @@ int main() {
         CHECK(plastCnt >= 2);
     }
 
-    std::cout << "All 57 reaction system checks passed!\n";
+    // 58. 0.38.0 Starstuff: 30+ px forms a gravicenter (~1k mass), settles circularly as liquid,
+    //     and scales equilibrium temperature continuously by connected component (not gravicenter).
+    {
+        Simulation ss(512, 160);
+        ss.clearSpace(); ss.setSeed(3804); ss.setRadiationEnabled(true);
+        // Two separate ~32-px Starstuff clusters 20 px apart + one ~180-px cluster far away
+        auto spawnDisk = [&](int cx, int cy, float r) {
+            int n = 0;
+            const int ri = int(std::ceil(r)) + 1;
+            for (int dy = -ri; dy <= ri; ++dy)
+                for (int dx = -ri; dx <= ri; ++dx)
+                    if (float(dx * dx + dy * dy) <= r * r + 0.3f && ss.spawn(Material::Starstuff, cx + dx, cy + dy))
+                        ++n;
+            return n;
+        };
+        const int nSmallA = spawnDisk(60, 80, 3.2f);
+        const int nSmallB = spawnDisk(84, 80, 3.2f);
+        const int nLarge  = spawnDisk(420, 80, 7.6f);
+        CHECK(nSmallA >= 30 && nSmallB >= 30 && nLarge >= 160);
+        // After 40 ticks (2 BFS passes + 10 thermal relaxations), smallA & smallB are still disconnected
+        // even though they share a nearby gravity pull, so their connected-component temp stays ~1500..2100 C.
+        for (int t = 0; t < 40; ++t) ss.step();
+        double smallSum = 0.0;
+        int smallCnt = 0;
+        for (const auto& p : ss.particles().slots()) {
+            if (!p.alive || p.material != Material::Starstuff) continue;
+            if (p.x() < 250) { smallSum += p.temperature; ++smallCnt; }
+        }
+        CHECK(smallCnt >= 60);
+        const double smallT = smallSum / smallCnt;
+        CHECK(smallT > 1300.0 && smallT < 2200.0);
+
+        // Continue to 160 ticks so the ~180-px star reaches its higher equilibrium temperature (> 4300 C).
+        for (int t = 40; t < 160; ++t) ss.step();
+        double largeSum = 0.0;
+        int largeCnt = 0;
+        for (const auto& p : ss.particles().slots()) {
+            if (!p.alive || p.material != Material::Starstuff) continue;
+            if (p.x() >= 250) { largeSum += p.temperature; ++largeCnt; }
+        }
+        CHECK(largeCnt >= 160);
+        const double largeT = largeSum / largeCnt;
+        CHECK(largeT > 4300.0);
+        CHECK(ss.planetoid().field.grids.size() >= 2);
+        CHECK(!ss.photons().empty());
+    }
+
+    // 59. 0.38.1 Stellar fueling, nucleosynthesis shells, loose->CosmicDust decay, and Iron-core Supernova!
+    {
+        // (a) Hydrogen accretion (~1:4) -> Starstuff (Hydrogen), Silicon/Iron accretion, and CosmicDust -> Pure Starstuff
+        Simulation sf(160, 160);
+        sf.clearSpace(); sf.setSeed(3811); sf.setRadiationEnabled(false);
+        int initStar = 0;
+        for (int dy = -4; dy <= 4; ++dy)
+            for (int dx = -4; dx <= 4; ++dx)
+                if (dx * dx + dy * dy <= 11 && sf.spawn(Material::Starstuff, 80 + dx, 80 + dy)) ++initStar;
+        int hSpawned = 0;
+        for (int dy = -9; dy <= 9; ++dy)
+            for (int dx = -9; dx <= 9; ++dx) {
+                const int d2 = dx * dx + dy * dy;
+                if (d2 > 11 && d2 <= 81 && sf.spawn(Material::Hydrogen, 80 + dx, 80 + dy)) ++hSpawned;
+            }
+        CHECK(initStar >= 30 && hSpawned >= 100);
+        for (int t = 0; t < 180; ++t) sf.step();
+        int fueledH = 0, totalStar = 0;
+        for (const auto& p : sf.particles().slots()) {
+            if (!p.alive || p.material != Material::Starstuff) continue;
+            ++totalStar;
+            if (p.aux1 >= static_cast<int>(StarFuel::Hydrogen)) ++fueledH;
+        }
+        // Star absorbed Hydrogen into Starstuff (Hydrogen/Helium...) at sub-1:1 ratio (~1:4)
+        CHECK(fueledH >= 6);
+        CHECK(totalStar > initStar && totalStar < initStar + hSpawned);
+
+        // (b) Progressive fusion (H -> He -> C...) & Iron shell sinking inward toward core
+        Simulation sn(160, 160);
+        sn.clearSpace(); sn.setSeed(3812); sn.setRadiationEnabled(false);
+        for (int dy = -5; dy <= 5; ++dy) {
+            for (int dx = -5; dx <= 5; ++dx) {
+                const int d2 = dx * dx + dy * dy;
+                if (d2 <= 22 && sn.spawn(Material::Starstuff, 80 + dx, 80 + dy)) {
+                    auto* p = const_cast<Particle*>(sn.particles().get(sn.planetoid().grid.at(80 + dx, 80 + dy)));
+                    // Place Iron on the outer ring and Hydrogen in the center to test inward shell sinking!
+                    p->aux1 = (d2 >= 16 && (dx + dy) % 3 == 0)
+                        ? static_cast<int>(StarFuel::Iron)
+                        : static_cast<int>(StarFuel::Hydrogen);
+                    p->temperature = 4500.0f;
+                }
+            }
+        }
+        for (int t = 0; t < 260; ++t) sn.step();
+        int heOrHigher = 0;
+        double ironR = 0.0, hR = 0.0;
+        int ironN = 0, hN = 0;
+        double cx = 0.0, cy = 0.0; int cn = 0;
+        for (const auto& p : sn.particles().slots()) {
+            if (p.alive && p.material == Material::Starstuff) { cx += p.x(); cy += p.y(); ++cn; }
+        }
+        CHECK(cn >= 30);
+        cx /= cn; cy /= cn;
+        for (const auto& p : sn.particles().slots()) {
+            if (!p.alive || p.material != Material::Starstuff) continue;
+            const double d = std::hypot(double(p.x()) - cx, double(p.y()) - cy);
+            if (p.aux1 >= static_cast<int>(StarFuel::Helium) && p.aux1 < static_cast<int>(StarFuel::Iron)) ++heOrHigher;
+            if (p.aux1 == static_cast<int>(StarFuel::Iron)) { ironR += d; ++ironN; }
+            else if (p.aux1 == static_cast<int>(StarFuel::Hydrogen)) { hR += d; ++hN; }
+        }
+        CHECK(heOrHigher >= 5);
+        CHECK(ironN >= 4 && hN >= 4);
+        // Iron sank inward closer to the core than Hydrogen!
+        CHECK((ironR / ironN) < (hR / hN));
+
+        // (c) Loose Starstuff (< 15 px) stays Starstuff during a pour (~400t) then decays to CosmicDust (~960t)
+        Simulation sl(128, 128);
+        sl.clearSpace(); sl.setSeed(3813); sl.setRadiationEnabled(false);
+        CHECK(sl.spawn(Material::Starstuff, 64, 64));
+        CHECK(sl.spawn(Material::Starstuff, 65, 64));
+        CHECK(sl.spawn(Material::Starstuff, 64, 65));
+        for (int t = 0; t < 400; ++t) sl.step();
+        int starMid = 0, dustMid = 0;
+        for (const auto& p : sl.particles().slots()) {
+            if (!p.alive) continue;
+            if (p.material == Material::Starstuff) ++starMid;
+            if (p.material == Material::CosmicDust) ++dustMid;
+        }
+        CHECK(starMid == 3 && dustMid == 0);
+        for (int t = 400; t < 960; ++t) sl.step();
+        int starEnd = 0, dustEnd = 0;
+        for (const auto& p : sl.particles().slots()) {
+            if (!p.alive) continue;
+            if (p.material == Material::Starstuff) ++starEnd;
+            if (p.material == Material::CosmicDust) ++dustEnd;
+        }
+        CHECK(starEnd == 0 && dustEnd == 3);
+
+        // (d) Iron-core collapse -> SUPERNOVA: explodes all Starstuff into X-rays/gammas/neutrons + heavy ejecta!
+        Simulation sv(220, 220);
+        sv.clearSpace(); sv.setSeed(3814); sv.setRadiationEnabled(true);
+        int starN = 0;
+        for (int dy = -4; dy <= 4; ++dy) {
+            for (int dx = -4; dx <= 4; ++dx) {
+                const int d2 = dx * dx + dy * dy;
+                if (d2 <= 15 && sv.spawn(Material::Starstuff, 110 + dx, 110 + dy)) {
+                    auto* p = const_cast<Particle*>(sv.particles().get(sv.planetoid().grid.at(110 + dx, 110 + dy)));
+                    // >= 45% Iron core triggers supernova on the next 16-tick BFS!
+                    p->aux1 = (d2 <= 6) ? static_cast<int>(StarFuel::Iron) : static_cast<int>(StarFuel::Silicon);
+                    ++starN;
+                }
+            }
+        }
+        CHECK(starN >= 40);
+        bool sawXrayOrGamma = false, sawNeutron = false;
+        for (int t = 0; t < 24; ++t) {
+            sv.step();
+            for (const auto& ph : sv.photons()) {
+                if (ph.isNeutron) sawNeutron = true;
+                else if (ph.wavelength < 10.0) sawXrayOrGamma = true;
+            }
+        }
+        int remStar = 0, heavyMetals = 0, totalParticles = 0;
+        for (const auto& p : sv.particles().slots()) {
+            if (!p.alive) continue;
+            ++totalParticles;
+            if (p.material == Material::Starstuff) ++remStar;
+            if (p.material == Material::Iron || p.material == Material::MoltenIron || p.material == Material::GaseousIron ||
+                p.material == Material::Gold || p.material == Material::MoltenGold || p.material == Material::GaseousGold ||
+                p.material == Material::Lead || p.material == Material::MoltenLead || p.material == Material::GaseousLead ||
+                p.material == Material::Platinum || p.material == Material::MoltenPlatinum || p.material == Material::GaseousPlatinum ||
+                p.material == Material::Iridium || p.material == Material::MoltenIridium ||
+                p.material == Material::Osmium || p.material == Material::MoltenOsmium ||
+                p.material == Material::Gallium || p.material == Material::MoltenGallium || p.material == Material::GaseousGallium ||
+                p.material == Material::Plutonium || p.material == Material::MoltenPlutonium || p.material == Material::GaseousPlutonium) {
+                ++heavyMetals;
+            }
+        }
+        CHECK(remStar == 0);
+        CHECK(sawXrayOrGamma);
+        CHECK(sawNeutron);
+        CHECK(heavyMetals >= 15);
+        CHECK(totalParticles > starN); // multi-pixel mass-conserving ejecta expansion
+    }
+
+    std::cout << "All 59 reaction system checks passed!\n";
     return 0;
 }

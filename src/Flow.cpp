@@ -27,8 +27,15 @@ bool Simulation::tryTangentialSearch(ParticleHandle handle, Particle& particle, 
     constexpr int powderReach = 12;
     int maxDistance = powder ? (sorting ? settings_.powderSearchDistance : powderReach)
         : (particle.compressed ? std::min(sorting ? 6 : 10, settings_.liquidSearchDistance) : settings_.liquidSearchDistance);
-    if (!powder && scheduled_.size() > 50000) maxDistance = std::min(maxDistance, 6);
-    else if (!powder && scheduled_.size() > 25000) maxDistance = std::min(maxDistance, 8);
+    if (!powder) {
+        if (scheduled_.size() > 45000) maxDistance = std::min(maxDistance, 6);
+        else if (scheduled_.size() > 25000) maxDistance = std::min(maxDistance, 8);
+        else if (scheduled_.size() > 15000) maxDistance = std::min(maxDistance, 12);
+        // Viscous molten rock (Lava) doesn't need 24-px superfluid tangential search reach!
+        if (particle.material == Material::Lava) {
+            maxDistance = std::min(maxDistance, scheduled_.size() > 15000 ? 6 : 10);
+        }
+    }
     if (maxDistance <= 0) return false;
 
     // A buried liquid can transmit displacement to an exposed neighbor.

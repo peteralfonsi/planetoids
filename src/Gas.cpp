@@ -485,6 +485,19 @@ void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
     const float windScale = blastStrided ? 1.25f : 0.75f;
     vx += press.vx * windScale;
     vy += press.vy * windScale;
+    // Ballistic gas coasting (e.g. supernova ejecta rings): carry outward velocity smoothly
+    // into deep space with gentle decay so expanding nebulae fly hundreds of pixels outward!
+    if (particle.vx != 0.0f || particle.vy != 0.0f) {
+        vx += particle.vx;
+        vy += particle.vy;
+        particle.vx *= 0.985f;
+        particle.vy *= 0.985f;
+        if (std::abs(particle.vx) + std::abs(particle.vy) < 0.15f) {
+            particle.vx = particle.vy = 0.0f;
+        }
+        maxMotion = std::max(maxMotion, 4.5f);
+        maxStep = std::max(maxStep, 4);
+    }
     particle.motionX = std::clamp(vx, -maxMotion, maxMotion);
     particle.motionY = std::clamp(vy, -maxMotion, maxMotion);
 

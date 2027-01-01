@@ -3635,10 +3635,21 @@ void Simulation::seedEcosystems(std::uint32_t seed) {
     for (int i = 0; i < NumArch; ++i) pool.push_back(static_cast<EcosystemArchetype>(i));
     std::shuffle(pool.begin(), pool.end(), gen);
 
+    auto isSunCandidate = [](EcosystemArchetype a) {
+        return a == EcosystemArchetype::TemperateForest ||
+               a == EcosystemArchetype::FungalWoodland ||
+               a == EcosystemArchetype::MethanogenGreenhouse ||
+               a == EcosystemArchetype::SoapyMoldMarsh ||
+               a == EcosystemArchetype::BurrowerKarst ||
+               a == EcosystemArchetype::CarbonateAlkalineSea ||
+               a == EcosystemArchetype::DaisyClimateWorld;
+    };
+
     struct Slot {
         EcosystemArchetype arch;
         bool hasLife = false;
         bool hasMoon = false;
+        bool hasSun = false;
     };
     std::vector<Slot> slots;
     slots.reserve(static_cast<std::size_t>(count));
@@ -3646,7 +3657,9 @@ void Simulation::seedEcosystems(std::uint32_t seed) {
         Slot sl{};
         sl.arch = pool[static_cast<std::size_t>(i % NumArch)];
         sl.hasLife = (i < livingCount);
-        sl.hasMoon = (wide && (gen() % 100U) < 15U);
+        sl.hasSun = (wide && isSunCandidate(sl.arch) && (gen() % 100U) < 80U);
+        // Avoid placing a normal moon on a sun-hosting planet so 3-body perturbations don't destabilize the sun.
+        sl.hasMoon = (!sl.hasSun && wide && (gen() % 100U) < 15U);
         slots.push_back(sl);
     }
     std::shuffle(slots.begin(), slots.end(), gen);
@@ -3660,7 +3673,7 @@ void Simulation::seedEcosystems(std::uint32_t seed) {
         const int extra = std::min(1200, attempt * 100);
         for (int trial = 0; trial < 4500 && int(candidate.size()) < count; ++trial) {
             const std::size_t idx = candidate.size();
-            const bool host = slots[idx].hasMoon;
+            const bool host = slots[idx].hasMoon || slots[idx].hasSun;
             const int margin = wide ? (host ? 640 : 380) : 40;
             const int dx = std::min(w / 2 - margin, (wide ? 4500 : (w / 2 - margin)) + extra);
             const int dy = std::min(h / 2 - margin, (wide ? 4500 : (h / 2 - margin)) + extra);
@@ -3670,7 +3683,7 @@ void Simulation::seedEcosystems(std::uint32_t seed) {
             bool clear = true;
             for (std::size_t j = 0; j < candidate.size(); ++j) {
                 const int gap = wide
-                    ? ((host || slots[j].hasMoon) ? 1760 : 1480)
+                    ? ((host || slots[j].hasMoon || slots[j].hasSun) ? 1760 : 1480)
                     : std::clamp(std::min(w, h) / 3, 180, 560);
                 if (std::hypot(float(c.x - candidate[j].x), float(c.y - candidate[j].y)) < float(gap)) {
                     clear = false;
@@ -3778,6 +3791,75 @@ void Simulation::seedEcosystems(std::uint32_t seed) {
         buildPlanetInto(*this, moonRec, mc, gen);
         placedMoons.push_back(mc);
         moonPairs.push_back({c, mc});
+    }
+
+    // 0.38.0 Spawn orbiting Starstuff micro-stars around ~80% of tree/grass-based worlds!
+    for (std::size_t i = 0; i < sites.size(); ++i) {
+        if (!slots[i].hasSun) continue;
+        const Cell c = sites[i];
+        float hostMass = 18000.f, hostInner = 190.f;
+        for (const auto& g : planetoid_.field.grids) {
+            if (std::hypot(float(g.center.x - c.x), float(g.center.y - c.y)) < 60.f) {
+                hostMass = g.mass(); hostInner = g.inner(); break;
+            }
+        }
+        // Cap sun mass below 28% of host mass so it cleanly orbits the planetoid;
+        // median ~66 px (~2500 C warm mini-sun) with a tail biased toward hotter golden/yellow suns (up to ~115 px / 3570 C).
+        const float maxSunPxF = std::min(115.f, (hostMass * 0.28f) / properties(Material::Starstuff).density);
+        if (maxSunPxF < 32.f) continue;
+        const float minSunPxF = std::min(50.f, maxSunPxF);
+        const float u = randRange(gen, 0.f, 1.f);
+        const float biased = u * u; // median u=0.5 -> ~66 px (~2500 C), tail up to ~115 px (~3570 C)
+        const int targetPx = std::clamp(int(std::lround(minSunPxF + biased * (maxSunPxF - minSunPxF))), 32, int(maxSunPxF));
+        const float sunR = std::sqrt(float(targetPx) / std::numbers::pi_v<float>);
+        const float sizeFrac = std::clamp(float(targetPx - 48) / 67.f, 0.f, 1.f);
+        // Place suns out at ~520..680 px (larger/hotter suns farther out) so even infinite-time
+        // radiative equilibrium stays gentle while trees/grass still receive plenty of starlight.
+        const float desiredOrbit = std::max(hostInner + 280.f, 520.f) + sizeFrac * 165.f;
+        const float orbitR = std::min(GravityGrid::outerRadius(hostInner) * 0.80f, desiredOrbit);
+        Cell sc{};
+        bool clear = false;
+        const float baseAng = randRange(gen, 0.f, 2.f * std::numbers::pi_v<float>);
+        for (int tries = 0; tries < 16; ++tries) {
+            const float ang = baseAng + (2.f * std::numbers::pi_v<float> * float(tries)) / 16.f;
+            const Cell cand{
+                std::clamp(c.x + int(std::lround(std::cos(ang) * orbitR)), 160, w - 160),
+                std::clamp(c.y + int(std::lround(std::sin(ang) * orbitR)), 160, h - 160)
+            };
+            bool ok = true;
+            for (const auto& og : planetoid_.field.grids) {
+                if (std::hypot(float(og.center.x - c.x), float(og.center.y - c.y)) < 60.f) continue;
+                if (std::hypot(float(cand.x - og.center.x), float(cand.y - og.center.y)) < og.outer() + 180.f) { ok = false; break; }
+            }
+            if (ok) {
+                for (const Cell& pm : placedMoons)
+                    if (std::hypot(float(cand.x - pm.x), float(cand.y - pm.y)) < 480.f) { ok = false; break; }
+            }
+            if (ok) { sc = cand; clear = true; break; }
+        }
+        if (!clear) continue;
+
+        const float initTemp = starstuffTargetTemp(targetPx);
+        const int rInt = int(std::ceil(sunR)) + 1;
+        int spawnedPx = 0;
+        for (int dy = -rInt; dy <= rInt; ++dy) {
+            for (int dx = -rInt; dx <= rInt; ++dx) {
+                if (float(dx * dx + dy * dy) > sunR * sunR + 0.35f) continue;
+                const int wx = sc.x + dx, wy = sc.y + dy;
+                if (!planetoid_.grid.inBounds(wx, wy) || planetoid_.grid.at(wx, wy)) continue;
+                if (spawn(Material::Starstuff, wx, wy)) {
+                    setTemperature(wx, wy, initTemp);
+                    if (auto* sp = particles_.get(planetoid_.grid.at(wx, wy))) {
+                        sp->aux0 = int(std::lround(initTemp));
+                    }
+                    ++spawnedPx;
+                }
+            }
+        }
+        if (spawnedPx >= 30) {
+            placedMoons.push_back(sc);
+            moonPairs.push_back({c, sc});
+        }
     }
     if (!moonPairs.empty()) {
         updateSources();

@@ -473,7 +473,7 @@ void Simulation::emitRadiation() {
                                     auto* q = particles_.get(planetoid_.grid.at(qx, qy));
                                     if (!q || isFreeGas(*q) || q->temperature < baseT ||
                                         q->material == Material::Cryolite || q->material == Material::Brimstone ||
-                                        q->material == Material::Calorite) continue;
+                                        q->material == Material::Calorite || q->material == Material::Starstuff) continue;
                                     const double qc = capacity(*q);
                                     cands.push_back({q, qc});
                                     sumCap += qc;
@@ -675,7 +675,7 @@ void Simulation::emitRadiation() {
                                 auto* q = particles_.get(planetoid_.grid.at(qx, qy));
                                 if (!q || isFreeGas(*q) || q->temperature < baseT ||
                                     q->material == Material::Cryolite || q->material == Material::Brimstone ||
-                                    q->material == Material::Calorite) continue;
+                                    q->material == Material::Calorite || q->material == Material::Starstuff) continue;
                                 const double qc = capacity(*q);
                                 cands.push_back({q, qc});
                                 sumCap += qc;
@@ -1218,9 +1218,14 @@ void Simulation::advanceRadiation() {
                     matter->material != Material::VacuumSeed;
                 if (transmutable && p.neutronDelta != 0) {
                     const int delta = int(p.neutronDelta);
-                    int nextId = std::clamp(curId + delta, 1, MaterialCount - 1);
+                    const int rawNext = curId + delta;
+                    int nextId = std::clamp(rawNext, 1, MaterialCount - 1);
                     if (nextId == PhotonElementId || nextId == NeutronElementId || nextId == SparkElementId) {
                         nextId = std::clamp(nextId + (delta > 0 ? 1 : -1), 1, MaterialCount - 1);
+                    }
+                    // Don't let out-of-range positive deltas artificially pile up on the highest-ID material (Starstuff).
+                    if (rawNext >= MaterialCount && nextId == materialId(Material::Starstuff)) {
+                        nextId = curId;
                     }
                     if (nextId != curId) {
                         const Material targetMat = static_cast<Material>(nextId);
@@ -1235,6 +1240,7 @@ void Simulation::advanceRadiation() {
                             case Material::Strangelet:      allowProb = 0.0005; break;
                             case Material::Neutronium:      allowProb = 0.001;  break;
                             case Material::Bremsstrahlite:  allowProb = 0.004;  break;
+                            case Material::Starstuff:       allowProb = 0.008;  break;
                             case Material::Antisand:
                             case Material::Antiwater:
                             case Material::Antihydrogen:
@@ -1286,6 +1292,9 @@ void Simulation::advanceRadiation() {
                                 matter->aux0 = (ch & 0xFF) | (neutroniumFixed_ ? 0x100 : 0) | (((val + 64) & 0x7F) << 9) | 0x10000;
                                 matter->aux1 = 0;
                                 neutroniumHandles_.push_back(mh);
+                            } else if (targetMat == Material::Starstuff) {
+                                matter->aux0 = 1800;
+                                starstuffHandles_.push_back(mh);
                             }
                             if (isHazardElement(targetMat)) {
                                 const char* tname = hazardElementName(targetMat);

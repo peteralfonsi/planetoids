@@ -256,7 +256,7 @@ bool Simulation::tryDensitySort(ParticleHandle handle, Particle& particle, const
         tryTangentialSearch(handle, particle, SearchMode::Sort)) return true;
 
     canSleepBuried = !hasOpenNeighbor && !touchesLighterLiquid && !skippedCooling &&
-                     (!touchesLighterPowder || (tickCount_ % 2 == 0));
+                     (isLiquidLike(particle) ? !touchesLighterPowder : (!touchesLighterPowder || (tickCount_ % 2 == 0)));
     return false;
 }
 
