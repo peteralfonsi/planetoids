@@ -96,7 +96,7 @@ void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
     // pure-gas chunks are already pre-partitioned by (visualSeed & 1) in
     // Simulation::step(), so half of every region moves smoothly every tick
     // without chunk-lockstep stuttering.
-    const int gasStride = (gasCountCache_ > 40000) ? 5 : ((gasCountCache_ > 26000) ? 4 : ((gasCountCache_ > 16000) ? 3 : ((gasCountCache_ > 10000) ? 2 : 1)));
+    const int gasStride = activeGasStride_;
     const bool skipStride = !inPureGasChunk_ && (gasStride > 1) &&
         (((particle.visualSeed + static_cast<std::uint32_t>(tickCount_)) % static_cast<std::uint32_t>(gasStride)) != 0U);
     const int px = particle.x(), py = particle.y();
@@ -495,8 +495,14 @@ void Simulation::updateGas(ParticleHandle handle, Particle& particle) {
         if (std::abs(particle.vx) + std::abs(particle.vy) < 0.15f) {
             particle.vx = particle.vy = 0.0f;
         }
-        maxMotion = std::max(maxMotion, 4.5f);
-        maxStep = std::max(maxStep, 4);
+        const float bSpd2 = particle.vx * particle.vx + particle.vy * particle.vy;
+        if (bSpd2 > 36.0f) {
+            maxMotion = std::max(maxMotion, 6.0f);
+            maxStep = std::max(maxStep, 6);
+        } else {
+            maxMotion = std::max(maxMotion, 4.5f);
+            maxStep = std::max(maxStep, 4);
+        }
     }
     particle.motionX = std::clamp(vx, -maxMotion, maxMotion);
     particle.motionY = std::clamp(vy, -maxMotion, maxMotion);

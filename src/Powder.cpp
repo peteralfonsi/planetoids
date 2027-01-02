@@ -36,7 +36,44 @@ bool Simulation::tryPowderFallback(ParticleHandle handle, Particle& particle, co
 #ifdef SIM_PROFILE
     profile::Scope scope(profile::Powder);
 #endif
-    // Seeds, spores, and living 1-px organisms stick where they land instead of sliding down 45-degree slopes.
+    // Seeds, spores, and living 1-px organisms stick where they land instead of sliding down 45-degree slopes,
+    // EXCEPT CoralFragments resting on Coral roll/tumble off the coral canopy so they don't get stuck on top!
+    if (particle.material == Material::CoralFragment && particle.lifeId == 0) {
+        const int px = particle.x(), py = particle.y();
+        const int downX = int(std::round(g.x)), downY = int(std::round(g.y));
+        bool onCoral = false;
+        for (int dy = -1; dy <= 1 && !onCoral; ++dy) {
+            for (int dx = -1; dx <= 1 && !onCoral; ++dx) {
+                if (dx == 0 && dy == 0) continue;
+                if (dx * downX + dy * downY < 0) continue;
+                const int nx = px + dx, ny = py + dy;
+                if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                if (const auto* q = particles_.get(planetoid_.grid.at(nx, ny));
+                    q && (q->material == Material::Coral ||
+                          (q->material == Material::Starstuff && dx != 0 && dy != 0)))
+                    onCoral = true;
+            }
+        }
+        if (!onCoral) return false;
+        const int tx = -downY, ty = downX;
+        const int s = ((particle.visualSeed + static_cast<std::uint32_t>(tickCount_)) & 1U) ? 1 : -1;
+        const Cell tries[4] = {
+            {downX + s * tx, downY + s * ty},
+            {downX - s * tx, downY - s * ty},
+            {s * tx, s * ty},
+            {-s * tx, -s * ty}
+        };
+        for (Cell d : tries) {
+            const int sx = std::clamp(d.x, -1, 1), sy = std::clamp(d.y, -1, 1);
+            if (sx == 0 && sy == 0) continue;
+            const int nx = px + sx, ny = py + sy;
+            if (!planetoid_.grid.inBounds(nx, ny)) continue;
+            const ParticleHandle th = planetoid_.grid.at(nx, ny);
+            if (!th) return tryMove(handle, particle, sx, sy);
+            if (const auto* tq = particles_.get(th); tq && isFreeGas(*tq)) return swapParticles(handle, th);
+        }
+        return false;
+    }
     if (isSeedMaterial(particle.material) || particle.lifeId != 0) return false;
     const auto& grid = planetoid_.grid;
     const auto& ownLayer = planetoid_.grid.layer(particle.owner);

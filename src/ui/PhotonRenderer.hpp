@@ -43,9 +43,9 @@ inline void drawPhotonsAndTrails(const sim::Simulation& simulation, const PixelW
         }
 
         // Single linear viewport-culling pass over photons_:
-        // NEVER stride away UV+/X-ray/gamma photons or Neutrons so distant radiation wavefronts
-        // are always 100% visible; only stride dense non-UV storms using STABLE p.id with
-        // hysteresis on nonUvStride so fluctuating photon counts never chatter across thresholds!
+        // Stable p.id hash with hysteresis on both nonUvStride and extreme high-energy storms
+        // (uvStride stays 1x up to 12k UV+ photons so normal/Brems wavefronts are 100% untouched,
+        // while 50k-150k supernova/gamma floods stay fast without flickering!).
         const std::size_t nPh = photons.size();
         static std::uint32_t nonUvStride = 1U;
         if (nonUvStride == 1U) {
@@ -58,30 +58,57 @@ inline void drawPhotonsAndTrails(const sim::Simulation& simulation, const PixelW
             if (nPh < 20000U) nonUvStride = 1U;
             else if (nPh < 65000U) nonUvStride = 2U;
         }
+        static std::uint32_t lastUvRaw = 0U;
+        static std::uint32_t uvStride = 1U;
+        if (uvStride == 1U) {
+            if (lastUvRaw > 72000U) uvStride = 8U;
+            else if (lastUvRaw > 36000U) uvStride = 4U;
+            else if (lastUvRaw > 16000U) uvStride = 2U;
+        } else if (uvStride == 2U) {
+            if (lastUvRaw > 72000U) uvStride = 8U;
+            else if (lastUvRaw > 36000U) uvStride = 4U;
+            else if (lastUvRaw < 11000U) uvStride = 1U;
+        } else if (uvStride == 4U) {
+            if (lastUvRaw > 72000U) uvStride = 8U;
+            else if (lastUvRaw < 11000U) uvStride = 1U;
+            else if (lastUvRaw < 26000U) uvStride = 2U;
+        } else {
+            if (lastUvRaw < 11000U) uvStride = 1U;
+            else if (lastUvRaw < 26000U) uvStride = 2U;
+            else if (lastUvRaw < 54000U) uvStride = 4U;
+        }
+        const float vLeft = left - 4.f, vRight = right + 4.f, vTop = top - 4.f, vBottom = bottom + 4.f;
+        const float tLeft = left - trailMargin, tRight = right + trailMargin;
+        const float tTop = top - trailMargin, tBottom = bottom + trailMargin;
+        const bool collectTrails = showTrails && !ultraFarOut;
         const std::uint32_t nonUvMask = nonUvStride - 1U;
+        const std::uint32_t uvMask = uvStride - 1U;
+        std::uint32_t uvRawCount = 0U;
         for (std::size_t i = 0; i < nPh; ++i) {
             const auto& p = photons[i];
             const float wl = p.wavelength;
             const bool isHighEnergy = p.isNeutron || wl < 380.f;
             if (!isHighEnergy) {
                 if (skipNonUV) continue;
+                if (!showingIR && wl >= 780.f) continue;
                 if (nonUvMask != 0U && (((p.id * 2654435761U) >> 16) & nonUvMask) != 0U) continue;
+            } else {
+                ++uvRawCount;
+                if (uvMask != 0U && (((p.id * 2654435761U) >> 16) & uvMask) != 0U) continue;
             }
-            const bool isIR = (!p.isNeutron && wl >= 780.f);
-            if (isIR && !showingIR) continue;
-            const bool inView = (p.x >= left - 4.f && p.y >= top - 4.f && p.x <= right + 4.f && p.y <= bottom + 4.f);
+            const bool inView = (p.x >= vLeft && p.y >= vTop && p.x <= vRight && p.y <= vBottom);
             if (inView) {
-                if (p.isNeutron || wl < 380.f) uvOnScreen.push_back(static_cast<std::uint32_t>(i));
-                else if (!isIR) visOnScreen.push_back(static_cast<std::uint32_t>(i));
+                if (isHighEnergy) uvOnScreen.push_back(static_cast<std::uint32_t>(i));
+                else if (wl < 780.f) visOnScreen.push_back(static_cast<std::uint32_t>(i));
                 else irOnScreen.push_back(static_cast<std::uint32_t>(i));
             }
-            if (showTrails && !ultraFarOut &&
-                p.x >= left - trailMargin && p.y >= top - trailMargin &&
-                p.x <= right + trailMargin && p.y <= bottom + trailMargin) {
+            if (collectTrails &&
+                p.x >= tLeft && p.y >= tTop && p.x <= tRight && p.y <= tBottom) {
                 const int b = (p.isNeutron || wl < 10.f) ? 0 : (wl < 380.f ? 1 : (wl < 780.f ? 2 : 3));
                 trailBuckets[b].push_back(static_cast<std::uint32_t>(i));
             }
         }
+        lastUvRaw = uvRawCount;
 
         // 1. Trails in Temperature view: always draw highest-energy buckets first.
         if (showTrails && !ultraFarOut) {
@@ -155,26 +182,34 @@ inline void drawPhotonsAndTrails(const sim::Simulation& simulation, const PixelW
             if (smoothOnScreen < 4000.f) maxUvGlows = 512;
             else if (smoothOnScreen < 20000.f) maxUvGlows = 256;
         }
-        const float pixSize = ultraFarOut ? std::max(1.f, 1.f / camera.zoom) : 1.f;
+        // Continuous screen-space minimum sizes so UV+/X-ray/Gamma photons stay cleanly visible
+        // at ALL zoom levels (zero harsh jump at zoom=0.125 and low GPU fill-rate at far zoom!).
+        const float uvCoreSize = std::max(1.0f, 1.35f / camera.zoom);
+        const float visCoreSize = std::max(1.0f, 1.10f / camera.zoom);
 
         // Pass A: Draw ALL photon aura glows consecutively (single blackbodyAura texture batch!).
-        if (showRadGlow && !ultraFarOut) {
+        if (showRadGlow) {
             if (!uvOnScreen.empty()) {
-                const std::uint32_t uvGlowThresh = (int(uvOnScreen.size()) > maxUvGlows)
-                    ? static_cast<std::uint32_t>(std::max<std::size_t>(1U, (std::size_t(maxUvGlows) * 65536U) / uvOnScreen.size()))
+                const int effectiveMaxGlows = maxUvGlows;
+                // Keep UV+ aura >= 2.0 screen-px radius when zoomed out (capped at 28 world px),
+                // transitioning smoothly from the 8-world-px close-up aura with zero pop!
+                const float glowHalf = std::clamp(std::max(8.0f, 2.0f / camera.zoom), 8.0f, 28.0f);
+                const float glowSize = glowHalf * 2.0f;
+                const std::uint32_t uvGlowThresh = (int(uvOnScreen.size()) > effectiveMaxGlows)
+                    ? static_cast<std::uint32_t>(std::max<std::size_t>(1U, (std::size_t(effectiveMaxGlows) * 65536U) / uvOnScreen.size()))
                     : 65536U;
                 int uvGlows = 0;
                 for (std::uint32_t idx : uvOnScreen) {
-                    if (uvGlows >= maxUvGlows) break;
+                    if (uvGlows >= effectiveMaxGlows) break;
                     const auto& photon = photons[idx];
                     if (uvGlowThresh < 65536U && photonHash16(photon.id ^ 0x9e3779b9U) >= uvGlowThresh) continue;
                     const auto color = photon.isNeutron ? Color{36, 244, 255, 255} : photonColor(photon.wavelength);
                     DrawTexturePro(blackbodyAura, auraSrc,
-                                   {photon.x - 8.f, photon.y - 8.f, 16.f, 16.f}, {0, 0}, 0, Fade(color, .80f));
+                                   {photon.x - glowHalf, photon.y - glowHalf, glowSize, glowSize}, {0, 0}, 0, Fade(color, .82f));
                     ++uvGlows;
                 }
             }
-            if (softGlow) {
+            if (softGlow && !ultraFarOut) {
                 auto drawSoftTier = [&](const std::vector<std::uint32_t>& tier) {
                     for (std::uint32_t idx : tier) {
                         const auto& photon = photons[idx];
@@ -192,18 +227,20 @@ inline void drawPhotonsAndTrails(const sim::Simulation& simulation, const PixelW
 
         // Pass B: Draw ALL photon core pixels consecutively (single white-texture batch, capped for high FPS!).
         std::size_t budget = zoomedFarOut ? 3500U : 9000U;
-        auto drawCoreTier = [&](const std::vector<std::uint32_t>& tier) {
+        auto drawCoreTier = [&](const std::vector<std::uint32_t>& tier, float coreSz) {
             if (tier.empty() || budget == 0) return;
             const std::uint32_t thresh = (tier.size() <= budget)
                 ? 65536U
                 : static_cast<std::uint32_t>(std::max<std::size_t>(1U, (budget * 65536U) / tier.size()));
+            const float half = (coreSz > 1.0f) ? (coreSz * 0.5f) : 0.0f;
             std::size_t drawn = 0;
             for (std::uint32_t idx : tier) {
+                if (drawn >= budget) break;
                 const auto& photon = photons[idx];
                 if (thresh < 65536U && photonHash16(photon.id) >= thresh) continue;
                 const auto color = photon.isNeutron ? Color{36, 244, 255, 255} : photonColor(photon.wavelength);
-                if (ultraFarOut) {
-                    DrawRectangleV({photon.x, photon.y}, {pixSize, pixSize}, Fade(color, .88f));
+                if (coreSz > 1.05f) {
+                    DrawRectangleV({photon.x - half, photon.y - half}, {coreSz, coreSz}, Fade(color, .90f));
                 } else {
                     DrawRectangle(int(photon.x), int(photon.y), 1, 1, Fade(color, .88f));
                 }
@@ -211,10 +248,10 @@ inline void drawPhotonsAndTrails(const sim::Simulation& simulation, const PixelW
             }
             budget = (drawn >= budget) ? 0U : (budget - drawn);
         };
-        drawCoreTier(uvOnScreen);
+        drawCoreTier(uvOnScreen, uvCoreSize);
         if (!skipNonUV) {
-            drawCoreTier(visOnScreen);
-            if (showingIR) drawCoreTier(irOnScreen);
+            drawCoreTier(visOnScreen, visCoreSize);
+            if (showingIR) drawCoreTier(irOnScreen, visCoreSize);
         }
     }
 }

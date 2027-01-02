@@ -31,6 +31,9 @@ struct AnimalSpriteBank {
     std::array<std::array<Texture2D, Poses>, Variants> walrusAdult{}, walrusBaby{};
     std::array<std::array<Texture2D, 4>, FishVariants> fishAdult{}, fishBaby{};
     std::array<std::array<Texture2D, Poses>, BirdVariants> birdAdult{}, birdBaby{};
+    std::array<std::array<Texture2D, 4>, Variants> mothAdult{}, mothBaby{};
+    std::array<std::array<Texture2D, 4>, Variants> scarabAdult{}, scarabBaby{};
+    std::array<std::array<Texture2D, 4>, Variants> astrophageAdult{}, astrophageBaby{};
     std::array<Texture2D, 4> beeFrames{};
     bool loaded = false;
 
@@ -782,6 +785,228 @@ struct AnimalSpriteBank {
                                               Color{248, 186, 52, 255});
             }
         }
+
+        // --- 0.39.2 SOLAR MOTH (3 luminous celestial palettes, 12x9 adult / 9x6 baby, 4-frame wingbeat) ---
+        constexpr Coat mothCoats[Variants] = {
+            {{255, 224, 118, 255}, {238, 174,  62, 255}, {154,  92,  34, 255}, {255, 248, 206, 255}}, // Solar Luna Gold
+            {{255, 176, 152, 255}, {236, 108, 148, 255}, {148,  54,  96, 255}, {255, 236, 176, 255}}, // Dawn Rose-Gold
+            {{248, 232, 148, 255}, {142, 214, 252, 255}, { 64, 118, 168, 255}, {255, 252, 224, 255}}, // Corona Gold-Cyan
+        };
+        static constexpr const char* MothAdult0[9] = {
+            ".G........G.",
+            "OFO..OO..OFO",
+            "OFBO.OF.OBFO",
+            "OSFOOFOOOFSO",
+            ".OSFOFFOFSO.",
+            "..OOSFFSOO..",
+            "..OFO..OFO..",
+            "...O....O...",
+            "............"
+        };
+        static constexpr const char* MothAdult1[9] = {
+            "..G......G..",
+            ".OFO.OO.OFO.",
+            ".OFBOOFOBFO.",
+            "..OSFFFFSO..",
+            "..OSFOOFSO..",
+            "...OOFFOO...",
+            "...OFOOFO...",
+            "....O..O....",
+            "............"
+        };
+        static constexpr const char* MothAdult2[9] = {
+            "...G....G...",
+            "...O.OO.O...",
+            "..OFOFFOFO..",
+            "..OFBFFBFO..",
+            "..OOSFFSOO..",
+            "...OSFFSO...",
+            "...OFOOFO...",
+            "....O..O....",
+            "............"
+        };
+        static constexpr const char* const* MothAdultFrames[4] = {MothAdult0, MothAdult1, MothAdult2, MothAdult1};
+        static constexpr const char* MothBaby0[6] = {
+            "G.......G",
+            "OFO.O.OFO",
+            "OBFOFOFBO",
+            ".OSFFFSO.",
+            "..OFOFO..",
+            "...O.O..."
+        };
+        static constexpr const char* MothBaby1[6] = {
+            ".G.....G.",
+            ".OF.O.FO.",
+            ".OBFFFOO.",
+            "..OSFSO..",
+            "..OFOFO..",
+            "...O.O..."
+        };
+        static constexpr const char* MothBaby2[6] = {
+            "..G...G..",
+            "..O.O.O..",
+            ".OFBFBO..",
+            "..OSFSO..",
+            "...OFO...",
+            "........."
+        };
+        static constexpr const char* const* MothBabyFrames[4] = {MothBaby0, MothBaby1, MothBaby2, MothBaby1};
+        for (int v = 0; v < Variants; ++v) {
+            for (int f = 0; f < 4; ++f) {
+                mothAdult[v][f] = buildSprite(12, 9, MothAdultFrames[f], mothCoats[v].fill, mothCoats[v].shade, mothCoats[v].outline, mothCoats[v].belly);
+                mothBaby[v][f]  = buildSprite(9,  6, MothBabyFrames[f],  mothCoats[v].fill, mothCoats[v].shade, mothCoats[v].outline, mothCoats[v].belly);
+            }
+        }
+
+        // --- 0.39.4 SOLAR SCARAB (3 metallic gold palettes, 9x6 adult / 6x6 baby; frames 0-1 scuttle, 2-3 wing-flutter!) ---
+        constexpr Coat scarabCoats[Variants] = {
+            {{255, 214,  62, 255}, {224, 162,  28, 255}, {112,  72,  16, 255}, {255, 246, 178, 255}}, // Royal Egyptian Gold
+            {{248, 184,  64, 255}, {204, 122,  32, 255}, { 98,  52,  18, 255}, {255, 232, 152, 255}}, // Sun-Copper Gold
+            {{236, 220,  74, 255}, {136, 198,  92, 255}, { 62,  92,  36, 255}, {252, 248, 192, 255}}, // Iridescent Emerald-Gold
+        };
+        static constexpr const char* ScarabAdult0[6] = {
+            "..OOOOO..",
+            ".OBFFFOO.",
+            "OFFFSSFFO",
+            "OSSSSSSOO",
+            ".O.O.O.O.",
+            "........."
+        };
+        static constexpr const char* ScarabAdult1[6] = {
+            "..OOOOO..",
+            ".OBFFFOO.",
+            "OFFFSSFFO",
+            "OSSSSSSOO",
+            "O.O.O.O..",
+            "........."
+        };
+        static constexpr const char* ScarabAdultFly0[6] = {
+            "GG.....GG",
+            "OGGOOOGGO",
+            ".OBFFFOO.",
+            "OFFSSSFFO",
+            ".OOOOOOO.",
+            "........."
+        };
+        static constexpr const char* ScarabAdultFly1[6] = {
+            "..G...G..",
+            ".OGOOOGO.",
+            ".OBFFFOO.",
+            "OFFSSSFFO",
+            ".OOOOOOO.",
+            "........."
+        };
+        static constexpr const char* const* ScarabAdultFrames[4] = {
+            ScarabAdult0, ScarabAdult1, ScarabAdultFly0, ScarabAdultFly1
+        };
+        static constexpr const char* ScarabBaby0[6] = {
+            "......",
+            ".OOOO.",
+            "OBFFOO",
+            "OSSSSO",
+            ".O..O.",
+            "......"
+        };
+        static constexpr const char* ScarabBaby1[6] = {
+            "......",
+            ".OOOO.",
+            "OBFFOO",
+            "OSSSSO",
+            "O..O..",
+            "......"
+        };
+        static constexpr const char* ScarabBabyFly0[6] = {
+            "G....G",
+            "OGOOOG",
+            "OBFFOO",
+            ".OOOO.",
+            "......",
+            "......"
+        };
+        static constexpr const char* ScarabBabyFly1[6] = {
+            ".G..G.",
+            ".OOOO.",
+            "OBFFOO",
+            ".OOOO.",
+            "......",
+            "......"
+        };
+        static constexpr const char* const* ScarabBabyFrames[4] = {
+            ScarabBaby0, ScarabBaby1, ScarabBabyFly0, ScarabBabyFly1
+        };
+        for (int v = 0; v < Variants; ++v) {
+            for (int f = 0; f < 4; ++f) {
+                scarabAdult[v][f] = buildSprite(9, 6, ScarabAdultFrames[f], scarabCoats[v].fill, scarabCoats[v].shade, scarabCoats[v].outline, scarabCoats[v].belly);
+                scarabBaby[v][f]  = buildSprite(6, 6, ScarabBabyFrames[f],  scarabCoats[v].fill, scarabCoats[v].shade, scarabCoats[v].outline, scarabCoats[v].belly);
+            }
+        }
+
+        // --- 0.39.6 ASTROPHAGE (tiny deep-space solar microbe with glowing Petrova-red core: 6x6) ---
+        constexpr Coat astroCoats[Variants] = {
+            {{62, 22, 48, 255}, {34, 14, 30, 255}, {122, 34, 62, 255}, {255, 58, 74, 255}},  // Obsidian-crimson
+            {{48, 24, 58, 255}, {26, 14, 36, 255}, {108, 42, 82, 255}, {255, 84, 52, 255}},  // Deep plum-ember
+            {{42, 28, 44, 255}, {22, 16, 26, 255}, {136, 38, 54, 255}, {255, 42, 92, 255}},  // Charcoal-ruby
+        };
+        static constexpr const char* AstroIdle0[6] = {
+            "..OO..",
+            ".OFFO.",
+            "OFBBFO",
+            "OFBBFO",
+            ".OSFO.",
+            "..OO.."
+        };
+        static constexpr const char* AstroIdle1[6] = {
+            "..OO..",
+            ".OSFO.",
+            "OFBBFO",
+            "OFBBFO",
+            ".OFFO.",
+            "..OO.."
+        };
+        static constexpr const char* AstroThrust0[6] = {
+            "..BO..",
+            ".OBBO.",
+            "OBBBBO",
+            "OBBBBO",
+            ".OBBO.",
+            "..OB.."
+        };
+        static constexpr const char* AstroThrust1[6] = {
+            "..OO..",
+            ".OBBO.",
+            "OBTTBO",
+            "OBBBBO",
+            ".OBBO.",
+            "..OO.."
+        };
+        static constexpr const char* const* AstroFrames[4] = {
+            AstroIdle0, AstroIdle1, AstroThrust0, AstroThrust1
+        };
+        static constexpr const char* AstroBaby0[6] = {
+            "......",
+            "..OO..",
+            ".OBBO.",
+            ".OFFO.",
+            "..OO..",
+            "......"
+        };
+        static constexpr const char* AstroBaby1[6] = {
+            "......",
+            "..OO..",
+            ".OBBO.",
+            ".OBBO.",
+            "..OO..",
+            "......"
+        };
+        static constexpr const char* const* AstroBabyFrames[4] = {
+            AstroBaby0, AstroBaby1, AstroBaby1, AstroBaby0
+        };
+        for (int v = 0; v < Variants; ++v) {
+            for (int f = 0; f < 4; ++f) {
+                astrophageAdult[v][f] = buildSprite(6, 6, AstroFrames[f], astroCoats[v].fill, astroCoats[v].shade, astroCoats[v].outline, astroCoats[v].belly);
+                astrophageBaby[v][f]  = buildSprite(6, 6, AstroBabyFrames[f], astroCoats[v].fill, astroCoats[v].shade, astroCoats[v].outline, astroCoats[v].belly);
+            }
+        }
         loaded = true;
     }
 
@@ -809,6 +1034,15 @@ struct AnimalSpriteBank {
                 if (birdAdult[v][p].id) UnloadTexture(birdAdult[v][p]);
                 if (birdBaby[v][p].id)  UnloadTexture(birdBaby[v][p]);
             }
+        for (int v = 0; v < Variants; ++v)
+            for (int f = 0; f < 4; ++f) {
+                if (mothAdult[v][f].id) UnloadTexture(mothAdult[v][f]);
+                if (mothBaby[v][f].id)  UnloadTexture(mothBaby[v][f]);
+                if (scarabAdult[v][f].id) UnloadTexture(scarabAdult[v][f]);
+                if (scarabBaby[v][f].id)  UnloadTexture(scarabBaby[v][f]);
+                if (astrophageAdult[v][f].id) UnloadTexture(astrophageAdult[v][f]);
+                if (astrophageBaby[v][f].id)  UnloadTexture(astrophageBaby[v][f]);
+            }
         for (int f = 0; f < 4; ++f) if (beeFrames[f].id) UnloadTexture(beeFrames[f]);
         loaded = false;
     }
@@ -823,6 +1057,14 @@ struct AnimalSpriteBank {
             Texture2D tex{};
             if (a.species == sim::SpeciesId::Bee) {
                 tex = beeFrames[int(a.walkFrame) & 3];
+            } else if (a.species == sim::SpeciesId::SolarMoth) {
+                tex = a.adult ? mothAdult[v][int(a.walkFrame) & 3] : mothBaby[v][int(a.walkFrame) & 3];
+            } else if (a.species == sim::SpeciesId::Scarab) {
+                const int sf = a.jumping ? (2 + (int(a.walkFrame) & 1)) : (int(a.walkFrame) & 1);
+                tex = a.adult ? scarabAdult[v][sf] : scarabBaby[v][sf];
+            } else if (a.species == sim::SpeciesId::Astrophage) {
+                const int af = a.grazing ? (2 + (int(a.walkFrame) & 1)) : (int(a.walkFrame) & 1);
+                tex = astrophageAdult[v][af];
             } else if (a.species == sim::SpeciesId::Fish) {
                 const int fv = int(a.variant) % FishVariants;
                 tex = a.adult ? fishAdult[fv][int(a.walkFrame) & 3] : fishBaby[fv][int(a.walkFrame) & 3];
@@ -854,8 +1096,16 @@ struct AnimalSpriteBank {
                 const float s = u * u * (3.0f - 2.0f * u);
                 angleDeg = cardDeg + (diff >= 0.0f ? 45.0f : -45.0f) * s;
             }
-            float wWorld = (a.species == sim::SpeciesId::Bee) ? 2.0f : float(a.length);
-            float hWorld = (a.species == sim::SpeciesId::Bee) ? 2.0f : float(a.height);
+            float wWorld = (a.species == sim::SpeciesId::Bee) ? 2.0f
+                         : (a.species == sim::SpeciesId::SolarMoth) ? (a.adult ? 3.8f : 2.6f)
+                         : (a.species == sim::SpeciesId::Scarab) ? (a.adult ? 2.8f : 2.0f)
+                         : (a.species == sim::SpeciesId::Astrophage) ? 1.8f
+                         : float(a.length);
+            float hWorld = (a.species == sim::SpeciesId::Bee) ? 2.0f
+                         : (a.species == sim::SpeciesId::SolarMoth) ? (a.adult ? 2.9f : 2.0f)
+                         : (a.species == sim::SpeciesId::Scarab) ? (a.adult ? 2.0f : 1.5f)
+                         : (a.species == sim::SpeciesId::Astrophage) ? 1.8f
+                         : float(a.height);
             if (a.species == sim::SpeciesId::Fish) {
                 // Varying fish sizes (0.82x small, 1.0x medium, 1.22x large) per individual!
                 static constexpr float FishScale[3] = {0.82f, 1.00f, 1.22f};
@@ -872,8 +1122,10 @@ struct AnimalSpriteBank {
                 dispOff = grids[a.owner].displayOffset();
             }
 
-            const float cx = a.x + rUx * (hWorld * 0.50f) + dispOff.x;
-            const float cy = a.y + rUy * (hWorld * 0.50f) + dispOff.y;
+            const float yLift = (a.species == sim::SpeciesId::SolarMoth) ? 0.36f
+                              : (a.species == sim::SpeciesId::Scarab) ? 0.32f : 0.50f;
+            const float cx = a.x + rUx * (hWorld * yLift) + dispOff.x;
+            const float cy = a.y + rUy * (hWorld * yLift) + dispOff.y;
 
             const Rectangle src{
                 0.0f, 0.0f,

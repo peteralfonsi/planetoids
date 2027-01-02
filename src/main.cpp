@@ -151,7 +151,7 @@ void drawStarfield(Texture2D clouds,const Camera2D& camera,int width,int height)
 int main() {
     SetTraceLogLevel(LOG_WARNING);
     SetConfigFlags(FLAG_WINDOW_RESIZABLE);
-    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.38.1");
+    InitWindow(WindowWidth, WindowHeight, "Planetoids 0.39.4");
     SetExitKey(KEY_NULL);
     SetWindowMinSize(670, 604);
     SetTargetFPS(60);
@@ -211,6 +211,7 @@ int main() {
     DebugPanel debugPanel;
     ElementEditor editor;
     BodyEditor bodyEditor;
+    std::uint64_t lockedBodyId = 0;
     ToolEditor toolEditor;
     ScenarioMenu scenarios;
     int brushRadius = 3;
@@ -272,7 +273,7 @@ int main() {
             pinnedOrganismId = 0;
         }
         if (toolEditor.kind) toolEditor.input(palette,simulation,mouse,leftPress);
-        else if (bodyEditor.target) bodyEditor.input(simulation,mouse,leftPress);
+        else if (bodyEditor.target) bodyEditor.input(simulation,mouse,leftPress,lockedBodyId);
         else if (wasEditing) editor.input(simulation, mouse, leftPress);
         else if (!debugMenuOpen && overWorld && shift && leftPress) {
             const auto at = GetScreenToWorld2D(mouse, camera);
@@ -339,7 +340,9 @@ int main() {
         }
         bool chronicleConsumed = false;
         if (!editing && !debugMenuOpen && chronicle.open) {
+            const Vector2 preChronTarget = camera.target;
             chronicleConsumed = chronicle.input(simulation, camera, mouse, leftPress, wheel, screenWidth, screenHeight);
+            if (camera.target.x != preChronTarget.x || camera.target.y != preChronTarget.y) lockedBodyId = 0;
         }
         const bool typingSearch = searchFilter.focused || chronicle.searchFocused;
         if (editing || typingSearch) {
@@ -376,6 +379,7 @@ int main() {
                     chronicle.open = !chronicle.open;
                 } else if(scenarios.input(mouse,leftPress,simulation,camera,screenWidth,screenHeight)) {
                     painting=erasing=draggingCamera=false;
+                    lockedBodyId=0;
                     brush.reset();
                 }
                 else if(!scenarios.open) {
@@ -428,15 +432,18 @@ int main() {
         if (IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) draggingCamera = false;
         if (draggingCamera && shift && IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
             const Vector2 delta{mouse.x - previousMouse.x, mouse.y - previousMouse.y};
-            camera.target.x -= delta.x / camera.zoom;
-            camera.target.y -= delta.y / camera.zoom;
+            if (delta.x != 0.0f || delta.y != 0.0f) {
+                lockedBodyId = 0;
+                camera.target.x -= delta.x / camera.zoom;
+                camera.target.y -= delta.y / camera.zoom;
+            }
         }
         if (!modal) {
             const float pan = 520.f * frameTime / camera.zoom;
-            if (IsKeyDown(KEY_LEFT)) camera.target.x -= pan;
-            if (IsKeyDown(KEY_RIGHT)) camera.target.x += pan;
-            if (IsKeyDown(KEY_UP)) camera.target.y -= pan;
-            if (IsKeyDown(KEY_DOWN)) camera.target.y += pan;
+            if (IsKeyDown(KEY_LEFT))  { lockedBodyId = 0; camera.target.x -= pan; }
+            if (IsKeyDown(KEY_RIGHT)) { lockedBodyId = 0; camera.target.x += pan; }
+            if (IsKeyDown(KEY_UP))    { lockedBodyId = 0; camera.target.y -= pan; }
+            if (IsKeyDown(KEY_DOWN))  { lockedBodyId = 0; camera.target.y += pan; }
         }
 
         if (!modal && overWorld && !overChronicle && shift && wheel != 0) {
@@ -445,11 +452,15 @@ int main() {
             wheelRemainder -= delta;
             brushRadius = std::clamp(brushRadius + delta, 1, 100);
         } else if (!modal && overWorld && !overChronicle && wheel != 0) {
-            const Vector2 worldBeforeZoom = GetScreenToWorld2D(mouse, camera);
-            camera.zoom = std::clamp(camera.zoom * std::pow(1.12f, wheel), 0.035f, 12.0f);
-            const Vector2 worldAfterZoom = GetScreenToWorld2D(mouse, camera);
-            camera.target.x += worldBeforeZoom.x - worldAfterZoom.x;
-            camera.target.y += worldBeforeZoom.y - worldAfterZoom.y;
+            if (lockedBodyId != 0) {
+                camera.zoom = std::clamp(camera.zoom * std::pow(1.12f, wheel), 0.035f, 12.0f);
+            } else {
+                const Vector2 worldBeforeZoom = GetScreenToWorld2D(mouse, camera);
+                camera.zoom = std::clamp(camera.zoom * std::pow(1.12f, wheel), 0.035f, 12.0f);
+                const Vector2 worldAfterZoom = GetScreenToWorld2D(mouse, camera);
+                camera.target.x += worldBeforeZoom.x - worldAfterZoom.x;
+                camera.target.y += worldBeforeZoom.y - worldAfterZoom.y;
+            }
         }
 
         camera.target.x = std::clamp(camera.target.x, 0.0f, float(grid.width()));
@@ -660,6 +671,21 @@ int main() {
         const unsigned sparkle = static_cast<unsigned>(stepped * 24);
         const unsigned liquidFrame = debugPanel.liquidShimmer ? (1U + static_cast<unsigned>(stepped * 3)) : 0U;
         const auto revision = simulation.planetoid().grid.revision();
+        // 0.39.1 Camera lock onto a potentially moving gravicenter (updated post-step before viewWindow/draw).
+        const sim::GravityGrid* lockedGrid = nullptr;
+        if (lockedBodyId != 0) {
+            for (const auto& g : simulation.planetoid().field.grids) {
+                if (g.body == lockedBodyId) { lockedGrid = &g; break; }
+            }
+            if (lockedGrid) {
+                const auto pos = lockedGrid->position();
+                camera.target.x = std::clamp(pos.x, 0.0f, float(grid.width()));
+                camera.target.y = std::clamp(pos.y, 0.0f, float(grid.height()));
+            } else {
+                lockedBodyId = 0;
+            }
+        }
+
         const auto origin = GetScreenToWorld2D({Sidebar, 0}, camera);
         const auto window = pixelWindow(origin.x, origin.y, screenWidth - Sidebar, screenHeight - Strip, camera.zoom);
         const bool temperatureView=views.current==View::Temperature;
@@ -701,6 +727,7 @@ int main() {
         const Color tint = (views.current == View::Search) ? Color{72,78,88,200}
                          : (views.current == View::Gravity) ? Color{155,165,180,195} : WHITE;
         if(incandescentView) drawBlackbodyAuras(simulation,window,camera.zoom,interpolate,blackbodyAura);
+        if(views.current==View::Normal) ui::drawCoralAuras(simulation,camera.zoom,sparkle,blackbodyAura);
         if(views.current==View::Normal) drawGasAuras(simulation,window,camera.zoom,interpolate,sparkle,blackbodyAura);
         if (window.stride == 1) renderer.draw(tint);
         else DrawTextureEx(worldTexture, {float(window.left), float(window.top)}, 0, float(window.stride), tint);
@@ -1851,9 +1878,20 @@ int main() {
         }
         scenarios.draw(screenWidth,screenHeight);
         views.draw(screenHeight);
+        if (lockedGrid) {
+            const Color tint = ColorFromHSV(lockedGrid->hue, 0.64f, 1.0f);
+            const char* pillTxt = TextFormat("FOLLOWING: %s   (pan to unlock)", lockedGrid->name.c_str());
+            const int tw = width(pillTxt, 15);
+            const float pw = float(tw + 26);
+            const float px = Sidebar + (float(screenWidth - Sidebar) - pw) * 0.5f;
+            const Rectangle pill{px, 10.f, pw, 26.f};
+            DrawRectangleRounded(pill, 0.25f, 6, Color{14, 20, 34, 220});
+            DrawRectangleRoundedLinesEx(pill, 0.25f, 6, 1.f, tint);
+            label(pillTxt, int(px) + 13, 15, tint, 15);
+        }
         if (showTimings) timings.display(screenWidth - 266);
         if (toolEditor.kind) toolEditor.draw();
-        if (bodyEditor.target) bodyEditor.draw();
+        if (bodyEditor.target) bodyEditor.draw(lockedBodyId);
         if (editor.target) editor.draw();
         drawLifeInspectorCard(simulation, views.current, overWorld, cursor, mouse, screenWidth, screenHeight, leftPress, debugMenuOpen, wasEditing, pinnedOrganismId, pinnedOrganismPos);
         if (debugMenuOpen) debugPanel.draw(simulation, blobs);

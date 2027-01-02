@@ -1213,6 +1213,14 @@ void Simulation::updateMembranes() {
                         }
                         continue;
                     }
+                    // 0.39.4 Never target stars (deflect gently away if drifting near one!)
+                    if (isStarGravityGrid(gg)) {
+                        if (dist < gg.outer() * 0.75f) {
+                            m.vx -= (dx / dist) * 0.012f;
+                            m.vy -= (dy / dist) * 0.012f;
+                        }
+                        continue;
+                    }
                     const float score = (gg.mass() + 1500.0f) / (dist * dist);
                     if (score > bestScore) {
                         bestScore = score;

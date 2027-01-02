@@ -2,11 +2,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <unordered_set>
 
 namespace sim {
 
-bool Simulation::reproduceOrganismStep(Organism& org) {
+bool Simulation::reproduceOrganismStep(Organism& org, float flareAimX, float flareAimY, bool hasFlareAim) {
     if (org.body.empty()) return false;
     const auto spec = speciesSpec(org.species);
     if (!spec.reproduces || spec.seedMaterial == Material{}) return false;
@@ -35,6 +36,94 @@ bool Simulation::reproduceOrganismStep(Organism& org) {
                 mutatedToSp = pickSp;
             }
         }
+    }
+
+    // 0.39.0 Flare Coral: rare dramatic solar-flare jet of Plasma + Helium + Coral Fragments
+    // (+ 25% chance of a rare heavy element), launched at high escape velocity to clear the star's gravity!
+    if (org.species == SpeciesId::FlareCoral) {
+        const auto* tipP = particles_.get(org.body.back());
+        if (!tipP) return false;
+        const int bx = tipP->x(), by = tipP->y();
+        const float starTemp = std::max(2500.0f, tipP->temperature);
+        const float normalAng = std::atan2(uy, ux);
+        float baseAng = normalAng;
+        if (hasFlareAim) {
+            float dAng = std::atan2(flareAimY, flareAimX) - normalAng;
+            while (dAng >  std::numbers::pi_v<float>) dAng -= 2.0f * std::numbers::pi_v<float>;
+            while (dAng < -std::numbers::pi_v<float>) dAng += 2.0f * std::numbers::pi_v<float>;
+            baseAng = normalAng + std::clamp(dAng, -0.96f, 0.96f); // clamp within +-55 deg of outward normal
+        }
+        const std::uint64_t fromB = (org.originBody != 0) ? org.originBody : exclusiveBodyAt(bx, by);
+
+        auto launchJetParticle = [&](Material mat, float spd, float tempC, float spreadRad, bool isSeed) {
+            const float ang = baseAng + (float(int(rng_() % 201U) - 100) * 0.01f) * spreadRad;
+            const float jx = std::cos(ang), jy = std::sin(ang);
+            for (int step = 2; step <= 8; ++step) {
+                const int sx = bx + int(std::lround(jx * float(step)));
+                const int sy = by + int(std::lround(jy * float(step)));
+                if (!planetoid_.grid.inBounds(sx, sy) || planetoid_.grid.at(sx, sy) != 0) continue;
+                if (spawn(mat, sx, sy)) {
+                    const ParticleHandle sh = planetoid_.grid.at(sx, sy);
+                    if (auto* sp = particles_.get(sh)) {
+                        sp->body = 0;
+                        sp->temperature = std::min(MaxTemperature, tempC);
+                        sp->vx = jx * spd;
+                        sp->vy = jy * spd;
+                        planetoid_.grid.markThermalDirty(sx, sy, sp->owner);
+                        scheduleUnfused(sh, *sp);
+                        if (isSeed && fromB != 0) seedOrigins_[sh] = {fromB, tickCount_, 0, 0};
+                    }
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        // Violent outward solar-flare jet: 7-11 Plasma + 5-8 Helium + 1-2 Coral Fragments + 25% rare heavy element!
+        // Launched well past escape velocity so the prominence & seeds clear the star's gravity well cleanly!
+        const int nPlasma = 7 + int(rng_() % 5U);
+        const int nHelium = 5 + int(rng_() % 4U);
+        const int nSeeds  = hasFlareAim ? int(rng_() % 2U) : (1 + int(rng_() % 2U));
+        for (int i = 0; i < nPlasma; ++i)
+            launchJetParticle(Material::Plasma, 18.0f + float(rng_() % 60U) * 0.10f, std::max(7500.0f, starTemp * 1.4f), 0.22f, false);
+        for (int i = 0; i < nHelium; ++i)
+            launchJetParticle(Material::Helium, 15.0f + float(rng_() % 50U) * 0.10f, std::max(4000.0f, starTemp), 0.28f, false);
+        for (int i = 0; i < nSeeds; ++i)
+            launchJetParticle(emitSeedMat, 14.5f + float(rng_() % 35U) * 0.10f, starTemp, 0.20f, true);
+        if ((rng_() % 100U) < 25U) {
+            constexpr Material rares[] = {
+                Material::Gold, Material::Platinum, Material::Gallium,
+                Material::Lead, Material::Iridium, Material::Phosphor
+            };
+            const Material rm = rares[rng_() % std::size(rares)];
+            launchJetParticle(rm, 13.5f + float(rng_() % 30U) * 0.10f, std::min(2400.0f, starTemp), 0.18f, false);
+        }
+
+        // 0.39.6 Direct flare-cone scorch: vaporize up to 3 Astrophage caught in the blazing plasma jet!
+        if (!animals_.empty()) {
+            const float jx = std::cos(baseAng), jy = std::sin(baseAng);
+            int scorched = 0;
+            for (auto& an : animals_) {
+                if (scorched >= 3) break;
+                if (!an.alive || an.species != SpeciesId::Astrophage) continue;
+                float ax = 0.0f, ay = 0.0f;
+                animalWorldPos(an, ax, ay);
+                const float dx = ax - (float(bx) + 0.5f), dy = ay - (float(by) + 0.5f);
+                const float d2 = dx * dx + dy * dy;
+                if (d2 > 54.0f * 54.0f) continue;
+                const float d = std::max(1.0f, std::sqrt(d2));
+                if ((dx * jx + dy * jy) / d >= 0.84f) { // within ~32 deg cone of the plasma jet
+                    killAnimal(an, "Vaporized by Flare Coral");
+                    ++scorched;
+                }
+            }
+        }
+
+        if (explosiveFlashes_.size() < 320) {
+            explosiveFlashes_.push_back({float(bx) + 0.5f, float(by) + 0.5f, 0, 18, 28.0f, 2, 330}); // blazing pink-gold flare!
+        }
+        ++visualRevision_;
+        return true;
     }
 
     // Special Pitcher-Pod behavior: violently launch a Soap bubble into space packed with

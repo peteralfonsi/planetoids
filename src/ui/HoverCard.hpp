@@ -40,13 +40,30 @@ inline void drawLifeInspectorCard(const sim::Simulation& simulation, View curren
             if (const auto ainfo = simulation.inspectAnimal(showAnimalId)) {
                 const auto spec = sim::speciesSpec(ainfo->species);
                 const int cardW = 316;
-                const int cardH = 148 + int(spec.requirementCount) * 26;
+                const int extraH = (ainfo->species == sim::SpeciesId::Scarab || ainfo->species == sim::SpeciesId::Astrophage) ? 26 : 0;
+                const int cardH = 148 + int(spec.requirementCount) * 26 + extraH;
                 const int cx = std::clamp(int(cardAnchor.x), Sidebar + 8, screenWidth - cardW - 8);
                 const int cy = std::clamp(int(cardAnchor.y), 8, screenHeight - Strip - cardH - 8);
                 DrawRectangle(cx, cy, cardW, cardH, Color{14, 19, 31, 242});
                 const Color spCol{spec.lifeViewColor.r, spec.lifeViewColor.g, spec.lifeViewColor.b, 255};
                 DrawRectangleLinesEx({float(cx), float(cy), float(cardW), float(cardH)}, 1.5f, spCol);
-                const char* stStr = ainfo->state == sim::AnimalState::Grazing ? "Grazing"
+                const char* stStr = (ainfo->species == sim::SpeciesId::SolarMoth)
+                                  ? (ainfo->mothPhase == 0 ? "Seeking Sun"
+                                   : ainfo->mothPhase == 1 ? "Charging at Sun"
+                                   : ainfo->mothPhase == 2 ? "Returning to Planet"
+                                   : "Planet Roosting")
+                                  : (ainfo->species == sim::SpeciesId::Scarab)
+                                  ? (ainfo->state == sim::AnimalState::Flying ? "Pushing Star!"
+                                   : ainfo->state == sim::AnimalState::Airborne ? "Jumping Ship"
+                                   : ainfo->state == sim::AnimalState::Grazing ? "Eating Starstuff"
+                                   : ainfo->state == sim::AnimalState::Roosting ? "Resting"
+                                   : "Scuttling")
+                                  : (ainfo->species == sim::SpeciesId::Astrophage)
+                                  ? (ainfo->mothPhase == 0 ? "Seeking Star"
+                                   : ainfo->mothPhase == 1 ? "Feeding at Star"
+                                   : ainfo->mothPhase == 2 ? "Migrating to CO2"
+                                   : "Breeding in CO2")
+                                  : ainfo->state == sim::AnimalState::Grazing ? "Grazing"
                                   : ainfo->state == sim::AnimalState::SeekingFood ? "Seeking food"
                                   : ainfo->state == sim::AnimalState::Swimming ? "Swimming"
                                   : ainfo->state == sim::AnimalState::Hunting ? "Hunting"
@@ -58,7 +75,10 @@ inline void drawLifeInspectorCard(const sim::Simulation& simulation, View curren
                                   : ainfo->state == sim::AnimalState::Frozen ? "Frozen (Space)"
                                   : ainfo->state == sim::AnimalState::Tangled ? "Tangled (Balloon)"
                                   : ainfo->state == sim::AnimalState::Airborne ? "Jumping/Air" : "Roaming";
-                label(TextFormat("%s #%u (%s)", spec.name, ainfo->id, ainfo->adult ? "Adult" : "Baby"), cx + 10, cy + 7, spCol, 19);
+                label(ainfo->species == sim::SpeciesId::Astrophage
+                          ? TextFormat("%s #%u", spec.name, ainfo->id)
+                          : TextFormat("%s #%u (%s)", spec.name, ainfo->id, ainfo->adult ? "Adult" : "Baby"),
+                      cx + 10, cy + 7, spCol, 19);
                 label(TextFormat("State: %s   %.1f C   Age %d/%dt", stStr, ainfo->temperature, ainfo->age, ainfo->maxAge), cx + 10, cy + 29, TextMuted, 13);
                 int ry = cy + 49;
                 for (std::uint8_t ri = 0; ri < spec.requirementCount; ++ri) {
@@ -90,6 +110,30 @@ inline void drawLifeInspectorCard(const sim::Simulation& simulation, View curren
                 DrawRectangle(cx + 10, ry + 16, cardW - 20, 5, PanelEdge);
                 DrawRectangle(cx + 10, ry + 16, int((cardW - 20) * hFrac), 5, hCol);
                 ry += 26;
+                if (ainfo->species == sim::SpeciesId::Scarab) {
+                    const float fFrac = std::clamp(float(ainfo->scarabFuelCharge) / 100.0f, 0.f, 1.f);
+                    const Color fCol = (ainfo->scarabFuelCharge >= 100) ? Color{255, 224, 72, 255} : Color{236, 178, 56, 255};
+                    label("Stoked Fuel (Breed)", cx + 10, ry, TextMain, 14);
+                    const char* fTxt = (ainfo->scarabFuelCharge >= 100)
+                        ? "READY (100%)" : TextFormat("%d / 100", ainfo->scarabFuelCharge);
+                    label(fTxt, cx + cardW - width(fTxt, 13) - 10, ry, fCol, 13);
+                    DrawRectangle(cx + 10, ry + 16, cardW - 20, 5, PanelEdge);
+                    DrawRectangle(cx + 10, ry + 16, int((cardW - 20) * fFrac), 5, fCol);
+                    ry += 26;
+                } else if (ainfo->species == sim::SpeciesId::Astrophage) {
+                    const float eFrac = std::clamp(ainfo->astrophageEnergy / 100.0f, 0.f, 1.f);
+                    const Color eCol = (ainfo->astrophageEnergy >= 72.0f) ? Color{255, 92, 92, 255}
+                                     : (ainfo->astrophageEnergy >= 25.0f) ? Color{240, 146, 78, 255}
+                                                                          : Color{150, 96, 112, 255};
+                    label("Light Energy Bank", cx + 10, ry, TextMain, 14);
+                    const char* eTxt = (ainfo->astrophageEnergy >= 72.0f)
+                        ? TextFormat("CHARGED (%.0f%%)", ainfo->astrophageEnergy)
+                        : TextFormat("%.0f / 100", ainfo->astrophageEnergy);
+                    label(eTxt, cx + cardW - width(eTxt, 13) - 10, ry, eCol, 13);
+                    DrawRectangle(cx + 10, ry + 16, cardW - 20, 5, PanelEdge);
+                    DrawRectangle(cx + 10, ry + 16, int((cardW - 20) * eFrac), 5, eCol);
+                    ry += 26;
+                }
                 label(ainfo->adult ? TextFormat("Next birth: %dt", ainfo->reproTimer)
                                    : TextFormat("Adulthood in: %dt", ainfo->growTimer),
                       cx + 10, ry + 2, TextMuted, 13);

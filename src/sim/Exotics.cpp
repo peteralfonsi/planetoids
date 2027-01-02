@@ -1736,9 +1736,21 @@ void Simulation::triggerSupernova(const std::vector<ParticleHandle>& starPixels)
     // 2. Apocalyptic radial burst of Gamma rays (+50% stronger!), X-rays, UV, visible flash,
     //    and heavy Neutrons, emitted from the outer photosphere rim with a slightly slower primary
     //    wavefront (~0.62x speed) so the blazing shell visibly sweeps across the system!
+    //    0.39.4: Dying Scarabs on the star absorb part of the radiation burst (up to 45%)!
     const float starRadius = std::sqrt(float(aliveCount) / std::numbers::pi_v<float>);
     const float emitR = starRadius + 3.5f;
-    const int photonBurst = std::clamp(int(std::lround(2100.0f + float(aliveCount) * 27.0f)), 2100, 13500);
+    std::vector<std::size_t> supernovaScarabs;
+    for (std::size_t ai = 0; ai < animals_.size(); ++ai) {
+        const auto& a = animals_[ai];
+        if (!a.alive || a.species != SpeciesId::Scarab) continue;
+        float ax = 0.0f, ay = 0.0f;
+        animalWorldPos(a, ax, ay);
+        const float d2 = (ax - float(cx)) * (ax - float(cx)) + (ay - float(cy)) * (ay - float(cy));
+        if (d2 <= (starRadius + 48.0f) * (starRadius + 48.0f)) supernovaScarabs.push_back(ai);
+    }
+    const float scarabAbsorbFrac = std::min(0.45f, float(supernovaScarabs.size()) * 0.06f);
+    const int baseBurst = std::clamp(int(std::lround(2100.0f + float(aliveCount) * 27.0f)), 2100, 13500);
+    const int photonBurst = std::max(400, int(std::lround(float(baseBurst) * (1.0f - scarabAbsorbFrac))));
     const float speed = std::max(4.0f, float(settings_.photonSpeed));
     const float phase = float(rng_() % 360U) * 0.017453f;
     const double gammaBaseWt = 1.70 + 0.45 * double(sizeScale);
@@ -1942,6 +1954,13 @@ void Simulation::triggerSupernova(const std::vector<ParticleHandle>& starPixels)
             remMass -= std::max(4.0f, emMass);
         }
     }
+    // 0.39.4 Kill Scarabs caught in the supernova after the star itself is destroyed so their bodies
+    // (which absorbed part of the radiation burst above) turn into Gold!
+    for (std::size_t ai : supernovaScarabs) {
+        if (ai < animals_.size() && animals_[ai].alive) {
+            killAnimal(animals_[ai], "Supernova radiation shield");
+        }
+    }
     // Zero out the exploding star's old GravityGrid immediately and sever body lineage
     // on all particles that belonged to it so the destroyed star's gravity field & name NEVER survive!
     std::vector<std::uint64_t> deadBodyIds;
@@ -2063,10 +2082,11 @@ void Simulation::updateStarstuff() {
             const float targetF = starstuffTargetTemp(int(std::lround(effSize)));
             const int targetC = int(std::lround(targetF));
 
-            // Progressive stellar nucleosynthesis (H -> He -> C -> O -> Si -> Fe) at a medium-slow pace,
-            // faster in hotter stars and faster in the interior core than on the outer surface!
+            // 0.39.3 Progressive stellar nucleosynthesis (H -> He -> C -> O -> Si -> Fe):
+            // 10x slower with uniform per-stage duration (~5,000-13,000 ticks/stage depending on star temp),
+            // faster in the interior core than on the outer surface!
             const float tempFactor = std::clamp((targetF - 1000.0f) / 3000.0f, 0.35f, 2.5f);
-            const float baseBurnProb = 0.012f * tempFactor; // ~1.2%..3% per 16 ticks (~500-1300 ticks/stage)
+            const float baseBurnProb = 0.0012f * tempFactor; // ~0.12%..0.30% per 16 ticks (~5k-13k ticks/stage)
             for (ParticleHandle ch : queue) {
                 auto* cp = particles_.get(ch);
                 if (!cp || !cp->alive) continue;
@@ -2083,8 +2103,8 @@ void Simulation::updateStarstuff() {
                             nq && nq->material == Material::Starstuff) ++starNeighbors;
                     }
                     const float coreMult = (starNeighbors == 4) ? 1.8f : 0.65f;
-                    const unsigned thresh = static_cast<unsigned>(std::clamp(baseBurnProb * coreMult * 10000.0f, 1.0f, 9500.0f));
-                    if ((rng_() % 10000U) < thresh) {
+                    const unsigned thresh = static_cast<unsigned>(std::clamp(baseBurnProb * coreMult * 100000.0f, 1.0f, 95000.0f));
+                    if ((rng_() % 100000U) < thresh) {
                         cp->aux1 += 1;
                         ++visualRevision_;
                     }
@@ -2115,8 +2135,9 @@ void Simulation::updateStarstuff() {
                 anyHeated = true;
             }
 
-            // 2. Surface accretion / stoking: adjacent non-Starstuff matter is absorbed and
-            //    converted into Starstuff (<fuel>) at ~1:4 for gases (1:3 liquids, 1:2 rocks/powders, 3:4 metals).
+            // 2. Surface accretion / stoking (0.39.3): adjacent non-Starstuff matter is absorbed and
+            //    converted into Starstuff (<fuel>) at 1:20 (5%) for gases and 1:10 (10%) for solids/liquids,
+            //    so stray asteroids don't prematurely trigger supernovas while intentional stoking still works!
             const int px = p->x(), py = p->y();
             for (Cell d : Dirs4) {
                 const int nx = px + d.x, ny = py + d.y;
@@ -2128,17 +2149,14 @@ void Simulation::updateStarstuff() {
                 if (isSolid(q->material) || q->material == Material::BlackHole ||
                     q->material == Material::WhiteHole || q->material == Material::VacuumSeed ||
                     q->material == Material::Strangelet || q->material == Material::Chronite ||
-                    q->material == Material::Lightning || isAntimatter(q->material)) continue;
+                    q->material == Material::Lightning || q->material == Material::Coral ||
+                    q->material == Material::CoralFragment || isAntimatter(q->material)) continue;
 
                 // Gentle per-4-tick uptake chance so fuel streams smoothly into the star surface
                 if ((rng_() % 100U) >= 45U) continue;
                 const Material qMat = q->material;
                 const StarFuel fuel = materialToStarFuel(qMat);
-                unsigned convertPct = 25U; // 1:4 default for gases (Hydrogen, Helium, Oxygen, etc.)
-                if (qMat == Material::CosmicDust) convertPct = 50U;
-                else if (isGas(qMat)) convertPct = 25U;
-                else if (isLiquid(qMat)) convertPct = (properties(qMat).density >= 3.0f) ? 65U : 35U;
-                else convertPct = (properties(qMat).density >= 3.0f) ? 75U : 50U;
+                const unsigned convertPct = isGas(qMat) ? 5U : 10U; // 1:20 for gases, 1:10 for solids/liquids/dust
 
                 if (q->lifeId != 0) detachFromOrganism(nh, *q);
                 if (q->membraneId != 0) detachFromMembrane(nh, *q);

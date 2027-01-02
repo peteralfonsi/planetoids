@@ -114,6 +114,20 @@ const Simulation::Organism* Simulation::findOrganism(std::uint32_t id) const {
     return nullptr;
 }
 
+std::vector<Simulation::CoralAura> Simulation::flareCoralAuras() const {
+    std::vector<CoralAura> out;
+    for (const auto& org : organisms_) {
+        if (!org.alive || org.species != SpeciesId::FlareCoral || org.body.empty()) continue;
+        float sx = 0.0f, sy = 0.0f;
+        int cnt = 0;
+        for (ParticleHandle h : org.body) {
+            if (const auto* p = particles_.get(h)) { sx += float(p->x()) + 0.5f; sy += float(p->y()) + 0.5f; ++cnt; }
+        }
+        if (cnt > 0) out.push_back({sx / float(cnt), sy / float(cnt), org.id});
+    }
+    return out;
+}
+
 std::optional<OrganismInspectInfo> Simulation::inspectOrganism(std::uint32_t id) const {
     const auto* o = findOrganism(id);
     if (!o) return std::nullopt;
@@ -263,6 +277,44 @@ bool Simulation::tryConsumeNearbyGlitter(Organism& org, int radius) {
     return false;
 }
 
+void Simulation::rebuildLightOrgCache() {
+    const int cols = (planetoid_.grid.width() + 63) >> 6;
+    const int rows = (planetoid_.grid.height() + 63) >> 6;
+    if (cols != lightOrgCols_ || rows != lightOrgRows_ ||
+        lightOrgChunkMask_.size() != static_cast<std::size_t>(cols * rows)) {
+        lightOrgCols_ = cols;
+        lightOrgRows_ = rows;
+        lightOrgChunkMask_.assign(static_cast<std::size_t>(cols * rows), 0U);
+        lightOrgTouchedChunks_.clear();
+    } else {
+        for (std::uint32_t idx : lightOrgTouchedChunks_) lightOrgChunkMask_[idx] = 0U;
+        lightOrgTouchedChunks_.clear();
+    }
+    lightOrgCache_.clear();
+    for (std::size_t i = 0; i < organisms_.size(); ++i) {
+        const auto& org = organisms_[i];
+        if (!org.alive || org.body.empty()) continue;
+        if (!(speciesSpec(org.species).absorbsPhotons || org.photosynth)) continue;
+        const auto* p = particles_.get(org.body[0]);
+        if (!p) continue;
+        const int ox = p->x(), oy = p->y();
+        lightOrgCache_.push_back({i, ox, oy});
+        const int cx0 = std::max(0, (ox - 3) >> 6);
+        const int cy0 = std::max(0, (oy - 3) >> 6);
+        const int cx1 = std::min(cols - 1, (ox + 3) >> 6);
+        const int cy1 = std::min(rows - 1, (oy + 3) >> 6);
+        for (int cy = cy0; cy <= cy1; ++cy) {
+            for (int cx = cx0; cx <= cx1; ++cx) {
+                const std::uint32_t cidx = static_cast<std::uint32_t>(cy * cols + cx);
+                if (lightOrgChunkMask_[cidx] == 0U) {
+                    lightOrgChunkMask_[cidx] = 1U;
+                    lightOrgTouchedChunks_.push_back(cidx);
+                }
+            }
+        }
+    }
+}
+
 void Simulation::creditOrganismPhoton(int wx, int wy, float energy, bool reflected) {
     if (energy <= 0.0f) return;
     // Fast O(1) path: direct hit on any living organism pixel (Leaf, Petal, Fungus, etc.)
@@ -280,17 +332,19 @@ void Simulation::creditOrganismPhoton(int wx, int wy, float energy, bool reflect
             }
         }
     }
-    if (reflected) return;
+    if (reflected || lightOrgCache_.empty()) return;
+    // O(1) L1-resident chunk mask rejection: skips 99%+ of photon absorptions (stars, rocks, gas clouds)!
+    const int cx = wx >> 6, cy = wy >> 6;
+    if (cx < 0 || cx >= lightOrgCols_ || cy < 0 || cy >= lightOrgRows_) return;
+    if (lightOrgChunkMask_[static_cast<std::size_t>(cy * lightOrgCols_ + cx)] == 0U) return;
     // Splash credit within 3 px of absorbed photons for 1-px Plastivores and newly-sprouted light plants
-    for (auto& org : organisms_) {
-        if (!org.alive || org.id == directId || org.body.empty()) continue;
-        const bool needsLight = speciesSpec(org.species).absorbsPhotons || org.photosynth;
-        if (!needsLight) continue;
-        const auto* p = particles_.get(org.body[0]);
-        if (!p) continue;
-        const int dx = p->x() - wx, dy = p->y() - wy;
+    for (const auto& entry : lightOrgCache_) {
+        const int dx = entry.x - wx, dy = entry.y - wy;
         if (dx * dx + dy * dy <= 9) {
-            org.photonEnergyBank = std::min(20.0f, org.photonEnergyBank + energy);
+            auto& org = organisms_[entry.orgIdx];
+            if (org.alive && org.id != directId) {
+                org.photonEnergyBank = std::min(20.0f, org.photonEnergyBank + energy);
+            }
         }
     }
 }
@@ -499,6 +553,13 @@ std::optional<SeedInspectInfo> Simulation::inspectSeed(int x, int y) const {
         }));
         addCrit("No Plastivore (3 px)", !hasNear(3, [](const Particle& q) {
             return q.lifeId != 0 && static_cast<SpeciesId>(q.lifeSpecies) == SpeciesId::Plastivore;
+        }));
+    } else if (m == Material::CoralFragment) {
+        info.targetSpecies = SpeciesId::FlareCoral;
+        addCrit("Temp (800..9999 C)", p->temperature >= 800.0f && p->temperature <= 9999.0f);
+        addCrit("Touching Starstuff", hasNear(1, [](const Particle& q) { return q.material == Material::Starstuff; }));
+        addCrit("No Flare Coral (4 px)", !hasNear(4, [](const Particle& q) {
+            return q.lifeId != 0 && static_cast<SpeciesId>(q.lifeSpecies) == SpeciesId::FlareCoral;
         }));
     }
 
@@ -745,6 +806,13 @@ void Simulation::killOrganism(Organism& org, bool stressDeath, const char* cause
             const std::uint64_t fromB = (org.originBody != 0) ? org.originBody : exclusiveBodyAt(px, py);
             if (fromB != 0) seedOrigins_[h] = {fromB, tickCount_, 0, 0};
             planetoid_.grid.disturb(px, py, p->owner);
+            continue;
+        }
+        if (org.species == SpeciesId::FlareCoral) {
+            // Flare Coral vanishes cleanly on death so dead tissue never stokes the host star into supernova!
+            const int px = p->x(), py = p->y();
+            if (p->solidGroup != 0) detachFromSolidGroup(h, *p);
+            eraseAt(px, py);
             continue;
         }
         if (isMicrobe) {
@@ -1063,7 +1131,15 @@ bool Simulation::spawnOrganism(SpeciesId species, int x, int y, bool fullGrown) 
     if (spec.reproduces && spec.reproMaxTicks >= spec.reproMinTicks) {
         org.reproTimer = spec.reproMinTicks + int(rng_() % static_cast<unsigned>(spec.reproMaxTicks - spec.reproMinTicks + 1));
     }
-    if (species == SpeciesId::Tree) {
+    if (species == SpeciesId::FlareCoral) {
+        org.maxHeight = 7 + int(rng_() % 4U); // 7-10 px branching alien coral
+        org.trunkHeight = 0;
+        org.leanDir = (rng_() & 1U) ? 1 : -1;
+        org.colorVariant = static_cast<std::uint8_t>(rng_() % 6U);
+        org.growTimer = 24 + int(rng_() % 20U);
+        org.hungerTimer = int(float(spec.metabolism.maxHungerTicks) * 0.75f);
+        root->aux0 = 0;
+    } else if (species == SpeciesId::Tree) {
         org.maxHeight = std::min(38, std::max(9, int(std::lround(float(9 + int(rng_() % 22U)) * floraScale))));
         org.trunkHeight = 0;
         org.canopyStyle = static_cast<std::uint8_t>(rng_() % 4U);
@@ -1333,7 +1409,15 @@ bool Simulation::sproutFromSeed(ParticleHandle seedHandle, SpeciesId species) {
     p->aux0 = 0;
     p->aux1 = 0;
     Material rootMat = spec.primaryMaterial;
-    if (species == SpeciesId::Tree) {
+    if (species == SpeciesId::FlareCoral) {
+        org.maxHeight = 7 + int(rng_() % 4U); // 7-10 px branching alien coral
+        org.trunkHeight = 0;
+        org.leanDir = (rng_() & 1U) ? 1 : -1;
+        org.colorVariant = static_cast<std::uint8_t>(rng_() % 6U);
+        org.growTimer = 24 + int(rng_() % 20U);
+        org.hungerTimer = int(float(spec.metabolism.maxHungerTicks) * 0.75f);
+        p->aux0 = 0;
+    } else if (species == SpeciesId::Tree) {
         org.maxHeight = std::min(38, std::max(9, int(std::lround(float(9 + int(rng_() % 22U)) * floraScale))));
         org.trunkHeight = 0;
         org.canopyStyle = static_cast<std::uint8_t>(rng_() % 4U);
@@ -1835,6 +1919,7 @@ void Simulation::updateLife() {
                                     if (req.matA != Material{}) {
                                         if (q->material == req.matA || (req.matA == Material::Soil && isGrassRootGround(q->material))) met = true;
                                     } else if (isTreeGround(q->material) ||
+                                               (org.species == SpeciesId::Tree && q->material == Material::Rot) ||
                                                (org.species == SpeciesId::PurpleFlower && (q->material == Material::Ice || q->material == Material::SolidAmmonia)) ||
                                                (org.species == SpeciesId::YellowFlower && q->material == Material::Sulfur)) {
                                         met = true;
@@ -1849,6 +1934,9 @@ void Simulation::updateLife() {
                             }
                         } else {
                             checkAnchor(rootP);
+                            if (!met && (org.species == SpeciesId::Tree || org.species == SpeciesId::FlareCoral) && org.body.size() >= 2) {
+                                checkAnchor(particles_.get(org.body[1]));
+                            }
                         }
                         break;
                     }
@@ -1959,7 +2047,8 @@ void Simulation::updateLife() {
                                  org.species == SpeciesId::PitcherPod || org.species == SpeciesId::Fleshflower ||
                                  org.species == SpeciesId::Balloon)
                     ? (20 + int(rng_() % 20U))
-                    : (org.species == SpeciesId::Tree || org.species == SpeciesId::Mushroom)
+                    : (org.species == SpeciesId::Tree || org.species == SpeciesId::Mushroom ||
+                       org.species == SpeciesId::FlareCoral)
                     ? (20 + int(rng_() % 20U))
                     : (50 + int(rng_() % 50U));
                 if (!growOrganismStep(org) && org.body.size() == 1 &&
@@ -2249,6 +2338,71 @@ void Simulation::updateLife() {
         // 5. Reproduction (seed dispersal via pressure puffs / Mold colony implantation),
         //    gated on maturity, satisfied requirements, and actual feeding (`hasFed`) so NO
         //    metabolizing species can ever zombie-reproduce without eating its required food!
+        if (org.species == SpeciesId::FlareCoral && org.waveTimer > 0) --org.waveTimer;
+        if (org.species == SpeciesId::FlareCoral && allMet && org.body.size() >= 4 &&
+            org.waveTimer <= 0 && ((org.age + int(org.id)) & 3) == 0) {
+            // Nearby Plasma within 5 px immediately triggers a Flare Coral eruption!
+            bool nearPlasma = false;
+            const std::size_t stride = (org.body.size() > 8) ? 2U : 1U;
+            for (std::size_t bi = 0; bi < org.body.size() && !nearPlasma; bi += stride) {
+                const auto* bp = particles_.get(org.body[bi]);
+                if (!bp) continue;
+                const int bx = bp->x(), by = bp->y();
+                for (int dy = -5; dy <= 5 && !nearPlasma; ++dy) {
+                    for (int dx = -5; dx <= 5 && !nearPlasma; ++dx) {
+                        if (dx * dx + dy * dy > 25) continue;
+                        const int nx = bx + dx, ny = by + dy;
+                        if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                        if (const auto* q = particles_.get(planetoid_.grid.at(nx, ny));
+                            q && q->material == Material::Plasma) {
+                            nearPlasma = true;
+                        }
+                    }
+                }
+            }
+            if (nearPlasma) {
+                org.waveTimer = 120; // refractory cooldown so its own flare plasma won't re-trigger it
+                org.reproTimer = spec.reproMinTicks +
+                    int(rng_() % static_cast<unsigned>(std::max(1, spec.reproMaxTicks - spec.reproMinTicks + 1)));
+                reproduceOrganismStep(org);
+            } else if (((org.age + int(org.id)) & 15) == 0 && !animals_.empty()) {
+                // 0.39.6 Proactive anti-Astrophage defense: if a swarm (>= 5) of Astrophage is
+                // hovering near the star, Flare Coral proactively flares toward them to cull the swarm!
+                const auto* tipP = particles_.get(org.body.back());
+                if (tipP) {
+                    const float tx0 = float(tipP->x()) + 0.5f, ty0 = float(tipP->y()) + 0.5f;
+                    float ux = 0.0f, uy = -1.0f;
+                    const FieldSample g = gravityAt(tx0, ty0);
+                    if (g.strength > 0.0f) {
+                        const float gm = std::max(1e-4f, std::hypot(g.x, g.y));
+                        ux = -g.x / gm;
+                        uy = -g.y / gm;
+                    }
+                    int nearAstro = 0, frontAstro = 0;
+                    float sumX = 0.0f, sumY = 0.0f;
+                    for (const auto& an : animals_) {
+                        if (!an.alive || an.species != SpeciesId::Astrophage) continue;
+                        float ax = 0.0f, ay = 0.0f;
+                        animalWorldPos(an, ax, ay);
+                        const float dx = ax - tx0, dy = ay - ty0;
+                        const float d2 = dx * dx + dy * dy;
+                        if (d2 > 85.0f * 85.0f) continue;
+                        ++nearAstro;
+                        const float d = std::max(1.0f, std::sqrt(d2));
+                        if ((dx * ux + dy * uy) / d > 0.15f) {
+                            ++frontAstro;
+                            sumX += dx / d;
+                            sumY += dy / d;
+                        }
+                    }
+                    if (nearAstro >= 5 && frontAstro >= 2) {
+                        org.waveTimer = 260 + int(rng_() % 120U);
+                        const float am = std::max(1e-4f, std::hypot(sumX, sumY));
+                        reproduceOrganismStep(org, sumX / am, sumY / am, true);
+                    }
+                }
+            }
+        }
         if (org.mature && allMet && spec.reproduces) {
             const bool needsFood = (spec.metabolism.enabled || org.photosynth);
             const bool fedOk = !needsFood
@@ -2258,6 +2412,7 @@ void Simulation::updateLife() {
             if (fedOk && --org.reproTimer <= 0) {
                 org.reproTimer = spec.reproMinTicks +
                     int(rng_() % static_cast<unsigned>(std::max(1, spec.reproMaxTicks - spec.reproMinTicks + 1)));
+                if (org.species == SpeciesId::FlareCoral) org.waveTimer = 120;
                 reproduceOrganismStep(org);
             }
         }

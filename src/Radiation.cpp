@@ -52,79 +52,76 @@ void runVacuumSlice(Photon* photons, const std::int16_t* ownerData,
                 p.y = ny;
                 continue;
             }
-            // Read-only single-chunk ray check: advance photons flying through empty cells AND
-            // transparent gas clouds (GaseousRock, GaseousIron, O2, N2, etc.) in parallel across all cores!
-            if (o0 == o1 && o0 != -2) {
-                const ChunkGrid* lay = (o0 == -1) ? freeLayer : grids[o0 - 1].local.get();
-                const int lx0 = x0 - lay->offset.x, ly0 = y0 - lay->offset.y;
-                const int lx1 = ix1 - lay->offset.x, ly1 = iy1 - lay->offset.y;
-                if ((lx0 >> 6) == (lx1 >> 6) && (ly0 >> 6) == (ly1 >> 6)) {
-                    const std::uint64_t* rows = lay->chunkRows(lx0, ly0);
-                    if (!rows) {
-                        p.x = nx;
-                        p.y = ny;
-                        continue;
+            // Read-only single-layer ray check (handles single chunks, vacuum<->layer transitions,
+            // AND cross-chunk crossings within the same layer!) in parallel across all CPU cores!
+            const std::int16_t singleTag = (o0 == o1) ? o0 : (o0 == 0 ? o1 : (o1 == 0 ? o0 : std::int16_t(-2)));
+            if (singleTag != -2 && singleTag != 0) {
+                const ChunkGrid* lay = (singleTag == -1) ? freeLayer : grids[singleTag - 1].local.get();
+                const int offX = lay->offset.x, offY = lay->offset.y;
+                const int sx = (p.vx > 0.0f) - (p.vx < 0.0f);
+                const int sy = (p.vy > 0.0f) - (p.vy < 0.0f);
+                const float inf = std::numeric_limits<float>::infinity();
+                const float dx = sx ? (1.0f / std::abs(p.vx)) : inf;
+                const float dy = sy ? (1.0f / std::abs(p.vy)) : inf;
+                float tx = sx ? ((sx > 0 ? float(x0 + 1) - ox : ox - float(x0)) * dx) : inf;
+                float ty = sy ? ((sy > 0 ? float(y0 + 1) - oy : oy - float(y0)) * dy) : inf;
+                int wx = x0, wy = y0;
+                int cachedCx = -999999, cachedCy = -999999;
+                const std::uint64_t* rows = nullptr;
+                const Material* mats = nullptr;
+                bool hit = false, scattered = false;
+                while (std::min(tx, ty) <= 1.0f) {
+                    const float t = std::min(tx, ty);
+                    if (tx <= t) { wx += sx; tx += dx; }
+                    if (ty <= t) { wy += sy; ty += dy; }
+                    const int lx = wx - offX, ly = wy - offY;
+                    const int ccx = lx >> 6, ccy = ly >> 6;
+                    if (ccx != cachedCx || ccy != cachedCy) {
+                        cachedCx = ccx; cachedCy = ccy;
+                        rows = lay->chunkRows(lx, ly);
+                        mats = (rows && !p.isNeutron) ? lay->chunkMaterials(lx, ly) : nullptr;
                     }
-                    const Material* mats = (!p.isNeutron) ? lay->chunkMaterials(lx0, ly0) : nullptr;
-                    const int chunkOriginX = (lx0 & ~63) + lay->offset.x;
-                    const int chunkOriginY = (ly0 & ~63) + lay->offset.y;
-                    const int sx = (p.vx > 0.0f) - (p.vx < 0.0f);
-                    const int sy = (p.vy > 0.0f) - (p.vy < 0.0f);
-                    const float inf = std::numeric_limits<float>::infinity();
-                    const float dx = sx ? (1.0f / std::abs(p.vx)) : inf;
-                    const float dy = sy ? (1.0f / std::abs(p.vy)) : inf;
-                    float tx = sx ? ((sx > 0 ? float(x0 + 1) - ox : ox - float(x0)) * dx) : inf;
-                    float ty = sy ? ((sy > 0 ? float(y0 + 1) - oy : oy - float(y0)) * dy) : inf;
-                    int cx = lx0 & 63, cy = ly0 & 63;
-                    bool hit = false, scattered = false;
-                    while (std::min(tx, ty) <= 1.0f) {
-                        const float t = std::min(tx, ty);
-                        if (tx <= t) { cx += sx; tx += dx; }
-                        if (ty <= t) { cy += sy; ty += dy; }
-                        if (static_cast<unsigned>(cx) >= 64U || static_cast<unsigned>(cy) >= 64U) {
-                            hit = true;
-                            break;
-                        }
-                        if (rows[cy] & (1ULL << cx)) {
-                            if (mats) {
-                                const Material mat = mats[(cy << 6) | cx];
-                                if (isGas(mat) && mat != Material::Fire && mat != Material::Plasma &&
-                                    mat != Material::Antihydrogen && !isGasGiantGas(mat) &&
-                                    !(p.wavelength >= 2000.0f &&
-                                      (mat == Material::CO2 || mat == Material::Methane || mat == Material::Steam))) {
-                                    const auto& optics = materialMeta(mat).optical;
-                                    const float trans = optics.transmission;
-                                    const float scat = optics.scattering;
-                                    if (trans > 0.0f || scat > 0.0f) {
-                                        const float draw = laneUnit();
-                                        if (draw < trans) {
-                                            continue; // Transparent gas transmission handled in parallel!
-                                        }
-                                        if (draw < trans + scat) {
-                                            // Gas scattering only mutates thread-private photon p -> 100% parallel!
-                                            const double speed = std::hypot(double(p.vx), double(p.vy));
-                                            const double ang = double(laneUnit()) * 6.283185307179586;
-                                            p.x = float(chunkOriginX + cx) + 0.5f;
-                                            p.y = float(chunkOriginY + cy) + 0.5f;
-                                            p.vx = float(speed * std::cos(ang));
-                                            p.vy = float(speed * std::sin(ang));
-                                            scattered = true;
-                                            break;
-                                        }
-                                        // Absorption: hand off exact cell so stepSinglePhoton absorbs without double-rolling!
-                                        forcedX = chunkOriginX + cx;
-                                        forcedY = chunkOriginY + cy;
+                    if (!rows) continue;
+                    const int cx = lx & 63, cy = ly & 63;
+                    if (rows[cy] & (1ULL << cx)) {
+                        if (mats) {
+                            const Material mat = mats[(cy << 6) | cx];
+                            if (isGas(mat) && mat != Material::Fire && mat != Material::Plasma &&
+                                mat != Material::Antihydrogen && !isGasGiantGas(mat) &&
+                                !(p.wavelength >= 2000.0f &&
+                                  (mat == Material::CO2 || mat == Material::Methane || mat == Material::Steam))) {
+                                const auto& optics = materialMeta(mat).optical;
+                                const float trans = optics.transmission;
+                                const float scat = optics.scattering;
+                                if (trans > 0.0f || scat > 0.0f) {
+                                    const float draw = laneUnit();
+                                    if (draw < trans) {
+                                        continue; // Transparent gas transmission handled in parallel!
                                     }
+                                    if (draw < trans + scat) {
+                                        // Gas scattering only mutates thread-private photon p -> 100% parallel!
+                                        const double speed = std::hypot(double(p.vx), double(p.vy));
+                                        const double ang = double(laneUnit()) * 6.283185307179586;
+                                        p.x = float(wx) + 0.5f;
+                                        p.y = float(wy) + 0.5f;
+                                        p.vx = float(speed * std::cos(ang));
+                                        p.vy = float(speed * std::sin(ang));
+                                        scattered = true;
+                                        break;
+                                    }
+                                    // Absorption: hand off exact cell so stepSinglePhoton absorbs without double-rolling!
+                                    forcedX = wx;
+                                    forcedY = wy;
                                 }
                             }
-                            hit = true;
-                            break;
                         }
+                        hit = true;
+                        break;
                     }
-                    if (!hit) {
-                        if (!scattered) { p.x = nx; p.y = ny; }
-                        continue;
-                    }
+                }
+                if (!hit) {
+                    if (!scattered) { p.x = nx; p.y = ny; }
+                    continue;
                 }
             }
         }
@@ -781,6 +778,7 @@ void Simulation::emitRadioactive() {
 
 void Simulation::advanceRadiation() {
     ++radiationTick_;
+    if (!organisms_.empty()) rebuildLightOrgCache();
     emitRadioactive();
     emitRadiation();
     auto nextUnit = [&]() -> double {
@@ -1236,7 +1234,8 @@ void Simulation::advanceRadiation() {
                             case Material::BlackHole:
                             case Material::WhiteHole:
                             case Material::VacuumSeed:
-                            case Material::Lightning:       allowProb = 0.0;    break;
+                            case Material::Lightning:
+                            case Material::Coral:           allowProb = 0.0;    break;
                             case Material::Strangelet:      allowProb = 0.0005; break;
                             case Material::Neutronium:      allowProb = 0.001;  break;
                             case Material::Bremsstrahlite:  allowProb = 0.004;  break;
@@ -1574,7 +1573,7 @@ void Simulation::advanceRadiation() {
             if (p.hasTrail) trimTrail(p);
         }
     };
-    if (initialSize >= 2048 && liquidLightSkip.empty()) {
+    if (initialSize >= 1024 && liquidLightSkip.empty()) {
         thread_local std::array<std::vector<SlowPhotonItem>, ThreadPool::TotalThreads> slowLists;
         std::array<std::uint64_t, ThreadPool::TotalThreads> vacSeeds{};
         for (std::size_t lane = 0; lane < ThreadPool::TotalThreads; ++lane) {

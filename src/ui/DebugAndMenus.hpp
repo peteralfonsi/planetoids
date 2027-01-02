@@ -293,70 +293,82 @@ void sidebar(const sim::Simulation& world, int radius, int h, bool paused, int b
 
 struct ScenarioMenu {
     bool open = false;
-    int scroll=0;
-    static constexpr const char* names[] = {"PLANETOIDS", "LIVING PLANETOIDS", "EDEN", "ECOSYSTEMS", "VOLCANIC WORLD", "DAISYWORLD", "SUN + CHRONITE", "GAS GIANT", "MECHANISMS", "ACCRETION", "ORBIT", "FLYBY", "SAND + WATER", "FOUR MATERIALS"};
-    Rectangle button(int h) const { return {14,float(h-128),Sidebar-28,30}; }
+    int scroll = 0;
+    static constexpr const char* names[] = {
+        "ECOSYSTEMS", "EDEN", "PLANETOIDS",
+        "VOLCANIC WORLD", "DAISYWORLD", "SUN + CHRONITE",
+        "MECHANISMS"
+    };
+    static constexpr int Rows = 3;
+    static constexpr int BtnW = 158;
+    static constexpr int BtnH = 26;
+    static constexpr int RowGap = 6;
+    static constexpr int ColGap = 10;
+    Rectangle button(int h) const { return {14, float(h - 128), Sidebar - 28, 30}; }
+    Rectangle tile(int i, int h) const {
+        const int col = i / Rows;
+        const int row = i % Rows;
+        constexpr int pad = (Strip - Rows * BtnH - (Rows - 1) * RowGap) / 2;
+        return {float(Sidebar + 16 + col * (BtnW + ColGap) - scroll),
+                float(h - Strip + pad + row * (BtnH + RowGap)),
+                float(BtnW), float(BtnH)};
+    }
     void load(int index, sim::Simulation& world, Camera2D& camera, int w, int h) {
         auto makeSeed = []() {
             std::random_device rd;
-            return (std::uint32_t(rd())<<16U)^std::uint32_t(rd())^std::uint32_t(GetTime()*1000000);
+            return (std::uint32_t(rd()) << 16U) ^ std::uint32_t(rd()) ^ std::uint32_t(GetTime() * 1000000);
         };
-        switch(index) {
-            case 0: world.seedPlanetoids(makeSeed()); break;
-            case 1: world.seedLivingPlanetoids(makeSeed()); break;
-            case 2: world.seedEden(makeSeed()); break;
-            case 3: world.seedEcosystems(makeSeed()); break;
-            case 4: world.seedVolcanicWorld(makeSeed()); break;
-            case 5: world.seedDaisyworld(makeSeed()); break;
-            case 6: world.seedSunChronite(makeSeed()); break;
-            case 7: world.seedGasGiant(makeSeed()); break;
-            case 8: world.seedMechanisms(makeSeed()); break;
-            case 9: world.seedAccretion(); break;
-            case 10: world.seedOrbit(); break;
-            case 11: world.seedFlyby(); break;
-            case 12: world.seedDemo(false); break;
-            case 13: world.seedDemo(true); break;
+        switch (index) {
+            case 0: world.seedEcosystems(makeSeed()); break;
+            case 1: world.seedEden(makeSeed()); break;
+            case 2: world.seedPlanetoids(makeSeed()); break;
+            case 3: world.seedVolcanicWorld(makeSeed()); break;
+            case 4: world.seedDaisyworld(makeSeed()); break;
+            case 5: world.seedSunChronite(makeSeed()); break;
+            case 6: world.seedMechanisms(makeSeed()); break;
+            default: world.seedEcosystems(makeSeed()); break;
         }
-        camera.target={world.planetoid().grid.width()*.5f,world.planetoid().grid.height()*.5f};
-        const float vw=float(w-Sidebar), vh=float(h-Strip);
-        float fitW=(index==0 || index==1 || index==2 || index==3)?5960.f:index==4?960.f:index==5?3300.f:index==6?920.f:index==7?1600.f:index==8?900.f:index==11?900.f:520.f;
-        float fitH=(index==0 || index==1 || index==2 || index==3)?3820.f:index==4?720.f:index==5?760.f:index==6?1200.f:index==8?720.f:index==10?560.f:520.f;
-        if(index==0 || index==1 || index==2 || index==3 || index==6) for(const auto& g:world.field().grids) {
-            fitW=std::max(fitW,2*(std::abs(g.center.x-camera.target.x)+240));
-            fitH=std::max(fitH,2*(std::abs(g.center.y-camera.target.y)+240));
+        world.resetTickCount();
+        camera.target = {world.planetoid().grid.width() * .5f, world.planetoid().grid.height() * .5f};
+        const float vw = float(w - Sidebar), vh = float(h - Strip);
+        const bool isWideSystem = (index == 0 || index == 1 || index == 2);
+        float fitW = isWideSystem ? 5960.f : index == 3 ? 960.f : index == 4 ? 3300.f : index == 5 ? 920.f : 900.f;
+        float fitH = isWideSystem ? 3820.f : index == 3 ? 720.f : index == 4 ? 760.f : index == 5 ? 1200.f : 720.f;
+        if (isWideSystem || index == 5) {
+            for (const auto& g : world.field().grids) {
+                fitW = std::max(fitW, 2 * (std::abs(g.center.x - camera.target.x) + 240));
+                fitH = std::max(fitH, 2 * (std::abs(g.center.y - camera.target.y) + 240));
+            }
         }
-        camera.zoom=std::min(vw/fitW,vh/fitH);
-
-        open=false;
+        camera.zoom = std::min(vw / fitW, vh / fitH);
+        open = false;
     }
     bool input(Vector2 mouse, bool click, sim::Simulation& world, Camera2D& camera, int w, int h) {
-        if(IsKeyPressed(KEY_ESCAPE)) { open=false; return false; }
-        if(click && CheckCollisionPointRec(mouse,button(h))) { open=!open; return false; }
-        if(open && click && Palette::categoryHit(mouse)) { open=false; return false; }
-        if(!open || mouse.y<h-Strip || mouse.x<Sidebar) return false;
-        const auto wheel=GetMouseWheelMoveV();
-        scroll=std::clamp(scroll-int((wheel.x+wheel.y)*52),0,std::max(0,Sidebar+int(std::size(names))*158+32-w));
-        if(!click) return false;
-        const float tileY=float(h-Strip+(Strip-24)/2);
-        for(int i=0;i<int(std::size(names));++i) {
-            Rectangle tile{float(Sidebar+16+i*158-scroll),tileY,150,24};
-            if(CheckCollisionPointRec(mouse,tile)) { load(i,world,camera,w,h); return true; }
+        if (IsKeyPressed(KEY_ESCAPE)) { open = false; return false; }
+        if (click && CheckCollisionPointRec(mouse, button(h))) { open = !open; return false; }
+        if (open && click && Palette::categoryHit(mouse)) { open = false; return false; }
+        if (!open || mouse.y < h - Strip || mouse.x < Sidebar) return false;
+        const int cols = (int(std::size(names)) + Rows - 1) / Rows;
+        const auto wheel = GetMouseWheelMoveV();
+        scroll = std::clamp(scroll - int((wheel.x + wheel.y) * 52), 0, std::max(0, Sidebar + 32 + cols * (BtnW + ColGap) - w));
+        if (!click) return false;
+        for (int i = 0; i < int(std::size(names)); ++i) {
+            if (CheckCollisionPointRec(mouse, tile(i, h))) { load(i, world, camera, w, h); return true; }
         }
         return false;
     }
-    void draw(int w,int h) const {
-        auto b=button(h); const bool hover=CheckCollisionPointRec(GetMousePosition(),b);
-        DrawRectangleRec(b,open||hover?Color{37,67,94,255}:PanelEdge);
-        label("SCENARIOS",24,h-123,open||hover?Accent:TextMuted,18);
-        if(!open) return;
-        DrawRectangle(Sidebar,h-Strip,w-Sidebar,Strip,Panel);
-        BeginScissorMode(Sidebar,h-Strip,w-Sidebar,Strip);
-        const float tileY=float(h-Strip+(Strip-24)/2);
-        for(int i=0;i<int(std::size(names));++i) {
-            Rectangle tile{float(Sidebar+16+i*158-scroll),tileY,150,24};
-            const bool hot=CheckCollisionPointRec(GetMousePosition(),tile);
-            DrawRectangleRec(tile,hot?Color{37,67,94,255}:PanelEdge);
-            label(names[i],int(tile.x)+6,int(tile.y)+3,hot?Accent:TextMain,17);
+    void draw(int w, int h) const {
+        auto b = button(h); const bool hover = CheckCollisionPointRec(GetMousePosition(), b);
+        DrawRectangleRec(b, open || hover ? Color{37, 67, 94, 255} : PanelEdge);
+        label("SCENARIOS", 24, h - 123, open || hover ? Accent : TextMuted, 18);
+        if (!open) return;
+        DrawRectangle(Sidebar, h - Strip, w - Sidebar, Strip, Panel);
+        BeginScissorMode(Sidebar, h - Strip, w - Sidebar, Strip);
+        for (int i = 0; i < int(std::size(names)); ++i) {
+            const Rectangle r = tile(i, h);
+            const bool hot = CheckCollisionPointRec(GetMousePosition(), r);
+            DrawRectangleRec(r, hot ? Color{37, 67, 94, 255} : PanelEdge);
+            label(names[i], int(r.x) + 8, int(r.y) + 4, hot ? Accent : TextMain, 17);
         }
         EndScissorMode();
     }

@@ -2027,7 +2027,8 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
                 particle.material == Material::BlueFlowerSeed || particle.material == Material::PurpleFlowerSeed ||
                 particle.material == Material::PodSeed || particle.material == Material::FleshSeed ||
                 particle.material == Material::BalloonSpore ||
-                particle.material == Material::PlastSpore) && particle.lifeId == 0) {
+                particle.material == Material::PlastSpore ||
+                particle.material == Material::CoralFragment) && particle.lifeId == 0) {
         // Active germinating seeds (aux0 > 0) check every 8 ticks; on large worlds (>15k scheduled),
         // settled dormant seeds check every 32 ticks to eliminate late-game Powder slowdown!
         const std::uint64_t seedMask = (particle.aux0 == 0 && scheduled_.size() > 15000 && particle.blockedTicks >= 8) ? 31U : 7U;
@@ -2056,6 +2057,7 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
             else if (m == Material::FleshSeed)        { targetSp = SpeciesId::Fleshflower;  minT = -10.0f; maxT = 52.0f; }
             else if (m == Material::BalloonSpore)     { targetSp = SpeciesId::Balloon;      minT = -40.0f; maxT = 110.0f; }
             else if (m == Material::PlastSpore)       { targetSp = SpeciesId::Plastivore;   minT = -30.0f; maxT = 75.0f; }
+            else if (m == Material::CoralFragment)    { targetSp = SpeciesId::FlareCoral;   minT = 800.0f; maxT = 9999.0f; }
 
             const bool inSanc = !sanctuaryFields_.empty() && inActiveSanctuary(px, py);
             const bool tempOk = inSanc || (particle.temperature >= minT && particle.temperature <= maxT);
@@ -2106,6 +2108,18 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
                         return q.lifeId == 0 && q.solidGroup == 0 && q.membraneId == 0 &&
                                (q.material == Material::Plastic || q.material == Material::Soap);
                     });
+                } else if (m == Material::CoralFragment) {
+                    // Check 8-connected neighbors (r2 <= 2) so fragments wedged on 45-deg Starstuff corners germinate too!
+                    groundOk = false;
+                    for (int dy = -1; dy <= 1 && !groundOk; ++dy) {
+                        for (int dx = -1; dx <= 1 && !groundOk; ++dx) {
+                            if (dx == 0 && dy == 0) continue;
+                            const int nx = px + dx, ny = py + dy;
+                            if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                            if (const auto* q = particles_.get(planetoid_.grid.at(nx, ny)); q && q->material == Material::Starstuff)
+                                groundOk = true;
+                        }
+                    }
                 } else {
                     groundOk = hasNear(2, [](const Particle& q) { return isTreeGround(q.material); });
                 }
@@ -2208,6 +2222,10 @@ bool Simulation::stepParticleReactions(ParticleHandle handle, Particle& particle
                         return q.lifeId != 0 && static_cast<SpeciesId>(q.lifeSpecies) == SpeciesId::Plastivore;
                     });
                     envOk = exposed && !crowded;
+                } else if (m == Material::CoralFragment) {
+                    envOk = !hasNear(4, [](const Particle& q) {
+                        return q.lifeId != 0 && static_cast<SpeciesId>(q.lifeSpecies) == SpeciesId::FlareCoral;
+                    });
                 } else if (m == Material::BurrowerEgg) {
                     // 0.36.2 Burrower population cap: don't hatch if another Burrower is within 10 px
                     // or if this planetoid already hosts >= 10 living Burrowers!

@@ -313,6 +313,8 @@ public:
         if (idx < speciesPhotosynth_.size()) speciesPhotosynth_[idx] = enabled;
     }
     std::optional<OrganismInspectInfo> inspectOrganism(std::uint32_t id) const;
+    struct CoralAura { float x = 0.0f, y = 0.0f; std::uint32_t id = 0; };
+    std::vector<CoralAura> flareCoralAuras() const;
     std::optional<SeedInspectInfo> inspectSeed(int x, int y) const;
     static constexpr std::uint64_t BodyLifeSampleInterval = 120;
     const std::vector<BodyLifeSample>* bodyLifeHistory(std::uint64_t bodyId) const {
@@ -386,6 +388,7 @@ public:
     std::size_t particleCount() const { return particles_.liveCount(); }
     std::size_t allocatedChunkCount() const { return planetoid_.grid.allocatedChunkCount(); }
     std::uint64_t tickCount() const { return tickCount_; }
+    void resetTickCount() { tickCount_ = 0; clearTick_ = 0; }
     void setSeed(std::uint32_t seed) { rng_.seed(seed); radiationRng_.seed(seed ^ 0x5835a1U); gcmSeed_ = seed; }
     bool randomNames() const { return randomNames_; }
     void setRandomNames(bool enabled) {
@@ -429,6 +432,7 @@ public:
         return (idx < std::size(Names)) ? Names[idx] : "Unknown";
     }
     void spawnEcosystemPlanetoid(EcosystemArchetype kind, Cell center, std::uint32_t seed, bool wide = true, bool seedLife = true);
+    void sprinkleAsteroidsAndComets(std::mt19937& gen, bool allowAntimatter = false);
     void seedPlanetoids(std::uint32_t seed=0);
     void seedLivingPlanetoids(std::uint32_t seed=0);
     void seedEden(std::uint32_t seed=0);
@@ -776,6 +780,13 @@ private:
         int grazedCooldown = 0;       // Cooldown after being nibbled by an herbivore so grazers spread out!
     };
     std::vector<Organism> organisms_;
+    // O(1) spatial index for creditOrganismPhoton() (eliminates O(photons * organisms) scans in Radiation!)
+    struct LightOrgCacheEntry { std::size_t orgIdx; int x, y; };
+    std::vector<LightOrgCacheEntry> lightOrgCache_;
+    std::vector<std::uint8_t> lightOrgChunkMask_;
+    std::vector<std::uint32_t> lightOrgTouchedChunks_;
+    int lightOrgCols_ = 0, lightOrgRows_ = 0;
+    void rebuildLightOrgCache();
 
     struct Animal {
         std::uint32_t id = 0;
@@ -812,6 +823,19 @@ private:
         bool frozen = false;          // Cryogenically frozen in open space (0.30.5: pauses metabolism & reqs)
         bool spaceFreezeRolled = false; // True once 50%/100% freeze roll occurred outside first gravity radius
         std::uint32_t tangledBalloonId = 0; // Balloon carrying this animal into space!
+        std::uint8_t mothPhase = 0;   // SolarMoth: 0=SeekingSun, 1=ChargingAtSun, 2=ReturningToPlanet, 3=PlanetRoosting
+        int mothPhaseTimer = 0;       // SolarMoth phase dwell / burst-charge timer
+        bool scarabFedStoked = false; // Scarab: legacy flag synced with scarabFuelCharge >= 100
+        int scarabFuelCharge = 0;     // Scarab: 0..100 stoked Starstuff breeding charge
+        bool scarabSteering = false;  // Scarab: participating in colony star steering (wing-flutter animation!)
+        bool scarabTired = false;     // Scarab: hunger hysteresis while pushing (pauses <35%, resumes >=78%)
+        float scarabSteerDirX = 0.0f, scarabSteerDirY = 0.0f; // Active colony push direction (line up on trailing side!)
+        std::uint64_t scarabTargetStar = 0; // Scarab: target star bodyId when jumping ship across space
+        int scarabJumpCooldown = 0;
+        float astrophageEnergy = 45.0f; // Astrophage: 0..100 solar light energy bank (propulsion + CO2 mitosis!)
+        int astrophageThrustCooldown = 0; // Rate-limits red-photon exhaust emission
+        int astrophageScanCooldown = 0;   // Rate-limits CO2 planet search
+        std::uint64_t astrophageTargetBody = 0; // Target CO2 planet bodyId when migrating
         float temperature = 20.0f;
         AnimalState state = AnimalState::Roaming;
         std::array<int, 4> reqTimers{};
@@ -820,6 +844,9 @@ private:
     };
     std::vector<Animal> animals_;
     void updateAnimals();
+    void updateScarabSteering();
+    void updateAstrophagePhotons();
+    bool isStarGravityGrid(const GravityGrid& g) const;
     void killAnimal(Animal& a, const char* cause = nullptr);
     bool nibbleOrganismPixel(std::uint32_t orgId, int wx, int wy);
     void animalWorldPos(const Animal& a, float& wx, float& wy) const;
@@ -885,7 +912,7 @@ private:
     void stepDeepVineHeatPipe(Organism& org);
     void stepCoreEater(Organism& org);
     void addLocalBioHeat(int cx, int cy, int radius, float deltaC, float minCap, float maxCap);
-    bool reproduceOrganismStep(Organism& org);
+    bool reproduceOrganismStep(Organism& org, float flareAimX = 0.0f, float flareAimY = 0.0f, bool hasFlareAim = false);
     bool consumeRootSubstrate(const Organism& org);
     bool growOrganismStep(Organism& org, bool consumeSubstrate = true);
     void detachFromOrganism(ParticleHandle handle, Particle& particle);

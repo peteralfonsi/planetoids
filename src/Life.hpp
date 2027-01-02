@@ -45,12 +45,17 @@ enum class SpeciesId : std::uint8_t {
     Fish          = 32,
     Walrus        = 33,
     Bird          = 34,
+    FlareCoral    = 35,
+    SolarMoth     = 36,
+    Scarab        = 37,
+    Astrophage    = 38,
     Count
 };
 
 inline constexpr bool isAnimalSpecies(SpeciesId sp) {
     return (sp >= SpeciesId::Critter && sp <= SpeciesId::Bee) ||
-           sp == SpeciesId::Fish || sp == SpeciesId::Walrus || sp == SpeciesId::Bird;
+           sp == SpeciesId::Fish || sp == SpeciesId::Walrus || sp == SpeciesId::Bird ||
+           sp == SpeciesId::SolarMoth || sp == SpeciesId::Scarab || sp == SpeciesId::Astrophage;
 }
 
 inline constexpr bool isRainbowFlower(SpeciesId sp) {
@@ -260,7 +265,7 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             };
             s.requirements[2] = {
                 RequirementKind::RootContact, "Rooted in ground",
-                -999.0f, 999.0f, {}, {}, 1, 30
+                -999.0f, 999.0f, {}, {}, 1, 180
             };
             s.metabolism.enabled = false;
             s.metabolism.dietLabel = "None";
@@ -1184,6 +1189,88 @@ inline constexpr SpeciesSpec speciesSpec(SpeciesId id) {
             s.isMobile = true;
             return s;
         }
+        case SpeciesId::FlareCoral: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::FlareCoral;
+            s.name = "Flare Coral";
+            s.description = "Flare Coral: alien pink-to-yellow stellar coral (7-10 px tall) that roots on Starstuff, sips thermal energy, vanishes cleanly on death, and rarely erupts in violent solar flare jets of Plasma, Helium, Coral Fragments & rare heavy elements.";
+            s.lifeViewColor = {255, 118, 178};
+            s.primaryMaterial = Material::Coral;
+            s.seedMaterial = Material::CoralFragment;
+            s.requirementCount = 2;
+            s.requirements[0] = { RequirementKind::TemperatureRange, "Temp (800..9999 C)", 800.0f, 9999.0f, {}, {}, 0, 240, TempCheckMode::BodyAverage };
+            s.requirements[1] = { RequirementKind::RootContact, "Rooted on Starstuff", -999.0f, 9999.0f, Material::Starstuff, {}, 1, 180 };
+            s.metabolism.enabled = true;
+            s.metabolism.dietLabel = "Stellar Thermal";
+            s.metabolism.foodA = Material::Starstuff;
+            s.metabolism.maxHungerTicks = 3600;
+            s.metabolism.feedBonusTicks = 900;
+            s.dieOnBodyDisruption = true;
+            s.lifespanMin = 14000; s.lifespanMax = 24000;
+            s.reproduces = true; s.reproMinTicks = 2400; s.reproMaxTicks = 4400;
+            s.puffPressure = 0.0f; s.puffSpeed = 0.0f;
+            return s;
+        }
+        case SpeciesId::SolarMoth: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::SolarMoth;
+            s.name = "Solar Moth";
+            s.description = "Solar Moth: luminous spacefaring moth drawn to stars to charge up on bursts of visible starlight, then returns to nearby planets to roost and reproduce (max 1-2 per star/planet system). Not hunted by predators. (Shift-click: Baby/Adult)";
+            s.lifeViewColor = {255, 226, 132};
+            s.primaryMaterial = Material::Rot;
+            s.requirementCount = 1;
+            s.requirements[0] = { RequirementKind::TemperatureRange, "Temp (-273..6500 C)", -273.5f, 6500.0f, {}, {}, 0, 180, TempCheckMode::BodyAverage };
+            s.metabolism.enabled = true;
+            s.metabolism.dietLabel = "Visible Starlight (bursty)";
+            s.metabolism.maxHungerTicks = 7200;
+            s.metabolism.feedBonusTicks = 900;
+            s.hasSprite = true;
+            s.lifespanMin = 24000; s.lifespanMax = 38000;
+            s.reproduces = true; s.reproMinTicks = 6000; s.reproMaxTicks = 9500;
+            s.isMobile = true;
+            return s;
+        }
+        case SpeciesId::Scarab: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::Scarab;
+            s.name = "Scarab";
+            s.description = "Scarab: golden solar beetle scuttling on stars; absorbs solar light (re-emitting lower frequencies), feeds on stoked Starstuff (Si>O>C>He) to reproduce, jumps ship to more-stoked stars, and swarms together to steer stars toward gas clouds. (Shift-click: Baby/Adult)";
+            s.lifeViewColor = {255, 206, 56};
+            s.primaryMaterial = Material::Gold;
+            s.requirementCount = 1;
+            s.requirements[0] = { RequirementKind::TemperatureRange, "Temp (-273..9999 C)", -273.5f, 9999.0f, {}, {}, 0, 180, TempCheckMode::BodyAverage };
+            s.metabolism.enabled = true;
+            s.metabolism.dietLabel = "Solar Light / Stoked Starstuff (Si>O>C>He)";
+            s.metabolism.foodA = Material::Starstuff;
+            s.metabolism.maxHungerTicks = 6400;
+            s.metabolism.feedBonusTicks = 1800;
+            s.hasSprite = true;
+            s.lifespanMin = 22000; s.lifespanMax = 36000;
+            s.reproduces = true; s.reproMinTicks = 3200; s.reproMaxTicks = 5400;
+            s.isMobile = true;
+            return s;
+        }
+        case SpeciesId::Astrophage: {
+            SpeciesSpec s{};
+            s.id = SpeciesId::Astrophage;
+            s.name = "Astrophage";
+            s.description = "Astrophage: spacefaring solar microbe that orbits stars absorbing radiation (stifling solar output in large swarms), propels itself by firing red photons from its light bank, and migrates to CO2 atmospheres to divide. Vulnerable to Flare Coral plasma jets.";
+            s.lifeViewColor = {255, 72, 92};
+            s.primaryMaterial = Material::CO2;
+            s.requirementCount = 1;
+            s.requirements[0] = { RequirementKind::TemperatureRange, "Temp (-273..6500 C)", -273.5f, 6500.0f, {}, {}, 0, 120, TempCheckMode::BodyAverage };
+            s.metabolism.enabled = true;
+            s.metabolism.dietLabel = "Solar Radiation (+CO2 to divide)";
+            s.metabolism.foodA = Material::CO2;
+            s.metabolism.maxHungerTicks = 5200;
+            s.metabolism.feedBonusTicks = 1200;
+            s.hasSprite = true;
+            s.lifespanMin = 16000; s.lifespanMax = 28000;
+            s.reproduces = true; s.reproMinTicks = 520; s.reproMaxTicks = 900;
+            s.isMobile = true;
+            s.usesLight = true;
+            return s;
+        }
         default:
             return SpeciesSpec{};
     }
@@ -1409,6 +1496,12 @@ inline constexpr AnimalSpec animalSpec(SpeciesId sp) {
             return {4, 3, 6, 4, 0.30f, 0.54f, 480, 240, 90, 40, false, false, true, true, false, false, false, true, false, 3};
         case SpeciesId::Bird:
             return {2, 2, 3, 3, 0.36f, 0.62f, 60, 25, 0, 0, true, true, false, false, false, true, false, false, false, 7};
+        case SpeciesId::SolarMoth:
+            return {2, 2, 3, 3, 0.45f, 0.70f, 30, 60, 0, 0, false, false, false, false, true, false, false, false, true, 2};
+        case SpeciesId::Scarab:
+            return {2, 2, 3, 2, 0.36f, 0.56f, 45, 90, 0, 0, false, false, false, false, true, false, false, false, true, 7};
+        case SpeciesId::Astrophage:
+            return {1, 1, 2, 2, 0.42f, 0.72f, 15, 25, 0, 0, false, false, false, false, true, false, false, false, true, 24};
         case SpeciesId::Critter:
         default:
             return {3, 2, 4, 3, 0.34f, 0.50f, 80, 40, 10, 0, true, true, false, false, false, false, false, false, false, 6};
@@ -1442,6 +1535,9 @@ struct AnimalInspectInfo {
     int reproTimer = 0;
     float temperature = 20.0f;
     AnimalState state = AnimalState::Roaming;
+    std::uint8_t mothPhase = 0; // SolarMoth: 0=SeekingSun..3=PlanetRoosting | Astrophage: 0=SeekingStar, 1=FeedingAtStar, 2=MigratingToCO2, 3=BreedingInCO2
+    int scarabFuelCharge = 0;   // Scarab: 0..100 stoked Starstuff breeding bar
+    float astrophageEnergy = 0.0f; // Astrophage: 0..100 solar light energy bank (fuels red-photon thrust & mitosis!)
     std::array<int, 4> reqTimers{};
     std::array<bool, 4> reqMet{};
 };

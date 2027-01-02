@@ -147,6 +147,10 @@ inline const char* elementDescription(sim::Material m) {
             return "Balloon Spore: sprouts into a tethered buoyant Balloon that sails between worlds carrying helium and seeds.";
         case sim::Material::PlastSpore:
             return "Plastivore Spore: wakes up near Plastic or Soap into a phototrophic microbe that breaks down plastic or soap.";
+        case sim::Material::CoralFragment:
+            return "Coral Fragment: heat-proof stellar seed; germinates on Starstuff (>= 800 C) into glowing Flare Coral.";
+        case sim::Material::Coral:
+            return "Coral: alien pink-to-yellow stellar coral tissue that thrives on Starstuff and vanishes cleanly on death.";
         case sim::Material::Meat:
             return "Meat: organic animal tissue dropped on death; chars into Carbon at high temperature.";
         case sim::Material::Bone:

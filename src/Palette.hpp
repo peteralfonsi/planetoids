@@ -169,6 +169,20 @@ inline Color grain(sim::Material material, unsigned seed, unsigned frame, unsign
                        std::clamp(178 + v / 2 + int(std::lround(74.f * flare)), 0, 255),
                        std::clamp(58 + v / 2 + int(std::lround(165.f * flare)), 0, 255));
         }
+        case sim::Material::Coral: {
+            // Alien pink-to-yellow pulsating Flare Coral!
+            const float pulse = 0.5f + 0.5f * std::sin(float(frame) * 0.09f + float(x % 19U) * 0.45f);
+            return rgb(std::clamp(250 + v / 3, 0, 255),
+                       std::clamp(112 + v / 2 + int(std::lround(108.f * pulse)), 0, 255),
+                       std::clamp(168 + v / 2 - int(std::lround(88.f * pulse)), 0, 255));
+        }
+        case sim::Material::CoralFragment: {
+            // Glowing pink-coral stellar seed fragment
+            const float shimmer = 0.5f + 0.5f * std::sin(float(frame) * 0.11f + float(x % 13U) * 0.6f);
+            return rgb(252,
+                       std::clamp(130 + v / 2 + int(std::lround(60.f * shimmer)), 0, 255),
+                       std::clamp(172 + v / 2 - int(std::lround(50.f * shimmer)), 0, 255));
+        }
         case sim::Material::Lightning: {
             // Blinding electric white-blue arc with rapid crackle flicker!
             const bool crackle = ((x + frame * 13U) % 5U) < 3U;
@@ -739,6 +753,7 @@ constexpr LifeEntry LifeEntries[] = {
     {sim::SpeciesId::Fleshflower,   "FLESHFLWR"},
     {sim::SpeciesId::Balloon,       "BALLOON"},
     {sim::SpeciesId::Plastivore,    "PLASTIVOR"},
+    {sim::SpeciesId::FlareCoral,    "FLARE CORAL"},
     {sim::SpeciesId::Critter,       "CRITTER"},
     {sim::SpeciesId::Hog,           "HOG"},
     {sim::SpeciesId::Bear,          "BEAR"},
@@ -746,6 +761,9 @@ constexpr LifeEntry LifeEntries[] = {
     {sim::SpeciesId::Fish,          "FISH"},
     {sim::SpeciesId::Walrus,        "WALRUS"},
     {sim::SpeciesId::Bird,          "BIRD"},
+    {sim::SpeciesId::SolarMoth,     "SOLAR MOTH"},
+    {sim::SpeciesId::Scarab,        "SCARAB"},
+    {sim::SpeciesId::Astrophage,    "ASTROPHAGE"},
 };
 struct Element {
     sim::Material material;
@@ -891,6 +909,7 @@ constexpr Element Elements[] = {
     {sim::Material::FleshSeed, Seeds, "FLSH SEED"},
     {sim::Material::BalloonSpore, Seeds, "BALLOON SPORE"},
     {sim::Material::PlastSpore,   Seeds, "PLST SPORE"},
+    {sim::Material::CoralFragment, Seeds, "CORAL FRAG"},
 };
 
 inline const char* materialName(sim::Material m) {
@@ -963,6 +982,7 @@ inline const char* materialName(sim::Material m) {
         case sim::Material::GaseousSalt: return "GASEOUS SALT";
         case sim::Material::MoltenPhosphor: return "MOLTEN PHOSPHOR";
         case sim::Material::MoltenMirror: return "MOLTEN MIRROR";
+        case sim::Material::Coral: return "CORAL";
         default: return "UNKNOWN";
     }
 }
@@ -1438,7 +1458,7 @@ public:
         DrawLine(Sidebar - 1, 0, Sidebar - 1, h, PanelEdge);
         DrawLine(Sidebar, h - Strip, w, h - Strip, PanelEdge);
         label("PLANETOIDS", 16, 14, TextMain, 26);
-        label("0.38.1", 148, 19, Accent, 18);
+        label("0.39.4", 148, 19, Accent, 18);
         label("PALETTE", 16, 51, TextMuted);
         for (int i = 0; i < int(selected.size()); ++i) {
             auto rect = tab(i);

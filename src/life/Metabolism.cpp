@@ -736,6 +736,33 @@ void Simulation::stepOrganismMetabolism(Organism& org, const SpeciesSpec& spec, 
     } else if (org.species == SpeciesId::Mushroom || org.species == SpeciesId::Mold) {
         stepDecomposerMetabolism(org);
         if (!org.alive) return;
+    } else if (org.species == SpeciesId::FlareCoral) {
+        // Flare Coral (0.39.0): subsists on a small thermal sip from its Starstuff host (never consumes Starstuff!).
+        const int maxH = spec.metabolism.maxHungerTicks;
+        if (--org.hungerTimer <= 0) {
+            killOrganism(org, true, "Thermal starvation");
+            return;
+        }
+        if (!org.body.empty() && ((org.age + int(org.id * 7U)) % 32) == 0 && org.hungerTimer < maxH - 300) {
+            if (const auto* rp = particles_.get(org.body[0])) {
+                const int rx = rp->x(), ry = rp->y();
+                bool sipped = false;
+                for (int dy = -2; dy <= 2 && !sipped; ++dy) {
+                    for (int dx = -2; dx <= 2 && !sipped; ++dx) {
+                        const int nx = rx + dx, ny = ry + dy;
+                        if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                        if (auto* sq = particles_.get(planetoid_.grid.at(nx, ny));
+                            sq && sq->material == Material::Starstuff && sq->temperature >= 800.0f) {
+                            sq->temperature = std::max(450.0f, sq->temperature - 15.0f);
+                            planetoid_.grid.markThermalDirty(nx, ny, sq->owner);
+                            org.hungerTimer = std::min(maxH, org.hungerTimer + spec.metabolism.feedBonusTicks);
+                            org.hasFed = true;
+                            sipped = true;
+                        }
+                    }
+                }
+            }
+        }
     } else if (org.species == SpeciesId::Fleshflower) {
         // Fleshflower (0.30.2): breathes O2 -> CO2; when mature, draws any Metal or Rust (radius 16)
         // to sporadically drop Meat onto the ground beneath its drooping inverted bloom!

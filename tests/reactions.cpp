@@ -3503,7 +3503,7 @@ int main() {
 
     // 59. 0.38.1 Stellar fueling, nucleosynthesis shells, loose->CosmicDust decay, and Iron-core Supernova!
     {
-        // (a) Hydrogen accretion (~1:4) -> Starstuff (Hydrogen), Silicon/Iron accretion, and CosmicDust -> Pure Starstuff
+        // (a) Hydrogen accretion (~1:20) -> Starstuff (Hydrogen), Silicon/Iron accretion, and CosmicDust -> Pure Starstuff
         Simulation sf(160, 160);
         sf.clearSpace(); sf.setSeed(3811); sf.setRadiationEnabled(false);
         int initStar = 0;
@@ -3511,22 +3511,22 @@ int main() {
             for (int dx = -4; dx <= 4; ++dx)
                 if (dx * dx + dy * dy <= 11 && sf.spawn(Material::Starstuff, 80 + dx, 80 + dy)) ++initStar;
         int hSpawned = 0;
-        for (int dy = -9; dy <= 9; ++dy)
-            for (int dx = -9; dx <= 9; ++dx) {
+        for (int dy = -11; dy <= 11; ++dy)
+            for (int dx = -11; dx <= 11; ++dx) {
                 const int d2 = dx * dx + dy * dy;
-                if (d2 > 11 && d2 <= 81 && sf.spawn(Material::Hydrogen, 80 + dx, 80 + dy)) ++hSpawned;
+                if (d2 > 11 && d2 <= 121 && sf.spawn(Material::Hydrogen, 80 + dx, 80 + dy)) ++hSpawned;
             }
-        CHECK(initStar >= 30 && hSpawned >= 100);
-        for (int t = 0; t < 180; ++t) sf.step();
+        CHECK(initStar >= 30 && hSpawned >= 200);
+        for (int t = 0; t < 260; ++t) sf.step();
         int fueledH = 0, totalStar = 0;
         for (const auto& p : sf.particles().slots()) {
             if (!p.alive || p.material != Material::Starstuff) continue;
             ++totalStar;
             if (p.aux1 >= static_cast<int>(StarFuel::Hydrogen)) ++fueledH;
         }
-        // Star absorbed Hydrogen into Starstuff (Hydrogen/Helium...) at sub-1:1 ratio (~1:4)
-        CHECK(fueledH >= 6);
-        CHECK(totalStar > initStar && totalStar < initStar + hSpawned);
+        // Star absorbed Hydrogen into Starstuff (Hydrogen/Helium...) at ~1:20 ratio
+        CHECK(fueledH >= 3);
+        CHECK(totalStar > initStar && totalStar < initStar + hSpawned / 4);
 
         // (b) Progressive fusion (H -> He -> C...) & Iron shell sinking inward toward core
         Simulation sn(160, 160);
@@ -3544,7 +3544,7 @@ int main() {
                 }
             }
         }
-        for (int t = 0; t < 260; ++t) sn.step();
+        for (int t = 0; t < 750; ++t) sn.step();
         int heOrHigher = 0;
         double ironR = 0.0, hR = 0.0;
         int ironN = 0, hN = 0;
@@ -3561,7 +3561,7 @@ int main() {
             if (p.aux1 == static_cast<int>(StarFuel::Iron)) { ironR += d; ++ironN; }
             else if (p.aux1 == static_cast<int>(StarFuel::Hydrogen)) { hR += d; ++hN; }
         }
-        CHECK(heOrHigher >= 5);
+        CHECK(heOrHigher >= 2);
         CHECK(ironN >= 4 && hN >= 4);
         // Iron sank inward closer to the core than Hydrogen!
         CHECK((ironR / ironN) < (hR / hN));

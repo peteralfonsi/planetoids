@@ -666,6 +666,18 @@ void Simulation::updateSources() {
     bool changed = retained!=int(grids.size());
     bool topologyChanged=changed;
     if (changed) {
+        for (auto& an : animals_) {
+            if (!an.alive || an.owner < 0 || an.owner >= int(remap.size())) continue;
+            if (remap[an.owner] < 0) {
+                if (grids[an.owner].local) {
+                    an.localX += float(grids[an.owner].local->offset.x);
+                    an.localY += float(grids[an.owner].local->offset.y);
+                }
+                an.owner = -1;
+            } else {
+                an.owner = remap[an.owner];
+            }
+        }
         for (auto h : particles_.activeHandles()) {
             auto* p = particles_.get(h);
             if (p && p->owner>=0 && remap[p->owner]<0) world.transfer(*p,h,-1);

@@ -45,7 +45,7 @@ enum class Material : std::int16_t {
     Conduit=99, TeslaCoil=100, Battery=101,
     Electrode=102, PressurePlate=103, Beacon=104, Emitter=105, SolarCell=106,
     TempSensor=107, Peltier=108, Thruster=109, Repeater=110,
-    Sanctuary=111, Switch=112, Starstuff=113,
+    Sanctuary=111, Switch=112, Starstuff=113, Coral=114,
     FrozenOil=-1, MoltenIron=-2, MoltenGold=-3, MoltenGlass=-4,
     MoltenPumice=-5, MoltenQuartz=-6, MoltenAnar=-7, MoltenCarbon=-8,
     MoltenSlurry=-9, MoltenClay=-10, MoltenGrail=-11,
@@ -77,6 +77,7 @@ enum class Material : std::int16_t {
     GreenFlowerSeed=-85, BlueFlowerSeed=-86, PurpleFlowerSeed=-87,
     PodSeed=-88, BalloonSpore=-89, PlastSpore=-90, FleshSeed=-91,
     MoltenPlutonium=-92, GaseousPlutonium=-93,
+    CoralFragment=-94,
 };
 // Photon, Neutron, and Spark live outside the material grid (radiation / electrical overlay).
 // Reserve their IDs so materials cannot reuse them.
@@ -84,10 +85,10 @@ inline constexpr int PhotonElementId = 24;
 inline constexpr int NeutronElementId = 78;
 inline constexpr int SparkElementId = 98;
 // Exclusive upper bound (max positive Material ID + 1) so MaterialCount + (-MinMaterialId) covers all IDs.
-inline constexpr int MaterialCount = 114;
-static_assert(static_cast<int>(Material::Starstuff) < MaterialCount,
+inline constexpr int MaterialCount = 115;
+static_assert(static_cast<int>(Material::Coral) < MaterialCount,
               "MaterialCount must be strictly greater than the highest positive Material ID");
-inline constexpr int MinMaterialId = -93;
+inline constexpr int MinMaterialId = -94;
 inline constexpr int materialId(Material m) { return static_cast<int>(m); }
 inline constexpr bool isPlutonium(Material m) {
     return m == Material::Plutonium || m == Material::MoltenPlutonium || m == Material::GaseousPlutonium;
@@ -493,6 +494,8 @@ inline constexpr MaterialProperties properties(Material material) {
         case Material::GaseousPlutonium: return {0.36f, 0.35f, 0.0f, 0.0f, 0.0f};
         case Material::Neutronium: return {85.0f, 0.76f, 100.0f, 36.0f};
         case Material::Starstuff: return {34.0f, 0.72f, 0.25f, 0.0f, 0.02f};
+        case Material::Coral: return {2.4f, 0.72f, 4.0f, 35.0f};
+        case Material::CoralFragment: return {2.0f, 0.90f, 4.0f, 89.0f};
         case Material::Lightning:  return {0.02f, 0.30f, 0.0f, 0.0f, 0.0f};
         case Material::Fog:        return {0.095f, 0.34f, 0.0f, 0.0f, 0.0f};
         case Material::Conduit:       return {3.40f, 0.80f, 18.0f, 38.0f};
@@ -603,6 +606,8 @@ inline constexpr ThermalProperties thermalProperties(Material m) {
         case Material::GaseousPlutonium: return {.08f,.18f,10001,3228,{},Material::MoltenPlutonium,3350.f};
         case Material::Neutronium: return {26.f,.25f,10001,-274,{},{},20.f};
         case Material::Starstuff: return {35.f,1.2f,10001,-274,{},{},1800.f};
+        case Material::Coral: return {6.f,1.2f,10001,-274,{},{},1800.f};
+        case Material::CoralFragment: return {4.f,1.0f,10001,-274,{},{},1800.f};
         case Material::Lightning:  return {1.0f,.5f,10001,-274,{},{},1800.f};
         case Material::Fog:        return {.04f,2.0f,100.f,0.f,Material::Steam,Material::Ice,20.f};
         case Material::MoltenIridium: return {100.f,.18f,4428,2446,Material::GaseousIridium,Material::Iridium,2500};
@@ -899,6 +904,7 @@ inline constexpr bool isSeedMaterial(Material m) {
         case Material::FleshSeed:
         case Material::BalloonSpore:
         case Material::PlastSpore:
+        case Material::CoralFragment:
             return true;
         default:
             return false;
@@ -1151,7 +1157,7 @@ inline constexpr float materialColorSortKey(Material m) {
         case Material::Bomb: case Material::Glue: case Material::FrozenGlue:
         case Material::Sponge: case Material::YellowFlowerSeed:
         case Material::Spaghetti: case Material::Fungus: case Material::YeastSpore:
-        case Material::Starstuff:
+        case Material::Starstuff: case Material::Coral: case Material::CoralFragment:
             return rgbKey(232, 204, 62);
         // Greens
         case Material::Leaf: case Material::Olivine: case Material::GrassSeed:

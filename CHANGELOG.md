@@ -1,6 +1,66 @@
 # Planetoids changelog
 
+## 0.39 Solar Ecosystems
+
+### 0.39.6
+- **Astrophage** (`src/Life.hpp`, `src/Simulation.hpp`, `src/Animals.cpp`, `src/AnimalSprites.hpp`, `src/Palette.hpp`, `src/ui/HoverCard.hpp`, `src/Planetoids.cpp`, `tests/life.cpp`):
+  - Added **Astrophage** (`SpeciesId::Astrophage`, `ASTROPHAGE` in Life tab), a spacefaring solar microbe (`3` obsidian-crimson Petrova palettes, pulsing red core, cap `24` per star-planet system) inspired by *Project Hail Mary*.
+  - **Solar Radiation Absorption & Stifling**: Orbits stars in staggered corona shells, intercepting incoming solar radiation via a fast O(1) 16×16 spatial-hash pass (`updateAstrophagePhotons()`) that visibly dims/stifles solar output in large swarms and fills its dedicated **Light Energy Bank** (`0..100`, shown in the Life hover card).
+  - **Red-Photon Propulsion & CO2 Mitosis**: Propels itself through space by firing real visible red exhaust photons (`652 nm`) opposite its thrust vector from its Light Energy Bank, periodically migrates to nearby `CO2`-bearing planets, consumes `CO2` to divide, and flies back to the star to recharge.
+  - Seeded starter clusters (`3–4` Astrophage) around ~20% of orbiting micro-stars in **Ecosystems**.
+- **Flare Coral Proactive Anti-Astrophage Defense** (`src/Life.cpp`, `src/life/Reproduction.cpp`):
+  - When a swarm (`>= 5`) of Astrophage hovers near a star, **Flare Corals** proactively aim and erupt violent `Plasma` + `Helium` solar-flare jets toward the swarm, vaporizing Astrophage caught in the flare cone and plasma stream to keep blooms in check.
+  - Added Check 116 to `tests/life.cpp` verifying solar stifling, `652 nm` red-photon drive + CO2 mitosis, and proactive Flare Coral defense.
+
+### 0.39.5
+- **Ecosystems & Post-Supernova Performance Pass** (`src/Life.cpp`, `src/Simulation.hpp`, `src/Radiation.cpp`, `src/Simulation.cpp`, `src/Solids.cpp`, `src/ui/WorldOverlays.hpp`, `src/ui/PhotonRenderer.hpp`, `src/SelfGravity.cpp`):
+  - Replaced the O(photons × organisms) scan in `creditOrganismPhoton()` with an O(1) per-64×64-chunk `lightOrgChunkMask_`, eliminating major Radiation spikes on populated worlds.
+  - Parallelized cross-chunk photon raymarching in `runVacuumSlice()` across all CPU threads (lowering parallel threshold `2048 → 1024`, with zero additional photon consolidation).
+  - Optimized buried-solid thermal checks, settled-crust reaction/powder throttling, sleeping static cluster cadence (`1-in-16`), and draw-prep row/bounds hoisting (no row striding).
+  - Fixed `GravityGrid` erasure/reindexing to remap `animals_[i].owner`, and updated `CoralFragment` to tumble off 45° `Starstuff` corners so it germinates reliably.
+
+### 0.39.4
+- **Solar Scarabs** (`src/Life.hpp`, `src/Simulation.hpp`, `src/Animals.cpp`, `src/AnimalSprites.hpp`, `src/sim/Exotics.cpp`, `src/Palette.hpp`, `src/ui/HoverCard.hpp`, `src/Planetoids.cpp`):
+  - Added **Scarab** (`SpeciesId::Scarab`, `SCARAB` in Life tab), a golden solar beetle infestation (`3` metallic gold palettes, 6-legged scuttle + special golden wing-flutter animation) that scuttles on `Starstuff`, absorbs solar radiation and re-emits lower-frequency red/IR light, and preferentially consumes the heaviest stoked `Starstuff` (`Silicon > Oxygen > Carbon > Helium`) from within its star to breed (capped at 7 per star).
+  - **Colony-Level Star Steering (`updateScarabSteering`)**: Swarms of `>= 2` Scarabs sense nearby free-floating gas clouds (`H2`, `He`, `N2`, `O2` — explicitly ignoring planets, planetary atmospheres, asteroids, rings, and `CosmicDust`), flutter their golden wings together, propel the star toward the cloud while avoiding planet corridors, and log a `Hazard` Chronicle entry (`"Scarab swarm steering star toward gas cloud"`).
+  - **Jumping Ship**: When a nearby star (`<= 1400 px`) has more stoked `Starstuff`, some Scarabs (capped so not all abandon the host star) fly slowly across space (`0.36 px/tick`) to colonize it and help prevent unintended supernovas.
+  - **Supernova Radiation Shield & Gold Death**: Dying Scarabs caught in a supernova absorb up to 45% of its radiation burst and turn into `Gold` pixels once the star is destroyed (also turning into `Gold` on normal death away from stars, while vanishing cleanly on normal star-surface death).
+  - Seeded `2–3` Scarabs onto ~25% of orbiting micro-stars in **Ecosystems**, and added Checks 114–115 (including a 10-layout randomized steering/ship-jumping fuzz test) to `tests/life.cpp`.
+- **Pitcher-Pod & Balloon Star Avoidance** (`src/Membrane.cpp`, `src/life/Balloons.cpp`): Prevented Pitcher-Pod soap bubbles and Balloons from targeting stars, gently deflecting them away if they drift near a star's outer shell.
+
+### 0.39.3
+- **Stellar Longevity & Asteroid Clearance** (`src/sim/Exotics.cpp`, `src/Planetoids.cpp`):
+  - Extended stoked-starstuff fusion (`H → He → C → O → Si → Fe`) by **10×** with uniform per-stage duration (~`5k–13k` ticks/stage depending on star temperature), giving stars much longer lifespans and leaving ample time for future Scarab grazing.
+  - Lowered `Starstuff` surface accretion conversion ratios to **1:20 (5%) for gases** and **1:10 (10%) for solids/liquids** (keeping full supernova ejecta output untouched), so stray asteroids or escaped planetary gas no longer cause premature supernovas while intentional stoking or consuming a planet still triggers dramatic core collapse.
+  - Updated `sprinkleAsteroidsAndComets()` to keep asteroids and comets well outside the orbital/gravitational influence of stars and star-hosting worlds (`>= max(680..840, outer + 240)` px).
+
+### 0.39.2
+- **Solar Moth** (`src/Life.hpp`, `src/Simulation.hpp`, `src/Animals.cpp`, `src/AnimalSprites.hpp`, `src/Palette.hpp`, `src/ui/HoverCard.hpp`, `src/Planetoids.cpp`):
+  - Added **Solar Moth** (`SpeciesId::SolarMoth`, `SOLAR MOTH` in Life tab), a luminous 3-variant spacefaring moth drawn to stars to charge up on bursts of visible starlight (`380–750 nm`), then flying back to nearby planets to roost and reproduce.
+  - Ultra-tolerant (`-273..6500 °C`, never freezes in deep space, vanishes cleanly on death so dead moths never stoke stars), ignored by predators (Bears/Walruses), and strictly capped at `1–2` per star/planet system.
+  - Added 3 celestial wing palettes (`Solar Luna Gold`, `Dawn Rose-Gold`, `Corona Gold-Cyan`) with 4-frame animated wingbeats, hover-card flight phase display (`Seeking Sun` / `Charging at Sun` / `Returning to Planet` / `Planet Roosting`), ~35% seeding on orbiting micro-stars in **Ecosystems**, and Check 113 in `tests/life.cpp`.
+
+### 0.39.1
+- **Camera Lock onto Moving Gravicenters** (`src/BodyEditor.hpp`, `src/main.cpp`, `src/Palette.hpp`):
+  - Added a `FOLLOW` / `LOCKED` toggle button to the shift-click body overview header (`BodyEditor`) that locks `camera.target` smoothly onto a gravicenter's sub-pixel position (`GravityGrid::position()`) every frame.
+  - Exits automatically on any panning input (Shift + drag, arrow keys, Chronicle jump, scenario load, or if the tracked body disappears/merges), while preserving lock when zooming in or out (centered on the followed body).
+  - Added a subtle top-center HUD banner (`FOLLOWING: <Name> (pan to unlock)`) while camera lock is active.
+
+### 0.39.0
+- **Flare Coral** (`src/Types.hpp`, `src/Life.hpp`, `src/Life.cpp`, `src/life/PlantGrowth.cpp`, `src/life/Metabolism.cpp`, `src/life/Reproduction.cpp`, `src/Reactions.cpp`, `src/ChunkRenderer.hpp`, `src/ui/WorldOverlays.hpp`, `src/Palette.hpp`, `src/Planetoids.cpp`):
+  - Added **Flare Coral** (`Material::Coral` + `Material::CoralFragment` seed in Life & Seeds tabs), a 7–10 px alien branching coral that roots directly on `Starstuff` (`800–9999 °C`) without consuming it.
+  - Renders with a vibrant yellow-at-root to pink-at-tips gradient (6 per-colony palettes), pixel pulsation, and a soft pulsing pink-gold aura (`drawCoralAuras`).
+  - Subsists on small thermal sips from its host star, vanishes cleanly on death (never stoking the star into supernova), and erupts (naturally or immediately when `Plasma` comes within 5 px) in violent solar-flare jets of `Plasma`, `Helium`, `CoralFragment` seeds (which roll off corals onto `Starstuff`), and a 25% chance of rare heavy elements launched at escape velocity clear of the star's gravity well.
+  - Seeded `CoralFragment`s onto ~35% of orbiting micro-stars in **Ecosystems**, and added Check 112 to `tests/life.cpp`.
+
 ## 0.38 Stars & Stellar Physics
+
+### 0.38.2
+- **Scenarios & Worldgen Polish** (`src/ui/DebugAndMenus.hpp`, `src/Planetoids.cpp`, `src/Simulation.hpp`, `src/main.cpp`):
+  - Made **Ecosystems** the default scenario on boot.
+  - Reset the tick counter to `0` (`resetTickCount()`) whenever loading a scenario.
+  - Extracted `sprinkleAsteroidsAndComets()` and added planetary dust rings (~20% of worlds in `Ecosystems` with biome-matched ring materials, plus ringed frontier worlds in `Eden`), free-floating fused asteroids, and wandering comets to both **Ecosystems** and **Eden** (with `Calorite` 5× rarer and `Cryolite` 2× rarer across both scenarios).
+  - Reordered and curated the Scenarios drawer into the **3-row** panel layout: `Ecosystems → Eden → Planetoids → Volcanic World → Daisyworld → Sun + Chronite → Mechanisms` (hiding legacy/sandbox scenarios from the UI while keeping them intact in code).
 
 ### 0.38.1
 - **Stellar Fueling, Onion-Shell Nucleosynthesis & Supernova** (`src/Types.hpp`, `src/sim/Exotics.cpp`, `src/ChunkRenderer.hpp`, `src/main.cpp`, `src/ElementDescriptions.hpp`):

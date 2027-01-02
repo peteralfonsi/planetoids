@@ -701,6 +701,14 @@ void Simulation::stepBalloon(Organism& org) {
                 }
                 continue;
             }
+            // 0.39.4 Never target stars (deflect gently away if drifting near one!)
+            if (isStarGravityGrid(gg)) {
+                if (dist < gg.outer() * 0.75f) {
+                    org.balloonVx -= (dx / dist) * 0.012f * spdScale;
+                    org.balloonVy -= (dy / dist) * 0.012f * spdScale;
+                }
+                continue;
+            }
             const float score = (gg.mass() + 1500.0f) / (dist * dist);
             if (score > bestScore) { bestScore = score; pullX = dx / dist; pullY = dy / dist; }
         }

@@ -62,7 +62,7 @@ bool Simulation::growOrganismStep(Organism& org, bool consumeSubstrate) {
             displaceFreeGasAt(nx, ny, mat);
             if (planetoid_.grid.at(nx, ny)) return false;
         }
-        if (consumeSubstrate) {
+        if (consumeSubstrate && org.species != SpeciesId::FlareCoral) {
             // 1 consumed root-area substrate grain fuels 3 pixels of growth (matched by ~34% Leaf/Fungus -> Rot decay).
             if (org.growthFuel == 0) {
                 if (!consumeRootSubstrate(org)) return false;
@@ -296,6 +296,117 @@ bool Simulation::growOrganismStep(Organism& org, bool consumeSubstrate) {
     }
 
     // --- KELP GROWTH: tall, straight 1-px aquatic frond growing upward into Water/Brine ---
+    if (org.species == SpeciesId::FlareCoral) {
+        // 7-10 px alien branching coral growing directly off Starstuff without consuming it!
+        // Uses 4-connected frontier growth so it works cleanly at ANY angle (including 45-deg star edges)
+        // while keeping crisp 1-px-wide coral branches/antlers via self4 == 1 & self8 <= 2!
+        const int hMax = std::clamp(org.maxHeight, 7, 10);
+        const int maxPixels = hMax * 2 + 2; // ~16-22 px lush branching coral
+        if (int(org.body.size()) >= maxPixels) {
+            org.mature = true;
+            return false;
+        }
+        const auto* rootP = particles_.get(org.body[0]);
+        if (!rootP) return false;
+        const int rootX = rootP->x(), rootY = rootP->y();
+        const int rootOwner = rootP->owner;
+        float ux = 0.0f, uy = -1.0f;
+        const FieldSample g = gravityAt(float(rootX) + 0.5f, float(rootY) + 0.5f);
+        if (g.strength > 0.0f) {
+            const float gm = std::max(1e-4f, std::hypot(g.x, g.y));
+            ux = -g.x / gm;
+            uy = -g.y / gm;
+        }
+        const float tx = -uy, ty = ux;
+        const float maxSide = float(hMax) * 0.72f;
+        const bool stemPhase = (org.body.size() < 3);
+
+        constexpr Cell dirs4[4] = {{1,0},{-1,0},{0,1},{0,-1}};
+        struct CoralCand { int x, y; float up; float score; };
+        std::vector<CoralCand> cands;
+        cands.reserve(24);
+
+        for (ParticleHandle bh : org.body) {
+            const auto* bp = particles_.get(bh);
+            if (!bp) continue;
+            for (Cell d : dirs4) {
+                const int wx = bp->x() + d.x, wy = bp->y() + d.y;
+                if (!planetoid_.grid.inBounds(wx, wy)) continue;
+                // Deduplicate against cands already collected
+                bool dup = false;
+                for (const auto& c : cands) { if (c.x == wx && c.y == wy) { dup = true; break; } }
+                if (dup) continue;
+                const ParticleHandle existing = planetoid_.grid.at(wx, wy);
+                if (existing) {
+                    const auto* ep = particles_.get(existing);
+                    if (!ep || ep->lifeId == org.id || !isFreeGas(*ep)) continue;
+                }
+                const float rx = float(wx - rootX), ry = float(wy - rootY);
+                const float up = rx * ux + ry * uy;
+                const float side = rx * tx + ry * ty;
+                if (up < 0.35f || up > float(hMax) + 0.6f || std::abs(side) > maxSide) continue;
+
+                // Count 4-connected and 8-connected neighbors belonging to this coral (and check Starstuff/foreign)
+                int self4 = 0, self8 = 0;
+                bool touchesForeign = false, touchesStar = false;
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (dx == 0 && dy == 0) continue;
+                        const int nx = wx + dx, ny = wy + dy;
+                        if (!planetoid_.grid.inBounds(nx, ny)) continue;
+                        const auto* q = particles_.get(planetoid_.grid.at(nx, ny));
+                        if (!q) continue;
+                        if (q->lifeId == org.id) {
+                            ++self8;
+                            if (dx == 0 || dy == 0) ++self4;
+                        } else if (q->lifeId != 0) {
+                            touchesForeign = true;
+                        } else if (q->material == Material::Starstuff) {
+                            touchesStar = true;
+                        }
+                    }
+                }
+                // Crisp branching coral: exactly 1 orthogonal parent, at most 2 8-neighbors (no solid blobs!)
+                if (self4 != 1 || self8 > 2 || touchesForeign) continue;
+                if (touchesStar && org.body.size() >= 2) continue;
+
+                float score = 0.0f;
+                if (stemPhase) {
+                    // Build a clean 2-px stem straight outward from the star surface
+                    score = up * 3.0f - std::abs(side) * 2.5f;
+                } else {
+                    // Sculpt 2-3 spreading coral antlers/polyps with natural asymmetry
+                    const float targetSpread = std::min(maxSide, up * 0.48f);
+                    const float branchFit = -std::abs(std::abs(side) - targetSpread) * 0.65f;
+                    const float centerTine = (std::abs(side) < 0.8f && up >= 3.0f) ? 0.9f : 0.0f;
+                    const float leanBias = (side * float(org.leanDir) > 0.0f) ? 0.25f : 0.0f;
+                    const float jitter = float(int(rng_() % 100U)) * 0.025f;
+                    score = up * 0.55f + std::max(branchFit, centerTine) + leanBias + jitter;
+                }
+                cands.push_back({wx, wy, up, score});
+            }
+        }
+
+        if (cands.empty()) {
+            if (int(org.body.size()) >= 4) org.mature = true;
+            return false;
+        }
+        std::sort(cands.begin(), cands.end(), [](const CoralCand& a, const CoralCand& b) {
+            return a.score > b.score;
+        });
+        const std::size_t pickIdx = (stemPhase || cands.size() == 1) ? 0U : (rng_() % std::min<std::size_t>(2U, cands.size()));
+        const CoralCand pick = cands[pickIdx];
+        if (addOrganismPixel(pick.x, pick.y, Material::Coral, rootOwner)) {
+            if (auto* np = particles_.get(org.body.back())) {
+                np->aux0 = std::clamp(int(std::lround((pick.up / float(hMax)) * 4.0f)), 0, 4);
+                np->temperature = rootP->temperature;
+            }
+            if (int(org.body.size()) >= maxPixels) org.mature = true;
+            return true;
+        }
+        return false;
+    }
+
     if (org.species == SpeciesId::Kelp) {
         const auto* root = particles_.get(org.body[0]);
         if (!root) return false;
@@ -347,7 +458,7 @@ bool Simulation::growOrganismStep(Organism& org, bool consumeSubstrate) {
                 return false;
             }
             // Mass-balance: Kelp consumes 1 root substrate pixel per 3 frond pixels grown.
-            if (consumeSubstrate) {
+            if (consumeSubstrate && org.species != SpeciesId::FlareCoral) {
                 if (org.growthFuel == 0) {
                     if (!consumeRootSubstrate(org)) return false;
                     org.growthFuel = 3;
@@ -959,7 +1070,7 @@ bool Simulation::growOrganismStep(Organism& org, bool consumeSubstrate) {
 
         auto extendStringStep = [&]() -> bool {
             if (int(org.balloonString.size()) >= org.maxHeight) return false;
-            if (consumeSubstrate) {
+            if (consumeSubstrate && org.species != SpeciesId::FlareCoral) {
                 if (org.growthFuel == 0) {
                     if (!consumeRootSubstrate(org)) return false;
                     org.growthFuel = 4;
@@ -1142,7 +1253,7 @@ bool Simulation::growOrganismStep(Organism& org, bool consumeSubstrate) {
                     if (planetoid_.grid.at(wx, wy)) eraseAt(wx, wy);
                 }
                 if (placed >= 6) { anyRemaining = true; break; }
-                if (consumeSubstrate) {
+                if (consumeSubstrate && org.species != SpeciesId::FlareCoral) {
                     if (org.growthFuel == 0) {
                         if (!consumeRootSubstrate(org)) { anyRemaining = true; break; }
                         org.growthFuel = 8; // 1 organic fuels 8 bulb pixels (matches reduced pop drop mass)

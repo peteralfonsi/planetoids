@@ -224,8 +224,15 @@ void WorldGrid::transfer(Particle& p, ParticleHandle h, int owner) {
         const auto& source=field_.grids[p.owner];
         // velocity already contains the impulse; adding both doubled the
         // inherited orbital speed. Retain the separate compression drift.
-        p.vx = std::clamp(source.impulse.x+source.contactDrift.x,-1.f,1.f);
-        p.vy = std::clamp(source.impulse.y+source.contactDrift.y,-1.f,1.f);
+        // Preserve high-speed ballistic escape velocities (e.g. solar-flare ejecta) crossing the rim!
+        if (p.vx * p.vx + p.vy * p.vy > 4.0f) {
+            const float inv = 1.0f / std::hypot(p.vx, p.vy);
+            p.vx = std::clamp(p.vx * inv + source.impulse.x, -1.f, 1.f);
+            p.vy = std::clamp(p.vy * inv + source.impulse.y, -1.f, 1.f);
+        } else {
+            p.vx = std::clamp(source.impulse.x+source.contactDrift.x,-1.f,1.f);
+            p.vy = std::clamp(source.impulse.y+source.contactDrift.y,-1.f,1.f);
+        }
     }
     if (owner>=0) {
         p.vx=p.vy=0;

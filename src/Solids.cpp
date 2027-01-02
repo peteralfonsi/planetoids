@@ -855,7 +855,7 @@ void Simulation::updateSolids() {
                     if (p && pressure_.chunkHasBlast(p->x() >> 6, p->y() >> 6)) { wake = true; break; }
                 }
             }
-            if (!wake && ((tickCount_ + c.id) & 7ULL) == 0ULL) {
+            if (!wake && ((tickCount_ + c.id) & 15ULL) == 0ULL) {
                 for (ParticleHandle h : c.members) {
                     const auto* p = particles_.get(h);
                     if (p && !planetoid_.grid.unchanged(p->x(), p->y(), 1, c.sleepRevision)) {
@@ -870,7 +870,12 @@ void Simulation::updateSolids() {
         }
 
         // 1. Blast / pressure interaction: shatter or fracture under intense explosions!
-        if (hasBlast && settings_.pressureCoupling > 0) {
+        bool isLivingCoral = false;
+        if (!c.members.empty()) {
+            if (const auto* fp = particles_.get(c.members[0]); fp && fp->material == Material::Coral && fp->lifeId != 0)
+                isLivingCoral = true;
+        }
+        if (hasBlast && settings_.pressureCoupling > 0 && !isLivingCoral) {
             float peakP = 0.0f;
             float avgVx = 0.0f, avgVy = 0.0f;
             int blastHits = 0;

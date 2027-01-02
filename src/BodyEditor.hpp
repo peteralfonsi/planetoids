@@ -63,10 +63,19 @@ struct BodyEditor {
             }
         }
     }
-    void input(sim::Simulation& world,Vector2 mouse,bool click) {
+    void input(sim::Simulation& world,Vector2 mouse,bool click,std::uint64_t& lockedBodyId) {
         auto hit=[&](Rectangle r){return click && CheckCollisionPointRec(mouse,r);};
         if (IsKeyPressed(KEY_ESCAPE) || hit(rect(360,10,28))) {
             target=nullptr;
+            return;
+        }
+        if (hit(rect(276,10,78,26))) {
+            if (lockedBodyId == target->body) {
+                lockedBodyId = 0;
+            } else {
+                lockedBodyId = target->body;
+                target = nullptr; // close modal so user immediately follows the body live
+            }
             return;
         }
         if(hit(rect(222,103,78,23))) { lifeChartOpen=!lifeChartOpen; if(lifeChartOpen) historyOpen=false; chartPanning=false; }
@@ -117,7 +126,7 @@ struct BodyEditor {
         }
         if (naming) {
             for (int c=GetCharPressed();c;c=GetCharPressed())
-                if (c>=32 && c<127 && width((draft+char(c)).c_str(),20)<300) draft+=char(c);
+                if (c>=32 && c<127 && width((draft+char(c)).c_str(),20)<244) draft+=char(c);
             if (!draft.empty() && (IsKeyPressed(KEY_BACKSPACE) || IsKeyPressedRepeat(KEY_BACKSPACE)))
                 draft.pop_back();
             if (click || IsKeyPressed(KEY_ENTER)) {
@@ -128,7 +137,7 @@ struct BodyEditor {
                 naming=false;
             }
         }
-        if (hit(rect(14,10,330))) {
+        if (hit(rect(14,10,256))) {
             draft=target->name;
             naming=true;
         }
@@ -151,15 +160,19 @@ struct BodyEditor {
             unavailable=!world.orbit(*target,*primaries[primary]);
         if (hit(rect(286,390,98))) target->stop();
     }
-    void draw() const {
+    void draw(std::uint64_t lockedBodyId = 0) const {
         const auto tint=ColorFromHSV(target->hue,.64f,1);
         DrawRectangleRec(rect(0,0,400,430),Panel);
         DrawRectangleLinesEx(rect(0,0,400,430),1,tint);
         auto text=[&](const char* s,int x,int y,Color c=TextMain,int size=17) {
             label(s,int(origin.x)+x,int(origin.y)+y,c,size);
         };
-        DrawRectangleRec(rect(14,10,330),PanelEdge);
+        DrawRectangleRec(rect(14,10,256),PanelEdge);
         text(naming ? (draft+"_").c_str() : target->name.c_str(),19,12,tint,20);
+        const bool isLocked = (lockedBodyId != 0 && lockedBodyId == target->body);
+        DrawRectangleRec(rect(276,10,78,26), isLocked ? Color{37,67,94,255} : PanelEdge);
+        if (isLocked) DrawRectangleLinesEx(rect(276,10,78,26), 1.f, Accent);
+        text(isLocked ? "LOCKED" : "FOLLOW", isLocked ? 284 : 283, 14, isLocked ? Accent : tint, 15);
         text("X",369,13);
         for (int i=0;i<12;++i) DrawRectangleRec(rect(16+i*31,47,27,18),ColorFromHSV(i*30,.64f,1));
         text(TextFormat("Mass %.1f    Inner %.1f    Outer %.1f",target->mass(),target->inner(),target->outer()),16,76);

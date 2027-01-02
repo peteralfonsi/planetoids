@@ -363,6 +363,14 @@ bool Simulation::eraseAt(int x, int y, bool triggerDiscovery) {
             if (grain && grain->owner >= 0 && grids[grain->owner].anchor == handle)
                 planetoid_.grid.transfer(*grain,h,-1);
         }
+        for (auto& an : animals_) {
+            if (!an.alive || an.owner < 0 || an.owner >= int(grids.size())) continue;
+            if (grids[an.owner].local) {
+                an.localX += float(grids[an.owner].local->offset.x);
+                an.localY += float(grids[an.owner].local->offset.y);
+            }
+            an.owner = -1;
+        }
         std::erase_if(grids, [&](const auto& g) { return g.anchor == handle; });
         planetoid_.grid.reindex();
         for (auto h : particles_.activeHandles()) {
@@ -564,8 +572,10 @@ void Simulation::applyPressureToMatter() {
             lay.disturb(p.local.x, p.local.y);
             planetoid_.grid.disturb(px, py, p.owner);
         }
-        p.vx = std::clamp(p.vx + ax, -3.2f, 3.2f);
-        p.vy = std::clamp(p.vy + ay, -3.2f, 3.2f);
+        const float limX = std::max(3.2f, std::abs(p.vx));
+        const float limY = std::max(3.2f, std::abs(p.vy));
+        p.vx = std::clamp(p.vx + ax, -limX, limX);
+        p.vy = std::clamp(p.vy + ay, -limY, limY);
     };
 
     for (const auto& b : pressure_.blastCells()) {
@@ -584,7 +594,8 @@ void Simulation::applyPressureToMatter() {
                     const ParticleHandle h = planetoid_.grid.at(wx, wy);
                     if (!h) continue;
                     auto* p = particles_.get(h);
-                    if (!p || isSolid(p->material) || isFreeGas(*p) || p->solidGroup != 0) continue;
+                    if (!p || isSolid(p->material) || isFreeGas(*p) || p->solidGroup != 0 ||
+                        (p->material == Material::Coral && p->lifeId != 0)) continue;
                     // Don't wake/nudge deeply buried rock under gentle wind; only real shockwaves move buried rock.
                     if (gentleWind && !isLiquidLike(*p) && p->blockedTicks >= 2 &&
                         planetoid_.grid.layer(p->owner).cardinallyOccupied(p->local.x, p->local.y)) continue;
@@ -765,7 +776,8 @@ void Simulation::updateMaterial(ParticleHandle handle, Particle& particle) {
     // during big surface blasts).
     if (scheduled_.size() > 20000 && !isLiquidLike(particle) && particle.pendingReaction < 0 &&
         particle.blockedTicks >= 4 && particle.vx == 0.0f && particle.vy == 0.0f &&
-        particle.failedSort != 0 && particle.temperature < 150.0f &&
+        particle.failedSort != 0 &&
+        particle.temperature < thermalProperties(particle.material).heatPoint - 20.0f &&
         particle.material != Material::Platinum && particle.material != Material::Thermite &&
         particle.material != Material::Sponge && particle.material != Material::Salt &&
         particle.material != Material::Leaf && particle.material != Material::Fungus &&
@@ -790,7 +802,7 @@ void Simulation::updateMaterial(ParticleHandle handle, Particle& particle) {
             particle.owner >= 0 &&
             planetoid_.grid.layer(particle.owner).surrounded(particle.local.x, particle.local.y, Material::Lava)) {
             skipRx = true;
-        } else if (scheduled_.size() > 60000 && particle.pendingReaction < 0 &&
+        } else if (scheduled_.size() > 25000 && particle.pendingReaction < 0 &&
             particle.blockedTicks >= 4 && particle.vx == 0.0f && particle.vy == 0.0f &&
             particle.temperature < 150.0f && !isSeedMaterial(particle.material) &&
             particle.material != Material::Rot && particle.material != Material::Platinum &&
@@ -835,10 +847,10 @@ void Simulation::updateMaterial(ParticleHandle handle, Particle& particle) {
     // non-ballistic powder and liquid grains BEFORE the 9-cell surrounded() L3
     // lookup, while leaving falling/ballistic grains and normal scenes untouched.
     const int minBlocked = isLiquidLike(particle) ? 1 : 2;
-    if (scheduled_.size() > 30000 &&
+    if (scheduled_.size() > 20000 &&
         particle.blockedTicks >= minBlocked && particle.vx == 0.0f && particle.vy == 0.0f) {
         const std::uint32_t mask = (!isLiquidLike(particle) && scheduled_.size() > 100000 && particle.blockedTicks >= 8 && particle.failedSort != 0) ? 15U
-            : (scheduled_.size() > 60000 && particle.blockedTicks >= 6 && (!isLiquidLike(particle) || particle.failedSort != 0)) ? 7U
+            : (scheduled_.size() > 35000 && particle.blockedTicks >= 6 && (!isLiquidLike(particle) || particle.failedSort != 0)) ? 7U
             : (particle.blockedTicks >= 3 ? 3U : 1U);
         if (((particle.visualSeed ^ static_cast<std::uint32_t>(tickCount_)) & mask) != 0) {
             return;
@@ -910,21 +922,24 @@ void Simulation::updateMaterial(ParticleHandle handle, Particle& particle) {
             }
         }
     }
-    // Smooth ballistic coasting for powders & liquids accelerated by wind or blasts.
+    // Smooth ballistic coasting for powders & liquids accelerated by wind, blasts, or escape jets.
     if (particle.vx != 0.0f || particle.vy != 0.0f) {
         ownLayer.disturb(particle.local.x, particle.local.y);
-        particle.vx *= 0.90f;
-        particle.vy *= 0.90f;
-        if (gravity.strength > 0.0f && gravity.distance >= 1.0f &&
-            particle.vx * particle.vx + particle.vy * particle.vy > 0.09f) {
-            const float gPull = 0.055f * std::min(gravity.strength, 1.5f);
+        const float v2 = particle.vx * particle.vx + particle.vy * particle.vy;
+        const bool highEscape = (v2 > 25.0f); // > 5.0 px/tick (above max blast wind sqrt(3.2^2+3.2^2)=4.53)
+        const float drag = highEscape ? 0.992f : 0.90f;
+        particle.vx *= drag;
+        particle.vy *= drag;
+        if (gravity.strength > 0.0f && gravity.distance >= 1.0f && v2 > 0.09f) {
+            const float gPull = (highEscape ? 0.015f : 0.055f) * std::min(gravity.strength, 1.5f);
             particle.vx += gravity.x * gPull;
             particle.vy += gravity.y * gPull;
         }
         particle.carryX += particle.vx;
         particle.carryY += particle.vy;
-        const int stepX = std::clamp(int(particle.carryX), -3, 3);
-        const int stepY = std::clamp(int(particle.carryY), -3, 3);
+        const int maxBallisticStep = highEscape ? 5 : 3;
+        const int stepX = std::clamp(int(particle.carryX), -maxBallisticStep, maxBallisticStep);
+        const int stepY = std::clamp(int(particle.carryY), -maxBallisticStep, maxBallisticStep);
         particle.carryX -= float(stepX);
         particle.carryY -= float(stepY);
         const int steps = std::max(std::abs(stepX), std::abs(stepY));
@@ -1343,7 +1358,7 @@ void Simulation::step() {
         return static_cast<std::uint32_t>((z ^ (z >> 31)) >> 32);
     };
     gasCountCache_ = planetoid_.grid.gasCount();
-    const int gasStride = (gasCountCache_ > 40000) ? 5 : ((gasCountCache_ > 26000) ? 4 : ((gasCountCache_ > 16000) ? 3 : ((gasCountCache_ > 10000) ? 2 : 1)));
+    const int gasStride = (gasCountCache_ > 36000) ? 5 : ((gasCountCache_ > 22000) ? 4 : ((gasCountCache_ > 14000) ? 3 : ((gasCountCache_ > 8000) ? 2 : 1)));
     activeGasStride_ = gasStride;
 
     for (std::size_t i = scheduledChunks_.size(); i > 1; --i) {
@@ -1483,7 +1498,7 @@ void Simulation::step() {
         timed(TimingCategory::Ownership,[&]{ refreshOwners(true); });
     for(auto& g:sources) { g.exclusiveRadius=0; g.nearby.clear(); }
     ++tickCount_;
-    if (tickCount_ % 120 == 0 && particles_.activeHandles().size() > particleCount()) {
+    if (tickCount_ % 120 == 0 && particles_.activeHandles().size() > particleCount() + 2048U) {
         particles_.compactActiveList();
         std::vector<ParticleHandle> compactedHandles;
         compactedHandles.reserve(scheduled_.size());

@@ -3524,6 +3524,381 @@ int main() {
         CHECK(sulfOrPhos >= 1);
     }
 
-    std::cout << "All 111 life system checks passed!\n";
+    // 112. 0.39.0 Flare Coral: CoralFragment germinates on Starstuff (>=800 C), grows 4-5 px without
+    //      consuming Starstuff, fires a solar flare jet (Plasma/Helium/CoralFragment) clearing star gravity,
+    //      and vanishes cleanly on death without stoking the star!
+    {
+        Simulation sc(320, 320);
+        sc.clearSpace(); sc.setSeed(3901); sc.setRadiationEnabled(false);
+        int starInit = 0;
+        for (int dy = -4; dy <= 4; ++dy)
+            for (int dx = -4; dx <= 4; ++dx)
+                if (dx * dx + dy * dy <= 12 && sc.spawn(Material::Starstuff, 160 + dx, 160 + dy)) {
+                    sc.setTemperature(160 + dx, 160 + dy, 2000.0f);
+                    ++starInit;
+                }
+        CHECK(starInit >= 35);
+        // Place a CoralFragment on a DIAGONAL edge of the star's rim (verifies 45-deg growth too!)
+        CHECK(sc.spawn(Material::CoralFragment, 163, 157));
+        sc.setTemperature(163, 157, 2000.0f);
+        for (int t = 0; t < 650; ++t) sc.step();
+        // Verify germination & lush branching growth (6-24 px) without consuming Starstuff
+        int coralPx = 0, starNow = 0;
+        for (const auto& p : sc.particles().slots()) {
+            if (!p.alive) continue;
+            if (p.material == Material::Coral && p.lifeId != 0) ++coralPx;
+            if (p.material == Material::Starstuff) ++starNow;
+        }
+        CHECK(sc.organismCount() >= 1);
+        CHECK(coralPx >= 6 && coralPx <= 24);
+        CHECK(starNow == starInit); // Never consumed Starstuff!
+
+        // Verify immediate plasma-triggered flare: spawn Plasma within 5 px of the coral!
+        int tipX = 163, tipY = 152;
+        for (const auto& p : sc.particles().slots()) {
+            if (p.alive && p.material == Material::Coral && p.y() < tipY) { tipX = p.x(); tipY = p.y(); }
+        }
+        sc.spawn(Material::Plasma, tipX, tipY - 2);
+        bool sawPlasmaTrigger = false;
+        for (int t = 0; t < 40; ++t) {
+            sc.step();
+            int heCnt = 0;
+            for (const auto& p : sc.particles().slots())
+                if (p.alive && p.material == Material::Helium) ++heCnt;
+            if (heCnt >= 3) { sawPlasmaTrigger = true; break; }
+        }
+        CHECK(sawPlasmaTrigger);
+
+        // Step until Flare Coral erupts its violent solar flare jet and clears the star's gravity well (> 90 px)
+        bool sawJet = false;
+        for (int t = 0; t < 4600; ++t) {
+            sc.step();
+            if (!sawJet && (t % 15 == 0)) {
+                int plasmaOrHe = 0, escapedFrag = 0;
+                for (const auto& p : sc.particles().slots()) {
+                    if (!p.alive) continue;
+                    const float d = std::hypot(float(p.x() - 160), float(p.y() - 160));
+                    if ((p.material == Material::Plasma || p.material == Material::Helium) && d > 90.f) ++plasmaOrHe;
+                    if (p.material == Material::CoralFragment && d > 90.f && p.owner == -1) ++escapedFrag;
+                }
+                if (plasmaOrHe >= 3 && escapedFrag >= 1) sawJet = true;
+            }
+        }
+        CHECK(sawJet);
+
+        // Verify clean vanishing on death: spawn a Flare Coral on cold vacuum (no Starstuff) -> dies & leaves 0 Coral/Rot!
+        Simulation sd(128, 128);
+        sd.clearSpace(); sd.setSeed(3902); sd.setRadiationEnabled(false);
+        CHECK(sd.spawnOrganism(SpeciesId::FlareCoral, 64, 64, true));
+        CHECK(sd.organismCount() == 1);
+        for (int t = 0; t < 260; ++t) sd.step();
+        CHECK(sd.organismCount() == 0);
+        int leftover = 0;
+        for (const auto& p : sd.particles().slots())
+            if (p.alive && (p.material == Material::Coral || p.material == Material::Rot)) ++leftover;
+        CHECK(leftover == 0);
+    }
+
+    // 113. 0.39.2 Solar Moth: flies across vacuum toward a star without freezing, charges up on visible light,
+    //      returns to its planet to roost, is ignored by Bears, and obeys the <= 2 system population cap!
+    {
+        Simulation sm(640, 512);
+        sm.clearSpace(); sm.setSeed(3921); sm.setRadiationEnabled(true);
+        // Build a small planet at (120, 256) and a micro-star at (380, 256)
+        for (int dy = -22; dy <= 22; ++dy)
+            for (int dx = -22; dx <= 22; ++dx)
+                if (dx * dx + dy * dy <= 22 * 22) sm.spawn(Material::Granite, 120 + dx, 256 + dy);
+        for (int dy = -5; dy <= 5; ++dy)
+            for (int dx = -5; dx <= 5; ++dx)
+                if (dx * dx + dy * dy <= 20 && sm.spawn(Material::Starstuff, 380 + dx, 256 + dy))
+                    sm.setTemperature(380 + dx, 256 + dy, 3200.0f);
+        for (int t = 0; t < 20; ++t) sm.step(); // form gravity grids
+        // Put the star in orbit around the planet so they don't collide over 2200 ticks!
+        {
+            auto& gs = sm.planetoid().field.grids;
+            if (gs.size() >= 2) {
+                if (gs[0].mass() > gs[1].mass()) sm.orbit(gs[1], gs[0]);
+                else sm.orbit(gs[0], gs[1]);
+            }
+        }
+
+        // Spawn 1 adult Solar Moth over the planet -> should fly across vacuum to the star, charge, and return!
+        CHECK(sm.spawnAnimal(SpeciesId::SolarMoth, 120, 224, true));
+        int startHunger = 0;
+        if (!sm.animalRenderList().empty()) {
+            if (auto inf = sm.inspectAnimal(sm.animalRenderList()[0].id)) startHunger = inf->hungerTimer;
+        }
+        bool reachedSun = false, chargedUp = false, returnedToPlanet = false, everFroze = false;
+        for (int t = 0; t < 2200; ++t) {
+            sm.step();
+            if (t % 20 == 0) {
+                for (const auto& ar : sm.animalRenderList()) {
+                    if (ar.species != SpeciesId::SolarMoth) continue;
+                    if (ar.frozen) everFroze = true;
+                    if (auto inf = sm.inspectAnimal(ar.id)) {
+                        if (inf->mothPhase == 1) reachedSun = true;
+                        if (reachedSun && inf->hungerTimer > startHunger + 400) chargedUp = true;
+                        if (reachedSun && inf->mothPhase == 3) returnedToPlanet = true;
+                    }
+                }
+            }
+        }
+        CHECK(!everFroze);
+        CHECK(reachedSun);
+        CHECK(chargedUp);
+        CHECK(returnedToPlanet);
+        CHECK(sm.animalCount() >= 1 && sm.animalCount() <= 2);
+    }
+
+    // 114. 0.39.4 Solar Scarab: preferential heaviest stoked Starstuff eating (Si > He),
+    //      supernova radiation shielding + Gold on supernova death!
+    {
+        // (a) Preferential Silicon eating over Helium
+        Simulation sc(200, 200);
+        sc.clearSpace(); sc.setSeed(3941); sc.setRadiationEnabled(true);
+        int initSi = 0, initHe = 0;
+        for (int dy = -6; dy <= 6; ++dy) {
+            for (int dx = -6; dx <= 6; ++dx) {
+                if (dx * dx + dy * dy <= 25 && sc.spawn(Material::Starstuff, 100 + dx, 100 + dy)) {
+                    auto* p = const_cast<Particle*>(sc.particles().get(sc.planetoid().grid.at(100 + dx, 100 + dy)));
+                    p->temperature = 2800.0f;
+                    if (dy < 0) { p->aux1 = static_cast<int>(StarFuel::Silicon); ++initSi; }
+                    else if (dy > 0) { p->aux1 = static_cast<int>(StarFuel::Helium); ++initHe; }
+                }
+            }
+        }
+        for (int t = 0; t < 20; ++t) sc.step();
+        CHECK(sc.spawnAnimal(SpeciesId::Scarab, 100, 93, true));
+        CHECK(sc.spawnAnimal(SpeciesId::Scarab, 104, 95, true));
+        for (int t = 0; t < 420; ++t) sc.step();
+        int remSi = 0, remHe = 0;
+        for (const auto& p : sc.particles().slots()) {
+            if (!p.alive || p.material != Material::Starstuff) continue;
+            if (p.aux1 == static_cast<int>(StarFuel::Silicon)) ++remSi;
+            if (p.aux1 == static_cast<int>(StarFuel::Helium)) ++remHe;
+        }
+        CHECK(remSi < initSi); // Ate Silicon preferentially!
+        CHECK(sc.animalCount() >= 2);
+
+        // (b) Supernova radiation absorption + dying into Gold!
+        auto runSn = [](int nScarabs, int& outPhotons, int& outGold) {
+            Simulation s(220, 220);
+            s.clearSpace(); s.setSeed(3942); s.setRadiationEnabled(true);
+            for (int dy = -4; dy <= 4; ++dy) {
+                for (int dx = -4; dx <= 4; ++dx) {
+                    const int d2 = dx * dx + dy * dy;
+                    if (d2 <= 15 && s.spawn(Material::Starstuff, 110 + dx, 110 + dy)) {
+                        auto* p = const_cast<Particle*>(s.particles().get(s.planetoid().grid.at(110 + dx, 110 + dy)));
+                        p->aux1 = (d2 <= 6) ? static_cast<int>(StarFuel::Iron) : static_cast<int>(StarFuel::Silicon);
+                    }
+                }
+            }
+            for (int i = 0; i < nScarabs; ++i) {
+                const float ang = float(i) * (6.283185f / float(std::max(1, nScarabs)));
+                s.spawnAnimal(SpeciesId::Scarab, 110 + int(std::lround(std::cos(ang) * 7.f)),
+                              110 + int(std::lround(std::sin(ang) * 7.f)), true);
+            }
+            int peakPhotons = 0;
+            for (int t = 0; t < 24; ++t) {
+                s.step();
+                peakPhotons = std::max(peakPhotons, int(s.photons().size()));
+            }
+            outPhotons = peakPhotons;
+            outGold = 0;
+            for (const auto& p : s.particles().slots())
+                if (p.alive && (p.material == Material::Gold || p.material == Material::MoltenGold || p.material == Material::GaseousGold))
+                    ++outGold;
+        };
+        int ph0 = 0, gold0 = 0, ph6 = 0, gold6 = 0;
+        runSn(0, ph0, gold0);
+        runSn(6, ph6, gold6);
+        CHECK(ph6 < int(float(ph0) * 0.85f)); // 6 dying Scarabs absorbed a substantial fraction of supernova radiation!
+        CHECK(gold6 > gold0);                 // Dying Scarabs turned into Gold!
+    }
+
+    // 115. 0.39.4 Scarab colony steering, Hazard Chronicle logging, ship-jumping (not all leave),
+    //      and randomized fuzz test confirming Scarabs steer toward gas clouds (not dust/rocks) without hitting planets!
+    {
+        // (a) Ship-jumping from pure Star A (4 Scarabs) to more-stoked Star B (220 px away)
+        Simulation sj(512, 320);
+        sj.clearSpace(); sj.setSeed(3943); sj.setRadiationEnabled(false);
+        for (int dy = -5; dy <= 5; ++dy)
+            for (int dx = -5; dx <= 5; ++dx)
+                if (dx * dx + dy * dy <= 20) {
+                    if (sj.spawn(Material::Starstuff, 140 + dx, 160 + dy)) sj.setTemperature(140 + dx, 160 + dy, 2500.f);
+                    if (sj.spawn(Material::Starstuff, 360 + dx, 160 + dy)) {
+                        auto* p = const_cast<Particle*>(sj.particles().get(sj.planetoid().grid.at(360 + dx, 160 + dy)));
+                        p->temperature = 2500.f;
+                        p->aux1 = static_cast<int>(StarFuel::Silicon);
+                    }
+                }
+        for (int t = 0; t < 20; ++t) sj.step();
+        for (int i = 0; i < 4; ++i) sj.spawnAnimal(SpeciesId::Scarab, 140 + (i - 2) * 3, 152, true);
+        bool sawJumper = false;
+        for (int t = 0; t < 900; ++t) {
+            sj.step();
+            if (t % 20 == 0) {
+                for (const auto& ar : sj.animalRenderList())
+                    if (ar.species == SpeciesId::Scarab && ar.x > 180.f) sawJumper = true;
+            }
+        }
+        int stillNearA = 0;
+        for (const auto& ar : sj.animalRenderList())
+            if (ar.species == SpeciesId::Scarab && ar.x < 240.f) ++stillNearA;
+        CHECK(sawJumper);
+        CHECK(stillNearA >= 1); // Not all Scarabs abandoned Star A!
+
+        // (b) Randomized fuzz test across 10 configurations: gas clouds trigger steering + Hazard log,
+        //     CosmicDust/rocks do NOT trigger steering, and stars never crash into planets!
+        int steeredCloudCount = 0;
+        for (int trial = 0; trial < 10; ++trial) {
+            Simulation sf(640, 640);
+            sf.clearSpace(); sf.setSeed(3950U + static_cast<unsigned>(trial)); sf.setRadiationEnabled(false);
+            // Place star at (320, 320)
+            for (int dy = -5; dy <= 5; ++dy)
+                for (int dx = -5; dx <= 5; ++dx)
+                    if (dx * dx + dy * dy <= 20 && sf.spawn(Material::Starstuff, 320 + dx, 320 + dy))
+                        sf.setTemperature(320 + dx, 320 + dy, 2500.f);
+            // Place a planet off to the left/bottom (clear of the gas cloud)
+            const int plX = 120 + (trial % 3) * 20, plY = 480 - (trial % 2) * 40;
+            for (int dy = -18; dy <= 18; ++dy)
+                for (int dx = -18; dx <= 18; ++dx)
+                    if (dx * dx + dy * dy <= 18 * 18) sf.spawn(Material::Granite, plX + dx, plY + dy);
+            // Alternate: even trials get a free Hydrogen/Helium cloud; odd trials get only CosmicDust/Basalt!
+            const bool hasGasCloud = (trial % 2 == 0);
+            const int cx = 480 - (trial % 3) * 20, cy = 180 + (trial % 3) * 35;
+            for (int dy = -26; dy <= 26; dy += 2)
+                for (int dx = -26; dx <= 26; dx += 2)
+                    if (dx * dx + dy * dy <= 26 * 26)
+                        sf.spawn(hasGasCloud ? ((trial % 4 == 0) ? Material::Hydrogen : Material::Helium)
+                                             : ((trial % 3 == 0) ? Material::CosmicDust : Material::Basalt),
+                                 cx + dx, cy + dy);
+            for (int t = 0; t < 20; ++t) sf.step();
+            for (int i = 0; i < 3; ++i) sf.spawnAnimal(SpeciesId::Scarab, 320 + (i - 1) * 4, 312, true);
+            for (int t = 0; t < 240; ++t) sf.step();
+
+            bool sawSteerHazard = false;
+            for (const auto& ev : sf.history())
+                if (ev.category == Simulation::HistoryCategory::Hazard && ev.tag == "hazard:scarab_steer") sawSteerHazard = true;
+            if (hasGasCloud) {
+                if (sawSteerHazard) ++steeredCloudCount;
+            } else {
+                CHECK(!sawSteerHazard); // Never steer toward CosmicDust or rocky asteroids!
+            }
+            // Verify star did not collide into the planet
+            CHECK(sf.planetoid().field.grids.size() >= 2);
+        }
+        CHECK(steeredCloudCount >= 4); // Reliably steered toward gas clouds across random layouts!
+    }
+
+    // 116. 0.39.6 Astrophage solar stifling, red-photon (652 nm) propulsion, CO2 migration/mitosis,
+    //      and proactive Flare Coral anti-Astrophage defense!
+    {
+        // (a) Large Astrophage swarm significantly stifles escaping solar photons!
+        auto measureEscapingPhotons = [](int nAstro) -> int {
+            Simulation s(320, 320);
+            s.clearSpace(); s.setSeed(3960); s.setRadiationEnabled(true);
+            for (int dy = -5; dy <= 5; ++dy)
+                for (int dx = -5; dx <= 5; ++dx)
+                    if (dx * dx + dy * dy <= 22 && s.spawn(Material::Starstuff, 160 + dx, 160 + dy))
+                        s.setTemperature(160 + dx, 160 + dy, 3500.f);
+            for (int t = 0; t < 10; ++t) s.step();
+            for (int i = 0; i < nAstro; ++i) {
+                const float ang = (2.f * 3.1415926f * float(i)) / float(std::max(1, nAstro));
+                s.spawnAnimal(SpeciesId::Astrophage,
+                              160 + int(std::lround(std::cos(ang) * 18.f)),
+                              160 + int(std::lround(std::sin(ang) * 18.f)), true);
+            }
+            int escaped = 0;
+            for (int t = 0; t < 140; ++t) {
+                s.step();
+                if (t >= 30 && t % 5 == 0) {
+                    for (const auto& ph : s.photons()) {
+                        const float dx = ph.x - 160.f, dy = ph.y - 160.f;
+                        if (dx * dx + dy * dy >= 38.f * 38.f && dx * dx + dy * dy <= 140.f * 140.f)
+                            ++escaped;
+                    }
+                }
+            }
+            return escaped;
+        };
+        const int bareEscaped = measureEscapingPhotons(0);
+        const int swarmEscaped = measureEscapingPhotons(18);
+        CHECK(bareEscaped > 200);
+        CHECK(swarmEscaped < int(float(bareEscaped) * 0.70f)); // Swarm visibly stifled >= 30% of solar output!
+
+        // (b) Red-photon propulsion + CO2 planet migration & mitosis!
+        Simulation sm(640, 320);
+        sm.clearSpace(); sm.setSeed(3961); sm.setRadiationEnabled(true);
+        // Star at (140, 160)
+        for (int dy = -5; dy <= 5; ++dy)
+            for (int dx = -5; dx <= 5; ++dx)
+                if (dx * dx + dy * dy <= 22 && sm.spawn(Material::Starstuff, 140 + dx, 160 + dy))
+                    sm.setTemperature(140 + dx, 160 + dy, 3500.f);
+        // Planet with CO2 atmosphere at (460, 160) (far enough apart not to collide!)
+        for (int dy = -16; dy <= 16; ++dy)
+            for (int dx = -16; dx <= 16; ++dx)
+                if (dx * dx + dy * dy <= 16 * 16) sm.spawn(Material::Granite, 460 + dx, 160 + dy);
+        for (int dy = -30; dy <= 30; dy += 2)
+            for (int dx = -30; dx <= 30; dx += 2) {
+                const int d2 = dx * dx + dy * dy;
+                if (d2 >= 18 * 18 && d2 <= 30 * 30) sm.spawn(Material::CO2, 460 + dx, 160 + dy);
+            }
+        for (int t = 0; t < 15; ++t) sm.step();
+        sm.spawnAnimal(SpeciesId::Astrophage, 160, 160, true);
+        sm.spawnAnimal(SpeciesId::Astrophage, 140, 140, true);
+        bool sawRedDrivePhoton = false;
+        std::size_t maxAstro = 2;
+        for (int t = 0; t < 1800; ++t) {
+            sm.step();
+            if (!sawRedDrivePhoton) {
+                for (const auto& ph : sm.photons()) {
+                    if (std::abs(ph.wavelength - 652.0f) < 0.5f) { sawRedDrivePhoton = true; break; }
+                }
+            }
+            if (t % 20 == 0) {
+                std::size_t cnt = 0;
+                for (const auto& ar : sm.animalRenderList())
+                    if (ar.species == SpeciesId::Astrophage) ++cnt;
+                if (cnt > maxAstro) maxAstro = cnt;
+            }
+        }
+        CHECK(sawRedDrivePhoton);
+        CHECK(maxAstro >= 3); // Migrated to CO2 planet and divided!
+
+        // (c) Proactive Flare Coral anti-Astrophage defense: coral detects swarm and flares to kill some!
+        Simulation sc(320, 320);
+        sc.clearSpace(); sc.setSeed(3962); sc.setRadiationEnabled(false);
+        for (int dy = -6; dy <= 6; ++dy)
+            for (int dx = -6; dx <= 6; ++dx)
+                if (dx * dx + dy * dy <= 34 && sc.spawn(Material::Starstuff, 160 + dx, 160 + dy))
+                    sc.setTemperature(160 + dx, 160 + dy, 2800.f);
+        for (int t = 0; t < 15; ++t) sc.step();
+        // Grow a FlareCoral on top of the star
+        CHECK(sc.spawnOrganism(SpeciesId::FlareCoral, 160, 153));
+        for (int t = 0; t < 160; ++t) sc.step();
+        // Spawn a dense swarm of 10 Astrophage hovering right above the coral!
+        for (int i = 0; i < 10; ++i) {
+            sc.spawnAnimal(SpeciesId::Astrophage, 150 + (i % 5) * 5, 136 - (i / 5) * 7, true);
+        }
+        const std::size_t startAstro = sc.animalCount();
+        CHECK(startAstro == 10);
+        bool sawPlasmaFlare = false;
+        for (int t = 0; t < 200; ++t) {
+            sc.step();
+            if (!sawPlasmaFlare) {
+                for (const auto& sl : sc.particles().slots()) {
+                    if (sl.alive && sl.material == Material::Plasma) {
+                        sawPlasmaFlare = true;
+                        break;
+                    }
+                }
+            }
+        }
+        CHECK(sawPlasmaFlare);                // Coral proactively flared!
+        CHECK(sc.animalCount() < startAstro); // Flare killed some of the Astrophage swarm!
+    }
+
+    std::cout << "All 116 life system checks passed!\n";
     return 0;
 }

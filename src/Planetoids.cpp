@@ -1741,121 +1741,168 @@ void Simulation::seedPlanetoids(std::uint32_t seed) {
             }
         }
     }
-    // Spawn 1 (65% chance) or 2 (15% chance) wandering comets at worldgen time
-    // on sweeping trajectories across the system (not spawning from the edges later).
+    // Spawn 1 (65% chance) or 2 (15% chance) wandering comets + 48-84 free-floating fused asteroids.
     if (wide) {
-        const unsigned cometRoll = gen() % 100U;
-        const int cometCount = cometRoll < 15U ? 2 : (cometRoll < 65U ? 1 : 0);
-        for (int cIdx = 0; cIdx < cometCount; ++cIdx) {
-            for (int trial = 0; trial < 30; ++trial) {
-                const float angle = randRange(gen, 0.f, 2.f * std::numbers::pi_v<float>);
-                const float dist = randRange(gen, 1200.f, float(std::min(w, h)) * 0.42f);
-                const Vec2 pos{
-                    std::clamp(w * 0.5f + std::cos(angle) * dist, 240.f, float(w - 240)),
-                    std::clamp(h * 0.5f + std::sin(angle) * dist, 240.f, float(h - 240))
-                };
-                bool clear = true;
-                for (const auto& g : planetoid_.field.grids) {
-                    if (std::hypot(pos.x - float(g.center.x), pos.y - float(g.center.y)) < std::max(450.f, g.inner() + 260.f)) {
-                        clear = false;
-                        break;
-                    }
-                }
-                if (!clear) continue;
-                // Aim roughly across the system with a gentle tangential offset so it performs a sweeping flyby.
-                const float aimX = (w * 0.5f - pos.x) + randRange(gen, -900.f, 900.f);
-                const float aimY = (h * 0.5f - pos.y) + randRange(gen, -900.f, 900.f);
-                if (spawnComet(pos, {aimX, aimY})) break;
-            }
-        }
+        sprinkleAsteroidsAndComets(gen, true);
+    }
+    particles_.compactActiveList();
+}
 
-        // Spawn 48-84 free-floating fused asteroids outside all planetoid gravity radii.
-        // 50% rock types, 50% eclectic mix (all powders, frozen liquids/gases at matching
-        // dispense temperature, and fuseable explosives like Thermite). Most start stationary
-        // (70%), with 30% given a gentle initial drift.
-        constexpr Material rockAsteroids[] = {
-            Material::Basalt, Material::Granite, Material::Sandstone,
-            Material::Olivine, Material::Pumice, Material::Obsidian, Material::Quartz
-        };
-        constexpr Material wildAsteroids[] = {
-            Material::Iron, Material::Gold, Material::Lead, Material::Sulfur,
-            Material::Gallium, Material::Platinum, Material::Carbon, Material::Wood,
-            Material::Clay, Material::Sand, Material::Soil, Material::Glass,
-            Material::Iridium, Material::Osmium, Material::Anar, Material::Cryolite,
-            Material::Calorite, Material::Bremsstrahlite, Material::Soot, Material::Thermite,
-            Material::Ice, Material::FrozenOil, Material::FrozenAcid, Material::DryIce,
-            Material::SolidNitrogen, Material::SolidOxygen, Material::SolidHydrogen,
-            Material::SolidAmmonia, Material::SolidMethane, Material::SolidChlorine
-        };
-        const int asteroidCount = 48 + int(gen() % 37U);
-        std::vector<Cell> asteroidSites;
-        asteroidSites.reserve(static_cast<std::size_t>(asteroidCount));
-        for (int ai = 0; ai < asteroidCount; ++ai) {
-            for (int trial = 0; trial < 40; ++trial) {
-                const int ax = 220 + int(gen() % static_cast<unsigned>(std::max(1, w - 440)));
-                const int ay = 220 + int(gen() % static_cast<unsigned>(std::max(1, h - 440)));
-                bool clear = true;
-                for (const auto& g : planetoid_.field.grids) {
-                    const float minDist = (trial < 25) ? (g.outer() + 24.f) : (g.inner() + 180.f);
-                    if (std::hypot(float(ax - g.center.x), float(ay - g.center.y)) < minDist) {
-                        clear = false;
-                        break;
-                    }
-                }
-                if (!clear) continue;
-                for (Cell prev : asteroidSites) {
-                    if (std::hypot(float(ax - prev.x), float(ay - prev.y)) < 58.f) {
-                        clear = false;
-                        break;
-                    }
-                }
-                if (!clear) continue;
-
-                Material mat = ((gen() % 100U) < 50U)
-                    ? rockAsteroids[gen() % std::size(rockAsteroids)]
-                    : wildAsteroids[gen() % std::size(wildAsteroids)];
-                // Make Bremsstrahlite asteroids very rare (~25x rarer than normal wild asteroids).
-                if (mat == Material::Bremsstrahlite && (gen() % 25U) != 0U) {
-                    mat = rockAsteroids[gen() % std::size(rockAsteroids)];
-                }
-                if ((gen() % 100U) < 5U) {
-                    mat = Material::Antisand;
-                }
-                const float temp = thermalProperties(mat).dispenseTemperature;
-                const float bRad = randRange(gen, 2.2f, 5.2f);
-                const float phase = randRange(gen, 0.f, 6.283185f);
-                const int lim = int(std::ceil(bRad)) + 1;
-                std::uint32_t groupId = 0;
-                for (int dy = -lim; dy <= lim; ++dy) {
-                    for (int dx = -lim; dx <= lim; ++dx) {
-                        const float a = std::atan2(float(dy), float(dx));
-                        const float rLim = bRad * (1.0f + 0.22f * std::cos(2.f * a + phase) + 0.12f * std::sin(3.f * a - phase));
-                        if (std::hypot(float(dx), float(dy)) > rLim) continue;
-                        const int wx = ax + dx, wy = ay + dy;
-                        if (!planetoid_.grid.inBounds(wx, wy) || planetoid_.grid.at(wx, wy)) continue;
-                        if (spawnFused(mat, wx, wy)) {
-                            const ParticleHandle h = planetoid_.grid.at(wx, wy);
-                            if (auto* p = particles_.get(h)) {
-                                if (std::abs(temp - AmbientTemperature) > 0.5f)
-                                    setTemperature(wx, wy, temp);
-                                if (p->solidGroup != 0) groupId = p->solidGroup;
-                            }
-                        }
-                    }
-                }
-                if (groupId != 0) {
-                    if ((gen() % 100U) < 30U) {
-                        const float dir = randRange(gen, 0.f, 2.f * std::numbers::pi_v<float>);
-                        const float spd = randRange(gen, 0.08f, 0.36f);
-                        setSolidClusterVelocity(groupId, std::cos(dir) * spd, std::sin(dir) * spd);
-                    }
-                    asteroidSites.push_back({ax, ay});
-                    break;
-                }
+void Simulation::sprinkleAsteroidsAndComets(std::mt19937& gen, bool allowAntimatter) {
+    const int w = planetoid_.grid.width(), h = planetoid_.grid.height();
+    // 0.39.3 Identify stars and star-hosting worlds so asteroids & comets stay well outside their influence!
+    const auto& grids = planetoid_.field.grids;
+    std::vector<bool> isStarGrid(grids.size(), false);
+    std::vector<bool> hasOrbitingStar(grids.size(), false);
+    for (std::size_t gi = 0; gi < grids.size(); ++gi) {
+        const auto& g = grids[gi];
+        for (int dy = -2; dy <= 2 && !isStarGrid[gi]; dy += 2) {
+            for (int dx = -2; dx <= 2 && !isStarGrid[gi]; dx += 2) {
+                const int sx = g.center.x + dx, sy = g.center.y + dy;
+                if (!planetoid_.grid.inBounds(sx, sy)) continue;
+                if (const auto* q = particles_.get(planetoid_.grid.at(sx, sy)); q && q->material == Material::Starstuff)
+                    isStarGrid[gi] = true;
             }
         }
     }
-    particles_.compactActiveList();
+    for (std::size_t gi = 0; gi < grids.size(); ++gi) {
+        if (isStarGrid[gi]) continue;
+        for (std::size_t sj = 0; sj < grids.size(); ++sj) {
+            if (!isStarGrid[sj]) continue;
+            if (std::hypot(float(grids[gi].center.x - grids[sj].center.x),
+                           float(grids[gi].center.y - grids[sj].center.y)) < 620.f) {
+                hasOrbitingStar[gi] = true;
+                break;
+            }
+        }
+    }
+    // Spawn 1 (65% chance) or 2 (15% chance) wandering comets at worldgen time
+    // on sweeping trajectories across the system (not spawning from the edges later).
+    const unsigned cometRoll = gen() % 100U;
+    const int cometCount = cometRoll < 15U ? 2 : (cometRoll < 65U ? 1 : 0);
+    for (int cIdx = 0; cIdx < cometCount; ++cIdx) {
+        for (int trial = 0; trial < 30; ++trial) {
+            const float angle = randRange(gen, 0.f, 2.f * std::numbers::pi_v<float>);
+            const float dist = randRange(gen, 1200.f, float(std::min(w, h)) * 0.42f);
+            const Vec2 pos{
+                std::clamp(w * 0.5f + std::cos(angle) * dist, 240.f, float(w - 240)),
+                std::clamp(h * 0.5f + std::sin(angle) * dist, 240.f, float(h - 240))
+            };
+            bool clear = true;
+            for (std::size_t gi = 0; gi < grids.size(); ++gi) {
+                const auto& g = grids[gi];
+                float minD = std::max(450.f, g.inner() + 260.f);
+                if (isStarGrid[gi]) minD = std::max(minD, std::max(680.f, g.outer() + 240.f));
+                else if (hasOrbitingStar[gi]) minD = std::max(minD, std::max(840.f, g.outer() + 240.f));
+                if (std::hypot(pos.x - float(g.center.x), pos.y - float(g.center.y)) < minD) {
+                    clear = false;
+                    break;
+                }
+            }
+            if (!clear) continue;
+            // Aim roughly across the system with a gentle tangential offset so it performs a sweeping flyby.
+            const float aimX = (w * 0.5f - pos.x) + randRange(gen, -900.f, 900.f);
+            const float aimY = (h * 0.5f - pos.y) + randRange(gen, -900.f, 900.f);
+            if (spawnComet(pos, {aimX, aimY})) break;
+        }
+    }
+
+    // Spawn 48-84 free-floating fused asteroids outside all planetoid gravity radii.
+    // 50% rock types, 50% eclectic mix (all powders, frozen liquids/gases at matching
+    // dispense temperature, and fuseable explosives like Thermite). Most start stationary
+    // (70%), with 30% given a gentle initial drift.
+    constexpr Material rockAsteroids[] = {
+        Material::Basalt, Material::Granite, Material::Sandstone,
+        Material::Olivine, Material::Pumice, Material::Obsidian, Material::Quartz
+    };
+    constexpr Material wildAsteroids[] = {
+        Material::Iron, Material::Gold, Material::Lead, Material::Sulfur,
+        Material::Gallium, Material::Platinum, Material::Carbon, Material::Wood,
+        Material::Clay, Material::Sand, Material::Soil, Material::Glass,
+        Material::Iridium, Material::Osmium, Material::Anar, Material::Cryolite,
+        Material::Calorite, Material::Bremsstrahlite, Material::Soot, Material::Thermite,
+        Material::Ice, Material::FrozenOil, Material::FrozenAcid, Material::DryIce,
+        Material::SolidNitrogen, Material::SolidOxygen, Material::SolidHydrogen,
+        Material::SolidAmmonia, Material::SolidMethane, Material::SolidChlorine
+    };
+    const int asteroidCount = 48 + int(gen() % 37U);
+    std::vector<Cell> asteroidSites;
+    asteroidSites.reserve(static_cast<std::size_t>(asteroidCount));
+    for (int ai = 0; ai < asteroidCount; ++ai) {
+        for (int trial = 0; trial < 40; ++trial) {
+            const int ax = 220 + int(gen() % static_cast<unsigned>(std::max(1, w - 440)));
+            const int ay = 220 + int(gen() % static_cast<unsigned>(std::max(1, h - 440)));
+            bool clear = true;
+            for (std::size_t gi = 0; gi < grids.size(); ++gi) {
+                const auto& g = grids[gi];
+                float minDist = (trial < 25) ? (g.outer() + 24.f) : (g.inner() + 180.f);
+                if (isStarGrid[gi]) minDist = std::max(680.f, g.outer() + 240.f);
+                else if (hasOrbitingStar[gi]) minDist = std::max(840.f, g.outer() + 240.f);
+                if (std::hypot(float(ax - g.center.x), float(ay - g.center.y)) < minDist) {
+                    clear = false;
+                    break;
+                }
+            }
+            if (!clear) continue;
+            for (Cell prev : asteroidSites) {
+                if (std::hypot(float(ax - prev.x), float(ay - prev.y)) < 58.f) {
+                    clear = false;
+                    break;
+                }
+            }
+            if (!clear) continue;
+
+            Material mat = ((gen() % 100U) < 50U)
+                ? rockAsteroids[gen() % std::size(rockAsteroids)]
+                : wildAsteroids[gen() % std::size(wildAsteroids)];
+            // Make Bremsstrahlite asteroids very rare (~25x rarer than normal wild asteroids).
+            if (mat == Material::Bremsstrahlite && (gen() % 25U) != 0U) {
+                mat = rockAsteroids[gen() % std::size(rockAsteroids)];
+            }
+            // In Ecosystems / Eden (!allowAntimatter), make Calorite 5x rarer and Cryolite 2x rarer.
+            if (!allowAntimatter) {
+                if (mat == Material::Calorite && (gen() % 5U) != 0U) {
+                    mat = rockAsteroids[gen() % std::size(rockAsteroids)];
+                } else if (mat == Material::Cryolite && (gen() % 2U) != 0U) {
+                    mat = rockAsteroids[gen() % std::size(rockAsteroids)];
+                }
+            }
+            if (allowAntimatter && (gen() % 100U) < 5U) {
+                mat = Material::Antisand;
+            }
+            const float temp = thermalProperties(mat).dispenseTemperature;
+            const float bRad = randRange(gen, 2.2f, 5.2f);
+            const float phase = randRange(gen, 0.f, 6.283185f);
+            const int lim = int(std::ceil(bRad)) + 1;
+            std::uint32_t groupId = 0;
+            for (int dy = -lim; dy <= lim; ++dy) {
+                for (int dx = -lim; dx <= lim; ++dx) {
+                    const float a = std::atan2(float(dy), float(dx));
+                    const float rLim = bRad * (1.0f + 0.22f * std::cos(2.f * a + phase) + 0.12f * std::sin(3.f * a - phase));
+                    if (std::hypot(float(dx), float(dy)) > rLim) continue;
+                    const int wx = ax + dx, wy = ay + dy;
+                    if (!planetoid_.grid.inBounds(wx, wy) || planetoid_.grid.at(wx, wy)) continue;
+                    if (spawnFused(mat, wx, wy)) {
+                        const ParticleHandle h = planetoid_.grid.at(wx, wy);
+                        if (auto* p = particles_.get(h)) {
+                            if (std::abs(temp - AmbientTemperature) > 0.5f)
+                                setTemperature(wx, wy, temp);
+                            if (p->solidGroup != 0) groupId = p->solidGroup;
+                        }
+                    }
+                }
+            }
+            if (groupId != 0) {
+                if ((gen() % 100U) < 30U) {
+                    const float dir = randRange(gen, 0.f, 2.f * std::numbers::pi_v<float>);
+                    const float spd = randRange(gen, 0.08f, 0.36f);
+                    setSolidClusterVelocity(groupId, std::cos(dir) * spd, std::sin(dir) * spd);
+                }
+                asteroidSites.push_back({ax, ay});
+                break;
+            }
+        }
+    }
 }
 
 void Simulation::seedGasGiant(std::uint32_t seed) {
@@ -2661,6 +2708,13 @@ void Simulation::seedEden(std::uint32_t seed) {
             rec.atmo.weights = {0.42f, 0.32f, 0.26f};
             rec.features.soapLakes = (gen() % 100U) < 40U;
         }
+        // Make Calorite 5x rarer and Cryolite 2x rarer on Eden frontier worlds too.
+        if (rec.features.caloriteDeposits && (gen() % 5U) != 0U) rec.features.caloriteDeposits = false;
+        if (rec.features.cryoliteDeposits && (gen() % 2U) != 0U) rec.features.cryoliteDeposits = false;
+        if (rec.core.outer == Material::Calorite && (gen() % 5U) != 0U) rec.core.outer = Material::Iron;
+        if (rec.core.outer == Material::Cryolite && (gen() % 2U) != 0U) rec.core.outer = Material::Iron;
+        if (rec.core.nestedMaterial == Material::Calorite && (gen() % 5U) != 0U) rec.core.nestedMaterial = Material::Iron;
+        if (rec.core.nestedMaterial == Material::Cryolite && (gen() % 2U) != 0U) rec.core.nestedMaterial = Material::Iron;
         recipes.push_back(std::move(rec));
     }
 
@@ -2867,6 +2921,19 @@ void Simulation::seedEden(std::uint32_t seed) {
         seedEdenSurface(Material::Spore,             8, 0.92f);
         seedEdenSurface(Material::BurrowerEgg,       6, 0.97f);
         seedEdenSurface(Material::KelpSeed,         12, 0.10f, true);
+    }
+    // 0.38.2 Add planetary dust rings on frontier worlds that rolled one, plus comets & fused asteroids!
+    for (std::size_t i = 0; i < sites.size(); ++i) {
+        if (!recipes[i].features.dustRing) continue;
+        for (const auto& g : planetoid_.field.grids) {
+            if (std::hypot(float(g.center.x - sites[i].x), float(g.center.y - sites[i].y)) < 60.f) {
+                spawnDustRing(*this, g, recipes[i].features.ringMaterial, recipes[i].temperature, gen);
+                break;
+            }
+        }
+    }
+    if (wide) {
+        sprinkleAsteroidsAndComets(gen, false);
     }
     sprinkleCosmicDustClouds(*this, gen);
     refreshChroniteFields();
@@ -3195,6 +3262,14 @@ void Simulation::spawnEcosystemPlanetoid(EcosystemArchetype kind, Cell center, s
     rec.radius = wide ? std::clamp(rec.radius, 34, 50) : std::clamp(rec.radius, 20, 26);
     rec.baseRock = (gen() % 3U == 0U) ? Material::Sandstone : ((gen() % 2U == 0U) ? Material::Basalt : Material::Granite);
     if (rec.core.style == CoreSpec::Style::HollowAnar) rec.core.style = CoreSpec::Style::Metallic;
+    auto scrubCoreMat = [&](Material& m) {
+        if (m == Material::Bremsstrahlite) m = Material::Iron;
+        else if (m == Material::Calorite && (gen() % 5U) != 0U) m = Material::Iron;
+        else if (m == Material::Cryolite && (gen() % 2U) != 0U) m = Material::Iron;
+    };
+    scrubCoreMat(rec.core.outer);
+    scrubCoreMat(rec.core.inner);
+    scrubCoreMat(rec.core.nestedMaterial);
     rec.ocean.rockRadiusFraction = 1.0f;
     rec.ocean.seaFraction = 0.0f;
     rec.flecks.clear();
@@ -3813,10 +3888,10 @@ void Simulation::seedEcosystems(std::uint32_t seed) {
         const int targetPx = std::clamp(int(std::lround(minSunPxF + biased * (maxSunPxF - minSunPxF))), 32, int(maxSunPxF));
         const float sunR = std::sqrt(float(targetPx) / std::numbers::pi_v<float>);
         const float sizeFrac = std::clamp(float(targetPx - 48) / 67.f, 0.f, 1.f);
-        // Place suns out at ~520..680 px (larger/hotter suns farther out) so even infinite-time
-        // radiative equilibrium stays gentle while trees/grass still receive plenty of starlight.
-        const float desiredOrbit = std::max(hostInner + 280.f, 520.f) + sizeFrac * 165.f;
-        const float orbitR = std::min(GravityGrid::outerRadius(hostInner) * 0.80f, desiredOrbit);
+        // Place suns in the stable mid-gravity-well band (~340..460 px, strictly <= 0.62 * outerRadius)
+        // so circular orbits never decay into the planet (which would absorb the planet and go supernova!).
+        const float desiredOrbit = std::max(hostInner + 150.f, 340.f) + sizeFrac * 110.f;
+        const float orbitR = std::min(GravityGrid::outerRadius(hostInner) * 0.62f, desiredOrbit);
         Cell sc{};
         bool clear = false;
         const float baseAng = randRange(gen, 0.f, 2.f * std::numbers::pi_v<float>);
@@ -3859,6 +3934,49 @@ void Simulation::seedEcosystems(std::uint32_t seed) {
         if (spawnedPx >= 30) {
             placedMoons.push_back(sc);
             moonPairs.push_back({c, sc});
+            // 0.39.0 Seed ~35% of orbiting micro-stars with 2-3 Flare Coral fragments on their rim!
+            if ((gen() % 100U) < 35U) {
+                const int nCoral = 2 + int(gen() % 2U);
+                const float baseA = randRange(gen, 0.f, 2.f * std::numbers::pi_v<float>);
+                for (int ci = 0; ci < nCoral; ++ci) {
+                    const float a = baseA + (2.f * std::numbers::pi_v<float> * float(ci)) / float(nCoral);
+                    const int fx = sc.x + int(std::lround(std::cos(a) * (sunR + 1.2f)));
+                    const int fy = sc.y + int(std::lround(std::sin(a) * (sunR + 1.2f)));
+                    if (planetoid_.grid.inBounds(fx, fy) && !planetoid_.grid.at(fx, fy) &&
+                        spawn(Material::CoralFragment, fx, fy)) {
+                        setTemperature(fx, fy, initTemp);
+                    }
+                }
+            }
+            // 0.39.2 Seed ~35% of orbiting micro-stars with 1 adult Solar Moth hovering in the corona!
+            if ((gen() % 100U) < 35U) {
+                const float ma = randRange(gen, 0.f, 2.f * std::numbers::pi_v<float>);
+                const int mx = sc.x + int(std::lround(std::cos(ma) * (sunR + 22.f)));
+                const int my = sc.y + int(std::lround(std::sin(ma) * (sunR + 22.f)));
+                if (planetoid_.grid.inBounds(mx, my)) spawnAnimal(SpeciesId::SolarMoth, mx, my, true);
+            }
+            // 0.39.4 Seed ~25% of orbiting micro-stars with 2-3 golden Scarabs scuttling on the rim!
+            if ((gen() % 100U) < 25U) {
+                const int nScarab = 2 + int(gen() % 2U);
+                const float baseA = randRange(gen, 0.f, 2.f * std::numbers::pi_v<float>);
+                for (int si = 0; si < nScarab; ++si) {
+                    const float sa = baseA + (2.f * std::numbers::pi_v<float> * float(si)) / float(nScarab);
+                    const int sx = sc.x + int(std::lround(std::cos(sa) * (sunR + 2.2f)));
+                    const int sy = sc.y + int(std::lround(std::sin(sa) * (sunR + 2.2f)));
+                    if (planetoid_.grid.inBounds(sx, sy)) spawnAnimal(SpeciesId::Scarab, sx, sy, true);
+                }
+            }
+            // 0.39.6 Seed ~20% of orbiting micro-stars with a starter cluster of 3-4 Astrophage!
+            if ((gen() % 100U) < 20U) {
+                const int nAstro = 3 + int(gen() % 2U);
+                const float baseA = randRange(gen, 0.f, 2.f * std::numbers::pi_v<float>);
+                for (int ai = 0; ai < nAstro; ++ai) {
+                    const float aa = baseA + (2.f * std::numbers::pi_v<float> * float(ai)) / float(nAstro);
+                    const int ax = sc.x + int(std::lround(std::cos(aa) * (sunR + 18.f)));
+                    const int ay = sc.y + int(std::lround(std::sin(aa) * (sunR + 18.f)));
+                    if (planetoid_.grid.inBounds(ax, ay)) spawnAnimal(SpeciesId::Astrophage, ax, ay, true);
+                }
+            }
         }
     }
     if (!moonPairs.empty()) {
@@ -3871,6 +3989,46 @@ void Simulation::seedEcosystems(std::uint32_t seed) {
             }
             if (host && sat && host != sat && sat->mass() < host->mass()) orbit(*sat, *host);
         }
+    }
+    // 0.38.2 Add planetary dust rings (~20% of non-sun worlds) and free-floating asteroids + comets to Ecosystems!
+    for (std::size_t i = 0; i < sites.size(); ++i) {
+        if (slots[i].hasSun || (gen() % 100U) >= 20U) continue;
+        Material ringMat = Material::Ice;
+        float ringTemp = 15.f;
+        switch (slots[i].arch) {
+            case EcosystemArchetype::CryoAmmoniaTundra:
+                ringMat = (gen() & 1U) ? Material::Ice : Material::SolidAmmonia;
+                ringTemp = -65.f;
+                break;
+            case EcosystemArchetype::SulfurCaldera:
+                ringMat = Material::Sulfur;
+                ringTemp = 95.f;
+                break;
+            case EcosystemArchetype::RustCoreForge:
+                ringMat = (gen() & 1U) ? Material::Iron : Material::Rust;
+                ringTemp = 25.f;
+                break;
+            case EcosystemArchetype::OceanicKelpReef:
+            case EcosystemArchetype::CarbonateAlkalineSea:
+                ringMat = Material::Ice;
+                ringTemp = -15.f;
+                break;
+            default: {
+                constexpr Material opts[] = {Material::Ice, Material::Sand, Material::Quartz, Material::Basalt, Material::Gold};
+                ringMat = opts[gen() % std::size(opts)];
+                ringTemp = (ringMat == Material::Ice) ? -15.f : 18.f;
+                break;
+            }
+        }
+        for (const auto& g : planetoid_.field.grids) {
+            if (std::hypot(float(g.center.x - sites[i].x), float(g.center.y - sites[i].y)) < 60.f) {
+                spawnDustRing(*this, g, ringMat, ringTemp, gen);
+                break;
+            }
+        }
+    }
+    if (wide) {
+        sprinkleAsteroidsAndComets(gen, false);
     }
     sprinkleCosmicDustClouds(*this, gen);
 }
